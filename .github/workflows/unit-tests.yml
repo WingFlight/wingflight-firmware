@@ -31,4 +31,5 @@ jobs:
 
     - name: Run unit tests
       # Straight into src/test: the top-level Makefile also checks for the ARM toolchain
-      run: make -C src/test -j$(nproc) CC=clang-18 CXX=clang++-18 test
+      # -k: list every failing test, not just the first
+      run: make -C src/test -k -j$(nproc) CC=clang-18 CXX=clang++-18 test
