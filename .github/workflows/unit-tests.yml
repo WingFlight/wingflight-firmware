@@ -1,0 +1,34 @@
+name: Unit-Tests
+
+# Runs the googletest unit tests in src/test on every PR and push. They build with
+# clang (src/test/Makefile accepts clang 7-18) and link BlocksRuntime.
+
+on:
+  pull_request:
+    branches:
+      - 'master'
+      - 'RF-*'
+  push:
+    branches:
+      - 'master'
+      - 'RF-*'
+
+jobs:
+
+  unit-tests:
+
+    # Pinned so a new runner image can't move clang past the supported range
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@v4
+
+    - name: Install clang and BlocksRuntime
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang-18 libblocksruntime-dev
+
+    - name: Run unit tests
+      # Straight into src/test: the top-level Makefile also checks for the ARM toolchain
+      run: make -C src/test -j$(nproc) CC=clang-18 CXX=clang++-18 test
