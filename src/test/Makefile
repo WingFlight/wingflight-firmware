@@ -35,18 +35,19 @@ alignsensor_unittest_SRC := \
 		$(USER_DIR)/common/sensor_alignment.c \
 		$(USER_DIR)/common/maths.c
 
-# This test is disabled due to build errors.
-#arming_prevention_unittest_SRC := \
-#		$(USER_DIR)/fc/core.c \
-#		$(USER_DIR)/fc/dispatch.c \
-#		$(USER_DIR)/fc/rc_controls.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/fc/runtime_config.c \
-#		$(USER_DIR)/flight/gps_rescue.c \
-#		$(USER_DIR)/common/bitarray.c
-
-#arming_prevention_unittest_DEFINES := \
-#            USE_GPS_RESCUE=
+arming_prevention_unittest_SRC := \
+		$(USER_DIR)/fc/core.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/pg/arming.c \
+		$(USER_DIR)/pg/blackbox.c \
+		$(USER_DIR)/pg/governor.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 atomic_unittest_SRC := \
 		$(USER_DIR)/build/atomic.c \
@@ -80,13 +81,14 @@ baro_ms5611_unittest_DEFINES := \
                 USE_BARO_MS5611= \
                 USE_BARO_SPI_MS5611=
 
-# This test is disabled due to build errors.
-# Its source code is archived in unit/battery_unittest.cc.txt
-#
-#battery_unittest_SRC := \
-#		$(USER_DIR)/sensors/battery.c \
-#		$(USER_DIR)/common/maths.c
-
+battery_unittest_SRC := \
+		$(USER_DIR)/sensors/battery.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/battery.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 blackbox_unittest_SRC :=  \
 		$(USER_DIR)/blackbox/blackbox.c \
@@ -146,32 +148,21 @@ encoding_unittest_SRC := \
 		$(USER_DIR)/common/encoding.c
 
 
-# This test is disabled due to build errors.
-#flight_failsafe_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/fc/runtime_config.c \
-#		$(USER_DIR)/flight/failsafe.c
+flight_failsafe_unittest_SRC := \
+		$(USER_DIR)/flight/failsafe.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/failsafe.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
-#flight_failsafe_unittest_DEFINES := \
-#		USE_GPS_RESCUE=
-
-
-# This test is disabled due to build errors.
-#flight_imu_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/config/feature.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/flight/position.c \
-#		$(USER_DIR)/flight/imu.c
-
-
-flight_mixer_unittest :=  \
-		$(USER_DIR)/flight/mixer.c \
-		$(USER_DIR)/flight/servos.c \
-		$(USER_DIR)/common/maths.c
-
+flight_imu_unittest_SRC := \
+		$(USER_DIR)/flight/imu.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/imu.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 gps_conversion_unittest_SRC := \
 		$(USER_DIR)/common/gps_conversion.c
@@ -238,18 +229,6 @@ pg_unittest_SRC := \
 		$(USER_DIR)/pg/pg.c
 
 
-# This test is disabled due to build errors.
-#rc_controls_unittest_SRC := \
-#		$(USER_DIR)/fc/rc_controls.c \
-#		$(USER_DIR)/pg/pg.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/fc/rc_adjustments.c \
-#		$(USER_DIR)/fc/rc_modes.c
-
-
 rx_crsf_unittest_SRC := \
 		$(USER_DIR)/rx/crsf.c \
 		$(USER_DIR)/common/crc.c \
@@ -266,14 +245,22 @@ rx_ibus_unittest_SRC := \
 		$(USER_DIR)/rx/ibus.c
 
 
-# This test is disabled due to build errors.
-#rx_rx_unittest_SRC := \
-#		$(USER_DIR)/rx/rx.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/config/feature.c \
-#		$(USER_DIR)/pg/rx.c
+rx_rx_unittest_SRC := \
+		$(USER_DIR)/rx/rx.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/config/feature.c \
+		$(USER_DIR)/pg/rx.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/feature.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+rx_rx_unittest_DEFINES := \
+		USE_RX_LINK_QUALITY_INFO=
 
 rx_sumd_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
@@ -553,6 +540,23 @@ setpoint_unittest_SRC := \
 		$(USER_DIR)/build/debug.c \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
+
+rc_modes_unittest_SRC := \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+flight_mixer_unittest_SRC :=  \
+		$(USER_DIR)/flight/mixer.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/common/curve.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 # Please tweak the following variable definitions as needed by your
 # project, except GTEST_HEADERS, which you can use in your own targets
