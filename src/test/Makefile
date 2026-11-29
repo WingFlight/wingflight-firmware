@@ -592,7 +592,8 @@ COMMON_FLAGS = \
 	-pipe \
 	-Wno-missing-field-initializers
 
-ifeq ($(CC),clang)
+# Any clang, also when called by a versioned name (CC=clang-18)
+ifeq ($(shell $(CC) -v 2>&1 | grep -q "clang version" && echo "clang"),clang)
 COMMON_FLAGS += \
 	-Wno-error=unused-command-line-argument \
 	-Wno-c99-extensions \
