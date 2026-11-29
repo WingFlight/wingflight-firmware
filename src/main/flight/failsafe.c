@@ -101,6 +101,7 @@ void failsafeInit(void)
 {
     failsafeState.events = 0;
     failsafeState.monitoring = false;
+    failsafeState.active = false;
 
     return;
 }

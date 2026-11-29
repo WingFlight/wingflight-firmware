@@ -510,10 +510,10 @@ STATIC_ASSERT((sizeof(blackboxConditionCache) * 8) >= FLIGHT_LOG_FIELD_CONDITION
 
 static uint32_t blackboxIteration;
 
-static uint32_t blackboxPInterval = 0;
-static uint32_t blackboxIInterval = 0;
-static uint32_t blackboxSInterval = 0;
-static uint32_t blackboxGInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxPInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxIInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxSInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxGInterval = 0;
 
 static uint32_t blackboxSlowFrameSkipCounter;
 static uint32_t blackboxGPSHomeFrameSkipCounter;
@@ -1595,6 +1595,7 @@ static bool sendFieldDefinition(char mainFrameChar, char deltaFrameChar, const v
     return xmitState.headerIndex < headerCount;
 }
 
+#ifndef UNIT_TEST   // only used by the header writer, which unit tests leave out
 // Buf must be at least FORMATTED_DATE_TIME_BUFSIZE
 static char *blackboxGetStartDateTime(char *buf)
 {
@@ -1613,6 +1614,7 @@ static char *blackboxGetStartDateTime(char *buf)
 
 
 static char header_buffer[128];
+#endif
 
 #define BLACKBOX_PRINT_HEADER_LINE(name, format, ...) \
     case __COUNTER__: { \
@@ -1637,6 +1639,7 @@ static char header_buffer[128];
         break; \
     }
 
+#ifndef UNIT_TEST   // part of the header writer, like header_buffer
 // "gain_curve_<n>": point count, then x,y for every point slot (unused slots
 // included, so the line always has 1 + 2 * GAIN_CURVE_POINTS values).
 static void blackboxPrintGainCurveHeader(int index)
@@ -1652,6 +1655,7 @@ static void blackboxPrintGainCurveHeader(int index)
     }
     blackboxPrintHeaderLine(name, header_buffer);
 }
+#endif
 
 /**
  * Transmit a portion of the system information headers. Call the first time with xmitState.headerIndex == 0. Returns
