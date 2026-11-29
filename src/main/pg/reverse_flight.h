@@ -30,6 +30,20 @@ typedef enum {
     THROTTLE_MODE_COUNT
 } throttleMode_e;
 
+// When an axis' actuator reverses its effect in reverse flight, per axis (reverse_*_gyro).
+// MOTION: a surface in the free airflow, it works the other way round once the aircraft
+//         moves backwards (the gyro is off while thrust and motion disagree).
+// THRUST: an actuator whose effect follows the thrust: a surface in the prop wash, or one
+//         servo moving both a surface and the thrust line (a rudder linked to the gimbal,
+//         a motor mounted on an elevon). Hands over to MOTION as the thrust fades out.
+// NONE:   never reverses, e.g. differential thrust; the gyro fades in with the thrust.
+typedef enum {
+    REVERSE_GYRO_MOTION = 0,
+    REVERSE_GYRO_THRUST,
+    REVERSE_GYRO_NONE,
+    REVERSE_GYRO_COUNT
+} reverseGyroMode_e;
+
 #define THROTTLE_DEADBAND_MAX               200     // us each side of centre
 #define THROTTLE_REVERSE_HYSTERESIS_MAX     200     // % of the deadband
 #define THROTTLE_REVERSE_LIMIT_MIN          10      // %
@@ -40,7 +54,6 @@ typedef enum {
 #define REVERSE_SURFACE_GAIN_MAX            300     // %
 #define REVERSE_FADE_MIN                    1       // %
 #define REVERSE_FADE_MAX                    50      // %
-#define REVERSE_COUPLED_AXES_MASK           0x07    // bit 0 roll, 1 pitch, 2 yaw
 #define REVERSE_VARIO_CROSSOVER_MAX         200     // 0.1 m/s
 #define REVERSE_VARIO_FADE_MIN              1       // 0.1 m/s
 #define REVERSE_VARIO_FADE_MAX              100     // 0.1 m/s
@@ -57,11 +70,22 @@ typedef struct reverseFlightConfig_s {
     uint16_t reverse_surface_gain;          // % surface authority while flying backwards
     uint8_t  reverse_fade;                  // % of full thrust/speed over which a factor fades in
     uint8_t  reverse_motor_dwell;           // ms the motor must rest at zero before it may reverse
-    uint8_t  reverse_coupled_axes;          // axes where one servo moves both the surface and the gimbal (bit 0 roll, 1 pitch, 2 yaw)
-    // Added later: the U16 alignment keeps these clear of the old struct's padding byte, so a
-    // stored config of the old size loads with its values and these at their defaults.
+    uint8_t  reverse_gyro[3];               // reverseGyroMode_e per axis (roll, pitch, yaw)
+    uint8_t  reverse_stick[3];              // per axis: 1 = the stick reverses with the gyro
     uint16_t reverse_vario_crossover;       // 0.1 m/s nose-first where the surfaces flip in a vertical line with reverse thrust, 0 = off
     uint8_t  reverse_vario_fade;            // 0.1 m/s either side of the crossover over which the surface factor fades
 } reverseFlightConfig_t;
 
 PG_DECLARE(reverseFlightConfig_t, reverseFlightConfig);
+
+#define REVERSE_AXES_MASK                   0x07    // bit 0 roll, 1 pitch, 2 yaw
+
+// The axes with reverse_*_gyro THRUST, as a mask: what reverse_coupled_axes was. MSP and
+// the blackbox header keep that byte for older readers.
+uint8_t reverseFlightConfigThrustAxes(const reverseFlightConfig_t *config);
+// From an older reader's mask: a set bit makes the axis THRUST, a cleared bit turns a THRUST
+// axis back to MOTION (NONE stays).
+void reverseFlightConfigSetThrustAxes(reverseFlightConfig_t *config, uint8_t mask);
+// The axes with reverse_*_stick ON, as a mask
+uint8_t reverseFlightConfigStickAxes(const reverseFlightConfig_t *config);
+void reverseFlightConfigSetStickAxes(reverseFlightConfig_t *config, uint8_t mask);

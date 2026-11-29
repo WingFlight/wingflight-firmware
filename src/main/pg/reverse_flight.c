@@ -26,7 +26,7 @@
 
 // Defaults are first guesses for a light indoor 4D shockflyer, to be refined
 // from blackbox logs. NORMAL keeps every existing setup unchanged.
-PG_REGISTER_WITH_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig, PG_REVERSE_FLIGHT_CONFIG, 0);
+PG_REGISTER_WITH_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig, PG_REVERSE_FLIGHT_CONFIG, 1);
 
 PG_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig,
     .throttle_mode = THROTTLE_MODE_NORMAL,
@@ -38,7 +38,45 @@ PG_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig,
     .reverse_surface_gain = 100,
     .reverse_fade = 15,
     .reverse_motor_dwell = 0,
-    .reverse_coupled_axes = 0,
+    .reverse_gyro = { REVERSE_GYRO_MOTION, REVERSE_GYRO_MOTION, REVERSE_GYRO_MOTION },
+    .reverse_stick = { 0, 0, 0 },
     .reverse_vario_crossover = 30,  // 3.0 m/s, from the Nexus logs (aileron effect against measured motion)
     .reverse_vario_fade = 15,       // 1.5 m/s
 );
+
+uint8_t reverseFlightConfigThrustAxes(const reverseFlightConfig_t *config)
+{
+    uint8_t mask = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        if (config->reverse_gyro[axis] == REVERSE_GYRO_THRUST)
+            mask |= (1 << axis);
+    }
+    return mask;
+}
+
+void reverseFlightConfigSetThrustAxes(reverseFlightConfig_t *config, uint8_t mask)
+{
+    for (int axis = 0; axis < 3; axis++) {
+        if (mask & (1 << axis))
+            config->reverse_gyro[axis] = REVERSE_GYRO_THRUST;
+        else if (config->reverse_gyro[axis] == REVERSE_GYRO_THRUST)
+            config->reverse_gyro[axis] = REVERSE_GYRO_MOTION;
+    }
+}
+
+uint8_t reverseFlightConfigStickAxes(const reverseFlightConfig_t *config)
+{
+    uint8_t mask = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        if (config->reverse_stick[axis])
+            mask |= (1 << axis);
+    }
+    return mask;
+}
+
+void reverseFlightConfigSetStickAxes(reverseFlightConfig_t *config, uint8_t mask)
+{
+    for (int axis = 0; axis < 3; axis++) {
+        config->reverse_stick[axis] = (mask & (1 << axis)) ? 1 : 0;
+    }
+}

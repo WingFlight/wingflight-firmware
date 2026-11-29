@@ -121,6 +121,7 @@ typedef enum {
 #endif
     TABLE_GOVERNOR_MODE,
     TABLE_THROTTLE_MODE,
+    TABLE_REVERSE_GYRO,
 #ifdef USE_FBUS_MUX_FPGA
     TABLE_FBUS_MUX_MODE,
 #endif

@@ -17,7 +17,18 @@ existing setup unchanged.
   deadband edge. `throttle_reverse_limit` caps reverse. `getThrottle()` stays the
   magnitude 0..1 (TPA, in-flight latch, LEDs); the motor and the throttle mixer
   inputs get the signed value, and their input minimum mirrors the maximum.
-- **Sticks never reverse.** The sticks move every surface and the gimbal the
+- **Per axis: what reverses.** `reverse_roll_gyro`, `reverse_pitch_gyro`,
+  `reverse_yaw_gyro` say when that axis' actuator reverses its effect:
+  `MOTION` (default) for a surface in the free airflow, once the aircraft moves
+  backwards; `THRUST` for one whose effect follows the thrust (in the prop wash,
+  or moving the thrust line: a rudder linked to the gimbal, a motor mounted on an
+  elevon), handing over to `MOTION` as the thrust fades out; `NONE` for one that
+  never reverses, i.e. differential thrust, whose gyro fades in with the thrust.
+  `reverse_roll_stick`, `reverse_pitch_stick`, `reverse_yaw_stick` (`OFF` by
+  default) reverse the stick on that axis at the same moment as its gyro, so the
+  aircraft answers the stick the same way in both directions. They replace
+  `reverse_coupled_axes`: a coupled axis is now `THRUST`.
+- **Sticks don't reverse by default.** The sticks move every surface and the gimbal the
   same way in both directions, as without a gyro; only the gyro's correction
   reverses. Both PID loops turn the stick's rate command into the aircraft's
   frame with the sign of their factor and scale the whole loop by the factor,
@@ -25,7 +36,10 @@ existing setup unchanged.
   put back, so the stick keeps its full throw and only the gyro fades
   (`pidGetStickSetpoint()`, `pidGetLevelingSetpoint()`). ANGLE and the modes
   leveling with it take the stick as an angle, so there the setpoint stays in
-  the aircraft's frame.
+  the aircraft's frame. With `reverse_*_stick ON` the stick is a command in the
+  aircraft's frame and isn't turned; while the factor fades the stick's
+  feedforward is put back in the direction the actuator works (the held sign),
+  so in the handover it still moves the surface the way the airflow needs.
 - **Gimbal.** The thrust vector loop's gyro correction follows the sign of the
   estimated real thrust (the command through a `reverse_motor_time` lag, 80 ms,
   for the ESC braking and reversing the prop) and fades out as it passes zero.
@@ -90,9 +104,17 @@ existing setup unchanged.
   coning puts about a tenth of the roll rate on the yaw gyro, and yaw I wound up
   against it until the rudder sat on its stop. Debug PROP_HANG value 6 is the
   yaw relax.
-- **MANUAL** has no gyro, so nothing reverses: the surfaces and (with THRUST
-  VECTOR on) the gimbal follow the sticks through the feedforward, the same in
-  both directions. PASSTHROUGH is unchanged.
+- **MANUAL** has no gyro: the surfaces and (with THRUST VECTOR on) the gimbal
+  follow the sticks through the feedforward, the same in both directions, except
+  on an axis with `reverse_*_stick ON`, which reverses as in stabilised flight.
+  PASSTHROUGH is unchanged.
+- **Two motors, differential thrust.** Each bidirectional motor's mixer output
+  is kept on the side of the motor command (0..1 forward, -1..0 reverse) and is
+  zero while the command is zero (deadband, dwell, failsafe), whatever a
+  differential thrust yaw rule adds (`mixer.c`, `reverseFlightClampMotor()`).
+  Without this the yaw gyro spun both motors, opposite ways, armed at mid stick,
+  and a yaw command larger than the thrust pushed one motor through zero. A
+  clamped motor saturates its mixer inputs, so the yaw I-term holds.
 - **Arming.** Throttle off for arming means inside the deadband at mid stick.
   The sticks never arm or disarm in this mode (full rudder at any throttle is
   an ordinary 4D manoeuvre, so a stick disarm could happen in flight): an ARM
@@ -108,18 +130,20 @@ existing setup unchanged.
   deadband. Arming is refused (`MOTOR_PROTOCOL`) while a motor is not
   `motor_control_mode = BIDIR`. Autotrim only samples in forward flight.
 - **Coupled axes.** Where one servo moves both a surface and a gimbal axis (the
-  rudder linked to the gimbal's yaw tilt), set that axis in
-  `reverse_coupled_axes` (bit 0 roll, 1 pitch, 2 yaw) and drive the servo from
-  the surface's stabilized input only. The main loop then blends the factors for
-  the gyro correction: the gimbal's while there is thrust, the surface's as the
-  thrust fades out.
+  rudder linked to the gimbal's yaw tilt), set that axis' `reverse_*_gyro` to
+  `THRUST` and drive the servo from the surface's stabilized input only. The
+  main loop then blends the factors for the gyro correction: the gimbal's while
+  there is thrust, the surface's as the thrust fades out.
 - `reverse_motor_dwell` (0 ms) optionally holds the motor at zero before it may
   reverse, for ESCs that don't like an instant reversal.
 - Debug mode `REVERSE_FLIGHT`: measured speed along the body axis (cm/s,
   nose-first positive, 0 when not measured), then x1000 motor command, thrust
   estimate, speed estimate, gimbal factor, surface factor, then direction and
   state.
-  Blackbox header line `reverse_flight` lists the settings.
+  Blackbox header line `reverse_flight` lists the settings: the tenth value is
+  the mask of the `THRUST` axes (the old coupled axes), followed after the vario
+  settings by the three gyro modes (0 motion, 1 thrust, 2 none) and the mask of
+  the axes whose stick reverses.
 
 **SITL:** a bidirectional motor's `motor_speed` in the `servo_packet` is the
 signed command -1..1, as `target.h` documents, instead of a pulse width offset.
@@ -129,17 +153,21 @@ signed command -1..1, as `target.h` documents, instead of a pulse width offset.
 SITL). A 3D ESC reads `min_command` (1000 us by default) as full reverse, so a
 disarmed or stopped bidirectional PWM motor was commanded to full reverse.
 
-New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026). MSP:
+New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026), version 1 (the per-axis
+settings reset stored 4D settings from older builds to their defaults). MSP:
 `MSP2_WING_REVERSE_FLIGHT_CONFIG` (0x5F37) returns payload version 1, the ten
 settings in struct order (U8 mode, U8 deadband, U8 hysteresis, U8 reverse
 limit, U16 motor time, U16 time constant, U16 surface gain, U8 fade, U8 dwell,
-U8 coupled axes),
+U8 mask of the `THRUST` axes, which older readers know as the coupled axes),
 U16 throttle neutral (read only), U8 bidirectional motor mask (bit n = motor
 n+1 `motor_control_mode` BIDIR), U8 motor count, then U16 vario crossover and
-U8 vario fade.
+U8 vario fade, then U8 x3 gyro mode (roll, pitch, yaw) and U8 stick mask (bit 0
+roll, 1 pitch, 2 yaw).
 `MSP2_WING_SET_REVERSE_FLIGHT_CONFIG` (0x5F38) takes the ten settings and the
 motor mask (14 bytes), optionally followed by the vario crossover and fade (17
-bytes), refused while armed; the motor modes apply after a
+bytes), optionally followed by the gyro modes and the stick mask (21 bytes; the
+`THRUST`-axes byte is then ignored, else it sets the `THRUST` axes as the coupled
+axes did), refused while armed; the motor modes apply after a
 reboot. `MSP2_WING_REVERSE_FLIGHT_STATUS` (0x5F39) returns payload version 1,
 U8 enabled, U8 state, S8 direction, U8 stick in deadband, U16 throttle channel
 (us), then S16 x1000 stick thrust, motor command, thrust estimate, speed

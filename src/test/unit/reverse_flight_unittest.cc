@@ -49,7 +49,6 @@ protected:
         config.reverse_surface_gain = 100;
         config.reverse_fade = 15;
         config.reverse_motor_dwell = 0;
-        config.reverse_coupled_axes = 0;
         reverseFlightInit(&config);
     }
 
@@ -278,7 +277,7 @@ TEST_F(ReverseFlightTest, SurfacesForwardOnlyInForwardFlight)
 // Rudder linked to the gimbal's yaw tilt on one servo
 TEST_F(ReverseFlightTest, CoupledAxisFollowsGimbalThenSurface)
 {
-    config.reverse_coupled_axes = 1 << 2;   // yaw
+    config.reverse_gyro[2] = REVERSE_GYRO_THRUST;   // yaw
     reverseFlightInit(&config);
 
     fly(362, 2.0f);
@@ -306,7 +305,8 @@ TEST_F(ReverseFlightTest, CoupledAxisFollowsGimbalThenSurface)
 TEST_F(ReverseFlightTest, AxisFactorIsOneWhenOff)
 {
     config.throttle_mode = THROTTLE_MODE_NORMAL;
-    config.reverse_coupled_axes = 7;
+    for (int axis = 0; axis < 3; axis++)
+        config.reverse_gyro[axis] = REVERSE_GYRO_THRUST;
     reverseFlightInit(&config);
     reverseFlightUpdate(-0.5f, true, true, DT);
     EXPECT_FLOAT_EQ(reverseFlightGetAxisFactor(0), 1.0f);
@@ -560,4 +560,146 @@ TEST_F(ReverseFlightTest, ReverseLatchKeepsTheReversedGyroWithTheStickAtNeutral)
     EXPECT_LT(reverseFlightGetDirection(), 0);
     EXPECT_LT(reverseFlightGetSurfaceFactor(), -0.5f);
     EXPECT_EQ(reverseFlightGetAxisSign(0), -1);
+}
+
+// Differential thrust yaw (a 4D delta): the yaw effect is the same both ways round
+TEST_F(ReverseFlightTest, NoneAxisNeverReversesAndFadesWithThrust)
+{
+    config.reverse_gyro[2] = REVERSE_GYRO_NONE;
+    reverseFlightInit(&config);
+
+    fly(362, 2.0f);
+    EXPECT_NEAR(reverseFlightGetAxisFactor(2), 1.0f, 0.01f);
+
+    // Through the reversal and backwards: never negative, the surfaces do reverse
+    for (int i = 0; i < 3000; i++) {
+        fly(-362, DT);
+        ASSERT_GE(reverseFlightGetAxisFactor(2), 0.0f);
+        ASSERT_EQ(reverseFlightGetAxisSign(2), 1);
+    }
+    EXPECT_NEAR(reverseFlightGetAxisFactor(2), 1.0f, 0.01f);
+    EXPECT_LT(reverseFlightGetAxisFactor(0), -0.5f);
+
+    // Motor stopped: no thrust, no differential thrust authority, the gyro fades out
+    fly(0, 2.0f);
+    EXPECT_NEAR(reverseFlightGetAxisFactor(2), 0.0f, 0.01f);
+    EXPECT_EQ(reverseFlightGetAxisSign(2), 1);
+}
+
+TEST_F(ReverseFlightTest, NoneAxisFullOnTheGround)
+{
+    config.reverse_gyro[2] = REVERSE_GYRO_NONE;
+    reverseFlightInit(&config);
+    fly(-362, 0.5f, false);
+    EXPECT_EQ(reverseFlightGetState(), REVERSE_STATE_GROUND);
+    EXPECT_FLOAT_EQ(reverseFlightGetAxisFactor(2), 1.0f);
+    EXPECT_FLOAT_EQ(reverseFlightGetAxisFactor(0), -1.0f);
+}
+
+// Elevons with the motors on them: roll and pitch follow the thrust
+TEST_F(ReverseFlightTest, ThrustAxisFlipsWithTheThrustNotTheMotion)
+{
+    config.reverse_gyro[0] = REVERSE_GYRO_THRUST;
+    config.reverse_gyro[1] = REVERSE_GYRO_THRUST;
+    reverseFlightInit(&config);
+
+    fly(362, 2.0f);
+    fly(-362, 0.15f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_LT(reverseFlightGetAxisFactor(0), -0.9f);
+    EXPECT_LT(reverseFlightGetAxisFactor(1), -0.9f);
+    EXPECT_FLOAT_EQ(reverseFlightGetAxisFactor(2), 0.0f);    // yaw: MOTION, off in the handover
+}
+
+TEST_F(ReverseFlightTest, StickSignsDefaultKeepTheStick)
+{
+    fly(-362, 3.0f);
+    ASSERT_EQ(reverseFlightGetAxisSign(0), -1);
+    // Not reversed: the stick is turned into the aircraft's frame, MANUAL passes it as is
+    EXPECT_EQ(reverseFlightGetStickSign(0), -1);
+    EXPECT_EQ(reverseFlightGetVectorStickSign(0), -1);
+    EXPECT_EQ(reverseFlightGetManualSign(0), 1);
+    EXPECT_EQ(reverseFlightGetManualVectorSign(0), 1);
+}
+
+TEST_F(ReverseFlightTest, StickReversedPerAxis)
+{
+    config.reverse_stick[0] = 1;    // roll only
+    reverseFlightInit(&config);
+
+    fly(362, 2.0f);
+    EXPECT_EQ(reverseFlightGetStickSign(0), 1);
+    EXPECT_EQ(reverseFlightGetManualSign(0), 1);
+
+    fly(-362, 3.0f);
+    // Roll: the stick already commands the aircraft, MANUAL reverses the surface
+    EXPECT_EQ(reverseFlightGetStickSign(0), 1);
+    EXPECT_EQ(reverseFlightGetVectorStickSign(0), 1);
+    EXPECT_EQ(reverseFlightGetManualSign(0), -1);
+    EXPECT_EQ(reverseFlightGetManualVectorSign(0), -1);
+    // Pitch: unchanged behaviour
+    EXPECT_EQ(reverseFlightGetStickSign(1), -1);
+    EXPECT_EQ(reverseFlightGetManualSign(1), 1);
+}
+
+TEST_F(ReverseFlightTest, StickReversalFollowsItsAxisMode)
+{
+    config.reverse_gyro[0] = REVERSE_GYRO_THRUST;
+    config.reverse_gyro[2] = REVERSE_GYRO_NONE;
+    config.reverse_stick[0] = 1;
+    config.reverse_stick[1] = 1;
+    config.reverse_stick[2] = 1;
+    reverseFlightInit(&config);
+
+    fly(362, 2.0f);
+    fly(-362, 0.15f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_EQ(reverseFlightGetManualSign(0), -1);  // THRUST: already reversed
+    EXPECT_EQ(reverseFlightGetManualSign(1), 1);   // MOTION: still moving forward
+    EXPECT_EQ(reverseFlightGetManualSign(2), 1);   // NONE: never
+
+    fly(-362, 3.0f);
+    EXPECT_EQ(reverseFlightGetManualSign(1), -1);
+    EXPECT_EQ(reverseFlightGetManualSign(2), 1);
+}
+
+TEST_F(ReverseFlightTest, StickSignsAreOneWhenOff)
+{
+    config.throttle_mode = THROTTLE_MODE_NORMAL;
+    config.reverse_stick[0] = 1;
+    config.reverse_stick[1] = 1;
+    reverseFlightInit(&config);
+    reverseFlightUpdate(-0.5f, true, true, DT);
+    for (int axis = 0; axis < 3; axis++) {
+        EXPECT_EQ(reverseFlightGetStickSign(axis), 1);
+        EXPECT_EQ(reverseFlightGetVectorStickSign(axis), 1);
+        EXPECT_EQ(reverseFlightGetManualSign(axis), 1);
+        EXPECT_EQ(reverseFlightGetManualVectorSign(axis), 1);
+    }
+}
+
+TEST_F(ReverseFlightTest, ClampMotorPassesThroughWhenOff)
+{
+    config.throttle_mode = THROTTLE_MODE_NORMAL;
+    reverseFlightInit(&config);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(0.3f), 0.3f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(-0.3f), -0.3f);
+}
+
+TEST_F(ReverseFlightTest, ClampMotorStopsAtNeutralAndKeepsTheDirection)
+{
+    // Armed at neutral: a yaw mix must not spin the motor
+    fly(0, 0.1f, false);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(0.2f), 0.0f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(-0.2f), 0.0f);
+
+    // Forward: never into reverse
+    fly(362, 1.0f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(0.4f), 0.4f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(-0.1f), 0.0f);
+
+    // Reverse: never into forward
+    fly(-362, 1.0f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(-0.4f), -0.4f);
+    EXPECT_FLOAT_EQ(reverseFlightClampMotor(0.1f), 0.0f);
 }

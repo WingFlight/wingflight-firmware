@@ -42,10 +42,19 @@
 //   with a first order lag of the motor command (reverse_time_constant),
 //   normalised so that steady-state speed equals the thrust command.
 //
-// The stick is not reversed: it moves every surface and the gimbal the same way in
-// both directions, as without a gyro, and the pilot flies the reversed effect as he
-// would without one. The factors here reverse and fade the *gyro correction* only
-// (pid.c and tv_pid.c turn that into "stick unchanged, gyro times factor").
+// Per axis the pilot sets which of these the axis' actuator follows (reverse_*_gyro):
+// MOTION for a surface in the free airflow, THRUST for one whose effect flips with the
+// thrust (in the prop wash, or moving the thrust line, see below), NONE for one that
+// never reverses. Differential thrust is NONE: the mixer adds the yaw command to each
+// motor's signed thrust, so it pushes that side forward whichever way the motors run.
+// Its gyro fades in with the thrust, as differential thrust has no authority without it.
+//
+// By default the stick is not reversed: it moves every surface and the gimbal the same
+// way in both directions, as without a gyro, and the pilot flies the reversed effect as
+// he would without one. The factors here reverse and fade the *gyro correction* only
+// (pid.c and tv_pid.c turn that into "stick unchanged, gyro times factor"). With
+// reverse_*_stick ON the stick on that axis reverses at the same moment as its gyro, so
+// the aircraft answers the stick the same way in both directions; MANUAL does the same.
 //
 // While thrust and motion disagree (the handover, after a reversal until the
 // aircraft has stopped) the surface factor is zero: the gyro doesn't know which way
@@ -53,10 +62,11 @@
 // The stick still moves the surfaces; the gimbal's gyro carries the aircraft through
 // the stop.
 //
-// On some airframes one servo moves both a surface and one gimbal axis (the rudder
-// linked to the gimbal's yaw tilt). Its two effects reverse at different moments,
-// so a coupled axis (reverse_coupled_axes) gets a blend: the gimbal factor while
-// there is thrust, handing over to the surface factor as the thrust fades out.
+// On some airframes one servo moves both a surface and the thrust line (the rudder
+// linked to the gimbal's yaw tilt, a motor mounted on an elevon), or the surface sits in
+// the prop wash. Its effect then follows the thrust, so a THRUST axis gets a blend: the
+// gimbal factor while there is thrust, handing over to the surface factor as the thrust
+// fades out.
 // Forward and reverse it is +-1 like the others; while stopping the gimbal, which
 // has the authority then, sets the sign; with the motor stopped the surface does.
 // That servo is driven by the main loop (its surface's mixer rule); the TV input
@@ -107,7 +117,8 @@ typedef struct {
     float   surfaceGain;
     float   fade;
     float   dwell;
-    uint8_t coupledAxes;
+    uint8_t gyroMode[3];    // reverseGyroMode_e per axis
+    bool    stickReversed[3];
     bool    varioEnabled;
     float   varioCrossover; // m/s
     float   varioFade;      // m/s
@@ -129,10 +140,11 @@ typedef struct {
     float   speed;          // estimated speed
     float   surfaceFactor;
     float   vectorFactor;
-    float   coupledFactor;
-    int8_t  surfaceSign;    // sign of each factor, holding the last non-zero one
-    int8_t  vectorSign;
-    int8_t  coupledSign;
+    float   coupledFactor;  // THRUST axes
+    float   fixedFactor;    // NONE axes
+    float   axisFactor[3];  // the factor of each axis' gyro mode
+    int8_t  vectorSign;     // sign of each factor, holding the last non-zero one
+    int8_t  axisSign[3];
     bool    reversed;
     reverseFlightState_e state;
 } reverseFlight_t;
@@ -169,9 +181,12 @@ void reverseFlightReset(void)
     rf.surfaceFactor = 1;
     rf.vectorFactor = 1;
     rf.coupledFactor = 1;
-    rf.surfaceSign = 1;
+    rf.fixedFactor = 1;
     rf.vectorSign = 1;
-    rf.coupledSign = 1;
+    for (int axis = 0; axis < 3; axis++) {
+        rf.axisFactor[axis] = 1;
+        rf.axisSign[axis] = 1;
+    }
     rf.reversed = false;
     rf.motionValid = false;
     rf.bodySpeed = 0;
@@ -190,7 +205,10 @@ void reverseFlightInit(const reverseFlightConfig_t *config)
     rf.surfaceGain = MIN(config->reverse_surface_gain, REVERSE_SURFACE_GAIN_MAX) / 100.0f;
     rf.fade = constrain(config->reverse_fade, REVERSE_FADE_MIN, REVERSE_FADE_MAX) / 100.0f;
     rf.dwell = config->reverse_motor_dwell / 1000.0f;
-    rf.coupledAxes = config->reverse_coupled_axes & REVERSE_COUPLED_AXES_MASK;
+    for (int axis = 0; axis < 3; axis++) {
+        rf.gyroMode[axis] = (config->reverse_gyro[axis] < REVERSE_GYRO_COUNT) ? config->reverse_gyro[axis] : REVERSE_GYRO_MOTION;
+        rf.stickReversed[axis] = (config->reverse_stick[axis] != 0);
+    }
     rf.varioEnabled = (config->reverse_vario_crossover > 0);
     rf.varioCrossover = MIN(config->reverse_vario_crossover, REVERSE_VARIO_CROSSOVER_MAX) / 10.0f;
     rf.varioFade = constrain(config->reverse_vario_fade, REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX) / 10.0f;
@@ -277,6 +295,9 @@ void reverseFlightUpdate(float stickThrottle, bool armed, bool airborne, float d
         rf.surfaceFactor = 1;
         rf.vectorFactor = 1;
         rf.coupledFactor = 1;
+        rf.fixedFactor = 1;
+        for (int axis = 0; axis < 3; axis++)
+            rf.axisFactor[axis] = 1;
         rf.state = REVERSE_STATE_OFF;
         return;
     }
@@ -310,11 +331,15 @@ void reverseFlightUpdate(float stickThrottle, bool armed, bool airborne, float d
         // latched direction, so the reversed gyro can be checked before takeoff.
         rf.vectorFactor = rf.dir;
         rf.surfaceFactor = rf.dir;
+        rf.fixedFactor = 1;
         rf.state = REVERSE_STATE_GROUND;
     }
     else {
         // Gimbal: follows the real thrust, fades out as the thrust passes zero
         rf.vectorFactor = signf(rf.thrust) * fadeIn(fabsf(rf.thrust));
+
+        // Never reversing (differential thrust): fades in with the thrust's size
+        rf.fixedFactor = fadeIn(fabsf(rf.thrust));
 
         // Surfaces: follow the motion, gyro off while thrust and motion disagree
         const float motion = (fabsf(rf.speed) > SPEED_STOPPED) ? signf(rf.speed) : rf.dir;
@@ -356,14 +381,28 @@ void reverseFlightUpdate(float stickThrottle, bool armed, bool airborne, float d
     if (rf.surfaceFactor < 0)
         rf.surfaceFactor *= rf.surfaceGain;
 
-    // Surface and gimbal on one servo: the gimbal while there is thrust, the surface as it fades
+    // Following the thrust: the gimbal factor while there is thrust, the surface as it fades
     rf.coupledFactor = rf.vectorFactor + (1.0f - fabsf(rf.vectorFactor)) * rf.surfaceFactor;
 
-    // The direction the stick works in, for the PID loops (see reverseFlightGetAxisSign()).
+    for (int axis = 0; axis < 3; axis++) {
+        switch (rf.gyroMode[axis]) {
+            case REVERSE_GYRO_THRUST:
+                rf.axisFactor[axis] = rf.coupledFactor;
+                break;
+            case REVERSE_GYRO_NONE:
+                rf.axisFactor[axis] = rf.fixedFactor;
+                break;
+            default:
+                rf.axisFactor[axis] = rf.surfaceFactor;
+                break;
+        }
+    }
+
+    // The direction each actuator works in, for the PID loops (see reverseFlightGetAxisSign()).
     // Held through a zero factor, where the gyro has no say anyway.
-    holdSign(&rf.surfaceSign, rf.surfaceFactor);
     holdSign(&rf.vectorSign, rf.vectorFactor);
-    holdSign(&rf.coupledSign, rf.coupledFactor);
+    for (int axis = 0; axis < 3; axis++)
+        holdSign(&rf.axisSign[axis], rf.axisFactor[axis]);
 
     DEBUG(REVERSE_FLIGHT, 0, lrintf(rf.bodySpeed * 100));     // cm/s, 0 when not measured
     DEBUG(REVERSE_FLIGHT, 1, lrintf(rf.throttle * 1000));
@@ -378,6 +417,17 @@ void reverseFlightUpdate(float stickThrottle, bool armed, bool airborne, float d
 float reverseFlightGetThrottle(void)
 {
     return rf.throttle;
+}
+
+float reverseFlightClampMotor(float output)
+{
+    if (!rf.enabled)
+        return output;
+    if (rf.throttle > 0)
+        return fmaxf(output, 0.0f);
+    if (rf.throttle < 0)
+        return fminf(output, 0.0f);
+    return 0.0f;
 }
 
 // The factors are exactly 1 whenever reverse flight is off, also before
@@ -399,21 +449,46 @@ float reverseFlightGetCoupledFactor(void)
 
 float reverseFlightGetAxisFactor(int axis)
 {
-    if (!rf.enabled)
+    if (!rf.enabled || axis < 0 || axis > 2)
         return 1.0f;
-    return (rf.coupledAxes & BIT(axis)) ? rf.coupledFactor : rf.surfaceFactor;
+    return rf.axisFactor[axis];
 }
 
 int8_t reverseFlightGetAxisSign(int axis)
 {
-    if (!rf.enabled)
+    if (!rf.enabled || axis < 0 || axis > 2)
         return 1;
-    return (rf.coupledAxes & BIT(axis)) ? rf.coupledSign : rf.surfaceSign;
+    return rf.axisSign[axis];
 }
 
 int8_t reverseFlightGetVectorSign(void)
 {
     return rf.enabled ? rf.vectorSign : 1;
+}
+
+static bool stickReversed(int axis)
+{
+    return rf.enabled && axis >= 0 && axis <= 2 && rf.stickReversed[axis];
+}
+
+int8_t reverseFlightGetStickSign(int axis)
+{
+    return stickReversed(axis) ? 1 : reverseFlightGetAxisSign(axis);
+}
+
+int8_t reverseFlightGetVectorStickSign(int axis)
+{
+    return stickReversed(axis) ? 1 : reverseFlightGetVectorSign();
+}
+
+int8_t reverseFlightGetManualSign(int axis)
+{
+    return stickReversed(axis) ? reverseFlightGetAxisSign(axis) : 1;
+}
+
+int8_t reverseFlightGetManualVectorSign(int axis)
+{
+    return stickReversed(axis) ? reverseFlightGetVectorSign() : 1;
 }
 
 bool reverseFlightJustReversed(void)

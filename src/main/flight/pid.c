@@ -99,7 +99,7 @@ float pidGetStickSetpoint(int axis)
 // setpoint with its own stick sign (tv_pid.c).
 float pidGetLevelingSetpoint(int axis)
 {
-    return pid.data[axis].setPoint - pid.data[axis].stickSetPoint * reverseFlightGetAxisSign(axis);
+    return pid.data[axis].setPoint - pid.data[axis].stickSetPoint * reverseFlightGetStickSign(axis);
 }
 
 // Reverse flight (4D): the loop output is scaled by the factor, which reverses and fades
@@ -108,9 +108,13 @@ float pidGetLevelingSetpoint(int axis)
 // surface exactly as forward and only the gyro works the other way round. While the
 // factor fades (stopping, the handover, gliding slowly) the gyro fades with it, but the
 // stick must not: put back the part of the stick's feedforward the factor took away.
+// With reverse_*_stick ON the stick works in the aircraft's frame: put it back in the
+// direction the surface works (the held sign), so the stick keeps its throw in the
+// handover and the aircraft still answers it the same way.
 static float reverseFlightStickFeed(uint8_t axis, float factor, float kf)
 {
-    return (1.0f - fabsf(factor)) * kf * pid.data[axis].stickSetPoint;
+    return (1.0f - fabsf(factor)) * kf * pid.data[axis].stickSetPoint *
+           reverseFlightGetStickSign(axis) * reverseFlightGetAxisSign(axis);
 }
 
 float pidGetOutput(int axis)
@@ -964,8 +968,9 @@ static float pidApplySetpoint(uint8_t axis)
     // Reverse flight (4D): the stick moves the surfaces the same way in both directions,
     // so where they work the other way round it asks the aircraft to turn the other way.
     // Turn the command into the aircraft's frame here, so the leveling layers and the
-    // gyro all work in that frame. Exactly 1 with normal throttle.
-    float setpoint = stick * reverseFlightGetAxisSign(axis);
+    // gyro all work in that frame. With reverse_*_stick ON the stick already commands the
+    // aircraft's rotation and stays as it is. Exactly 1 with normal throttle.
+    float setpoint = stick * reverseFlightGetStickSign(axis);
 
     // The stick's share of the setpoint, for the stick feed and the TV loop. ANGLE and the
     // modes leveling with it take the stick as an angle and replace the rate command.
@@ -1406,8 +1411,9 @@ static void pidApplyMode1(uint8_t axis)
     // rotation demand, not a surface position. The stick part of the setpoint was turned
     // with the same sign, so it cancels: the stick moves the surface as forward, and only
     // the gyro's correction reverses. The stick feed keeps the stick at full throw while
-    // the factor fades. An axis whose servo also tilts the gimbal gets the coupled factor
-    // (reverse_coupled_axes). Factor 1 and no stick feed with normal throttle.
+    // the factor fades. Each axis gets the factor of its reverse_*_gyro mode, and with
+    // reverse_*_stick ON the stick reverses with it. Factor 1 and no stick feed with
+    // normal throttle.
     const float factor = reverseFlightGetAxisFactor(axis);
     pid.data[axis].pidSum = pid.data[axis].pidSum * factor +
                             reverseFlightStickFeed(axis, factor, pid.coef[axis].Kf * atten);

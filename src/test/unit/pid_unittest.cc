@@ -690,7 +690,7 @@ TEST_F(PIDReverseFlightTest, HandoverHoldsCoupledAxisI)
     config.reverse_time_constant = 400;
     config.reverse_surface_gain = 100;
     config.reverse_fade = 15;
-    config.reverse_coupled_axes = 1;    // roll coupled, so the onlyRoll() helpers apply
+    config.reverse_gyro[0] = REVERSE_GYRO_THRUST;  // roll coupled, so the onlyRoll() helpers apply
     reverseFlightInit(&config);
 
     onlyRoll(0, 0);
@@ -827,4 +827,65 @@ TEST_F(PIDReverseFlightTest, GroundInReverseReversesGyroOnly)
 
     EXPECT_NEAR(rollOutput(0.1f, 0), stickForward, fabsf(stickForward) * 1e-3f);
     EXPECT_NEAR(rollOutput(0, 100), -gyroForward, fabsf(gyroForward) * 1e-3f);
+}
+
+// reverse_roll_stick ON: the aircraft answers the stick the same way in both directions,
+// so the surface moves the other way flying backwards
+TEST_F(PIDReverseFlightTest, ReversedStickMovesSurfaceTheOtherWayInReverse)
+{
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_surface_gain = 100;
+    config.reverse_fade = 15;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+
+    // Handover: gyro off, the stick still works the way the surface does (still forward)
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_GT(forward, 0);
+    EXPECT_NEAR(rollOutput(0.1f, 0), -forward, fabsf(forward) * 1e-4f);
+
+    // The gyro still reverses as without the stick setting
+    onlyRoll(100, 0);
+    fly(300, 3.0f);
+    const float gyroForward = rollOutput(0, 100);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0, 100), -gyroForward, fabsf(gyroForward) * 1e-3f);
+}
+
+// reverse_roll_gyro NONE (differential thrust): nothing reverses, stick or gyro
+TEST_F(PIDReverseFlightTest, NoneAxisKeepsStickAndGyroInReverse)
+{
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_surface_gain = 100;
+    config.reverse_fade = 15;
+    config.reverse_gyro[0] = REVERSE_GYRO_NONE;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 100);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0.1f, 100), forward, fabsf(forward) * 1e-3f);
 }

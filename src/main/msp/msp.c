@@ -1558,7 +1558,10 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // throttle channel value for zero thrust in bidirectional mode (read only, follows
         // rc_center / rc_min_throttle / rc_max_throttle), then U8 motor control mode mask
         // (motor_control_mode, bit n set = motor n+1 bidirectional) and U8 motor count, then
-        // U16 reverse_vario_crossover and U8 reverse_vario_fade.
+        // U16 reverse_vario_crossover and U8 reverse_vario_fade, then U8 x3 reverse_*_gyro (roll,
+        // pitch, yaw; reverseGyroMode_e) and U8 stick mask (reverse_*_stick, bit 0 roll, 1 pitch,
+        // 2 yaw). The byte after the dwell is the mask of the THRUST axes, which is what older
+        // readers know as reverse_coupled_axes.
         const reverseFlightConfig_t *cfg = reverseFlightConfig();
         sbufWriteU8(dst, 1); // payload version
         sbufWriteU8(dst, cfg->throttle_mode);
@@ -1570,7 +1573,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU16(dst, cfg->reverse_surface_gain);
         sbufWriteU8(dst, cfg->reverse_fade);
         sbufWriteU8(dst, cfg->reverse_motor_dwell);
-        sbufWriteU8(dst, cfg->reverse_coupled_axes);
+        sbufWriteU8(dst, reverseFlightConfigThrustAxes(cfg));
         sbufWriteU16(dst, getThrottleNeutral());
         uint8_t bidirMask = 0;
         for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
@@ -1583,6 +1586,10 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // Appended later, after the fields older readers know (they ignore the rest)
         sbufWriteU16(dst, cfg->reverse_vario_crossover);
         sbufWriteU8(dst, cfg->reverse_vario_fade);
+        for (int axis = 0; axis < 3; axis++) {
+            sbufWriteU8(dst, cfg->reverse_gyro[axis]);
+        }
+        sbufWriteU8(dst, reverseFlightConfigStickAxes(cfg));
         break;
     }
 
@@ -4934,11 +4941,13 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     case MSP2_WING_SET_REVERSE_FLIGHT_CONFIG: {
         // Same fields as MSP2_WING_REVERSE_FLIGHT_CONFIG (14 bytes) without the version byte, the
         // read-only neutral and the motor count, optionally followed by U16 vario crossover and
-        // U8 vario fade (17 bytes; 14 leaves them as they are). Exact length, so a GET-format
-        // payload is refused. Not while armed: switching the throttle mode in flight would move the
+        // U8 vario fade (17 bytes; 14 leaves them as they are), optionally followed by U8 x3 gyro mode
+        // and U8 stick mask (21 bytes; then the THRUST-axes byte is ignored, else it sets the THRUST
+        // axes as reverse_coupled_axes did and the stick settings stay). Exact length, so a payload in the
+        // GET format (25 bytes) is refused. Not while armed: switching the throttle mode in flight would move the
         // motor's zero point. The settings take effect with the EEPROM write that follows
         // (activateConfig()), the motor control modes after a reboot (motor driver init).
-        if ((dataSize != 14 && dataSize != 17) || ARMING_FLAG(ARMED)) {
+        if ((dataSize != 14 && dataSize != 17 && dataSize != 21) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         reverseFlightConfig_t *cfg = reverseFlightConfigMutable();
@@ -4951,15 +4960,24 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         cfg->reverse_surface_gain = MIN(sbufReadU16(src), REVERSE_SURFACE_GAIN_MAX);
         cfg->reverse_fade = constrain(sbufReadU8(src), REVERSE_FADE_MIN, REVERSE_FADE_MAX);
         cfg->reverse_motor_dwell = MIN(sbufReadU8(src), 250);
-        cfg->reverse_coupled_axes = sbufReadU8(src) & REVERSE_COUPLED_AXES_MASK;
+        const uint8_t thrustAxes = sbufReadU8(src) & REVERSE_AXES_MASK;
         const uint8_t bidirMask = sbufReadU8(src);
         for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
             motorConfigMutable()->dev.motorControlMode[i] =
                 (bidirMask & BIT(i)) ? MOTOR_CONTROL_BIDIR : MOTOR_CONTROL_UNIDIR;
         }
-        if (dataSize == 17) {
+        if (dataSize >= 17) {
             cfg->reverse_vario_crossover = MIN(sbufReadU16(src), REVERSE_VARIO_CROSSOVER_MAX);
             cfg->reverse_vario_fade = constrain(sbufReadU8(src), REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX);
+        }
+        if (dataSize == 21) {
+            for (int axis = 0; axis < 3; axis++) {
+                cfg->reverse_gyro[axis] = MIN(sbufReadU8(src), REVERSE_GYRO_COUNT - 1);
+            }
+            reverseFlightConfigSetStickAxes(cfg, sbufReadU8(src) & REVERSE_AXES_MASK);
+        }
+        else {
+            reverseFlightConfigSetThrustAxes(cfg, thrustAxes);
         }
         break;
     }

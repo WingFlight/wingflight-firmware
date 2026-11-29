@@ -58,18 +58,31 @@ void reverseFlightSetMotion(float noseUp, float vario, bool valid);
 void reverseFlightUpdate(float stickThrottle, bool armed, bool airborne, float dT);
 
 float reverseFlightGetThrottle(void);        // motor command -1..1, after the reversal dwell
+
+// Keeps a bidirectional motor's mixer output on the side of the motor command: 0..1
+// forward, -1..0 reverse, 0 while the command is zero (deadband, dwell, failsafe). A
+// differential thrust mix adds the yaw correction to each motor; without this it spins
+// the motors at neutral and pushes one through zero into the other direction. Returns
+// the output unchanged with normal throttle.
+float reverseFlightClampMotor(float output);
 float reverseFlightGetSurfaceFactor(void);   // scales the main loop's gyro correction
-float reverseFlightGetAxisFactor(int axis);  // the main loop's factor for one axis: the surface factor, or the coupled factor
-float reverseFlightGetCoupledFactor(void);   // for a servo that moves both a surface and the gimbal
+float reverseFlightGetAxisFactor(int axis);  // the main loop's factor for one axis, from its reverse_*_gyro mode
+float reverseFlightGetCoupledFactor(void);   // the THRUST mode's factor
 float reverseFlightGetVectorFactor(void);    // scales the thrust vector loop's gyro correction
 
-// The stick keeps moving every surface and the gimbal the same way in both directions;
-// only the gyro correction reverses. The PID loops get that by turning the stick's rate
-// command into the aircraft's frame with these signs (the sign of the factor, holding the
-// last non-zero one) and scaling the whole loop by the factor: the stick part then cancels
-// out, and what the factor fades is the gyro correction alone (see pid.c).
+// By default the stick keeps moving every surface and the gimbal the same way in both
+// directions; only the gyro correction reverses. The PID loops get that by turning the
+// stick's rate command into the aircraft's frame with the stick signs (the sign of the
+// factor, holding the last non-zero one) and scaling the whole loop by the factor: the
+// stick part then cancels out, and what the factor fades is the gyro correction alone
+// (see pid.c). With reverse_*_stick ON the stick sign is 1: the stick already is a
+// command in the aircraft's frame, and reverses with the gyro.
 int8_t reverseFlightGetAxisSign(int axis);   // sign of reverseFlightGetAxisFactor(axis)
 int8_t reverseFlightGetVectorSign(void);     // sign of reverseFlightGetVectorFactor()
+int8_t reverseFlightGetStickSign(int axis);        // turns the stick into the main loop's frame
+int8_t reverseFlightGetVectorStickSign(int axis);  // turns the stick into the TV loop's frame
+int8_t reverseFlightGetManualSign(int axis);       // MANUAL: -1 where the stick reverses and the surfaces work reversed
+int8_t reverseFlightGetManualVectorSign(int axis); // MANUAL: the same for the gimbal
 bool  reverseFlightJustReversed(void);       // true for the one cycle the motor direction flipped
 int8_t reverseFlightGetDirection(void);      // +1 forward, -1 reverse (motor direction latch)
 float reverseFlightGetThrustEstimate(void);  // estimated real thrust -1..1

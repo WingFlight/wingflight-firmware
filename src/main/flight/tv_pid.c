@@ -509,7 +509,7 @@ static void tvPidApplyAxis(uint8_t axis)
     // which follows the thrust rather than the motion (see the PID sum below).
     // The same as pidGetSetpoint() with normal throttle.
     const float stick = pidGetStickSetpoint(axis);
-    float setpoint = pidGetLevelingSetpoint(axis) + stick * reverseFlightGetVectorSign();
+    float setpoint = pidGetLevelingSetpoint(axis) + stick * reverseFlightGetVectorStickSign(axis);
 
     // Independent attitude/heading hold for this loop only (BOXTVHOLD) -- see
     // tv_hold.c. Skipped while a safety mode is driving the main loop's setpoint
@@ -595,10 +595,13 @@ static void tvPidApplyAxis(uint8_t axis)
     // thrust passes through zero (flight/reverse_flight.c). The stick part of the setpoint
     // was turned with the same sign, so the stick tilts the gimbal as forward and only the
     // gyro's correction reverses; while the factor fades, put back the stick's feedforward
-    // it took away (as pid.c does). Factor 1 and no stick feed with normal throttle.
+    // it took away (as pid.c does). With reverse_*_stick ON the stick reverses with the
+    // thrust, and is put back in the direction the gimbal works. Factor 1 and no stick
+    // feed with normal throttle.
     const float vector = reverseFlightGetVectorFactor();
     tvPid.data[axis].pidSum = tvPid.data[axis].pidSum * vector +
-                              (1.0f - fabsf(vector)) * tvPid.coef[axis].Kf * masterGain * stick;
+                              (1.0f - fabsf(vector)) * tvPid.coef[axis].Kf * masterGain * stick *
+                              reverseFlightGetVectorStickSign(axis) * reverseFlightGetVectorSign();
 }
 
 void tvPidController(timeUs_t currentTimeUs)

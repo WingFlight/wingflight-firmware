@@ -227,10 +227,10 @@ def do_config():
     out = cli([
         "set throttle_mode = BIDIRECTIONAL",
         "set motor_control_mode = 1,1,1,1",   # SITL has four motor outputs
-        "set reverse_coupled_axes = 4",
+        "set reverse_yaw_gyro = THRUST",      # rudder linked to the gimbal yaw
         "mixer rule 5 set TP S5 1000 0",
         "get throttle_mode",
-        "get reverse_coupled_axes",
+        "get reverse_yaw_gyro",
         "save",
     ])
     print(out[-1500:])

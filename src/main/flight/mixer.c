@@ -55,6 +55,7 @@
 #include "rx/rx.h"
 
 #include "pg/mixer.h"
+#include "pg/motor.h"
 
 #include "sensors/gyro.h"
 
@@ -430,18 +431,19 @@ static void mixerUpdateInputs(void)
         // sign convention (yaw included), so no extra reversal is needed here.
         // With bidirectional (4D) throttle MANUAL is exactly the stabilised mode without the
         // gyro: the stick moves the surfaces and the gimbal the same way in both directions
-        // there too (reverse flight only reverses the gyro's correction), and the gimbal
-        // follows the stick here rather than the TV loop.
+        // there too (reverse flight only reverses the gyro's correction), except on an axis
+        // with reverse_*_stick ON, where it reverses as in stabilised flight. The gimbal
+        // follows the stick here rather than the TV loop. The signs are 1 with normal throttle.
         else {
-            mixerSetBypassInput(MIXER_IN_STABILIZED_ROLL, getManualDeflection(FD_ROLL));
-            mixerSetBypassInput(MIXER_IN_STABILIZED_PITCH, getManualDeflection(FD_PITCH));
-            mixerSetBypassInput(MIXER_IN_STABILIZED_YAW, getManualDeflection(FD_YAW));
+            mixerSetBypassInput(MIXER_IN_STABILIZED_ROLL, getManualDeflection(FD_ROLL) * reverseFlightGetManualSign(FD_ROLL));
+            mixerSetBypassInput(MIXER_IN_STABILIZED_PITCH, getManualDeflection(FD_PITCH) * reverseFlightGetManualSign(FD_PITCH));
+            mixerSetBypassInput(MIXER_IN_STABILIZED_YAW, getManualDeflection(FD_YAW) * reverseFlightGetManualSign(FD_YAW));
 
             // Only with the THRUST VECTOR switch on, as for the TV loop
             if (reverseFlightIsEnabled() && IS_RC_MODE_ACTIVE(BOXTHRUSTVECTOR)) {
-                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_ROLL, getTvManualDeflection(FD_ROLL));
-                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_PITCH, getTvManualDeflection(FD_PITCH));
-                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_YAW, getTvManualDeflection(FD_YAW));
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_ROLL, getTvManualDeflection(FD_ROLL) * reverseFlightGetManualVectorSign(FD_ROLL));
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_PITCH, getTvManualDeflection(FD_PITCH) * reverseFlightGetManualVectorSign(FD_PITCH));
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_YAW, getTvManualDeflection(FD_YAW) * reverseFlightGetManualVectorSign(FD_YAW));
             }
         }
     }
@@ -509,6 +511,23 @@ void mixerUpdate(timeUs_t currentTimeUs)
 
     // Evaluate rule-based mixer
     mixerUpdateRules();
+
+    // Bidirectional (4D) throttle: each bidirectional motor stays on the side of the motor
+    // command and stops with it, whatever a differential thrust rule adds. A clamped motor
+    // saturates its inputs, so the yaw I-term holds instead of winding up.
+    if (reverseFlightIsEnabled()) {
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            if (motorConfig()->dev.motorControlMode[i] != MOTOR_CONTROL_BIDIR)
+                continue;
+            const int index = MIXER_MOTOR_OFFSET + i;
+            const float clamped = reverseFlightClampMotor(mixer.output[index]);
+            if (clamped != mixer.output[index]) {
+                mixer.output[index] = clamped;
+                if (reverseFlightGetThrottle() != 0)
+                    mixerSaturateMotorOutput(i);
+            }
+        }
+    }
 }
 
 void INIT_CODE validateAndFixMixerConfig(void)

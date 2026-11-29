@@ -487,6 +487,10 @@ static const char * const lookupTableThrottleMode[] = {
     "NORMAL", "BIDIRECTIONAL",
 };
 
+static const char * const lookupTableReverseGyro[] = {
+    "MOTION", "THRUST", "NONE",
+};
+
 #ifdef USE_FBUS_MUX_FPGA
 static const char * const lookupTableFbusMuxMode[] = {
     "PWM", "FBUS", "DSHOT",
@@ -596,6 +600,7 @@ const lookupTableEntry_t lookupTables[] = {
 #endif
     LOOKUP_TABLE_ENTRY(lookupTableGovernorMode),
     LOOKUP_TABLE_ENTRY(lookupTableThrottleMode),
+    LOOKUP_TABLE_ENTRY(lookupTableReverseGyro),
 #ifdef USE_FBUS_MUX_FPGA
     LOOKUP_TABLE_ENTRY(lookupTableFbusMuxMode),
 #endif
@@ -1049,7 +1054,12 @@ const clivalue_t valueTable[] = {
     { "reverse_surface_gain",           VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, REVERSE_SURFACE_GAIN_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_surface_gain) },
     { "reverse_fade",                   VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_FADE_MIN, REVERSE_FADE_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_fade) },
     { "reverse_motor_dwell",            VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_motor_dwell) },
-    { "reverse_coupled_axes",           VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, REVERSE_COUPLED_AXES_MASK }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_coupled_axes) },
+    { "reverse_roll_gyro",              VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[0]) },
+    { "reverse_pitch_gyro",             VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[1]) },
+    { "reverse_yaw_gyro",               VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[2]) },
+    { "reverse_roll_stick",             VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[0]) },
+    { "reverse_pitch_stick",            VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[1]) },
+    { "reverse_yaw_stick",              VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[2]) },
     { "reverse_vario_crossover",        VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, REVERSE_VARIO_CROSSOVER_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_crossover) },
     { "reverse_vario_fade",             VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_fade) },
     { "rc_smoothness",              VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_smoothness) },
