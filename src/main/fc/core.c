@@ -971,10 +971,6 @@ void subTaskTelemetryPollSensors(timeUs_t currentTimeUs)
 {
     static timeUs_t lastGyroTempTimeUs = 0;
 
-#if defined(USE_SPORT_MASTER) && !defined(USE_FBUS_MASTER)
-    fbusSensorUpdate(currentTimeUs);
-#endif
-
     if (cmpTimeUs(currentTimeUs, lastGyroTempTimeUs) >= GYRO_TEMP_READ_DELAY_US) {
         // Read out gyro temperature if used for telemmetry
         gyroReadTemperature();

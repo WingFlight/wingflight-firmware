@@ -445,6 +445,14 @@ speed_atten_unittest_SRC := \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/speed_atten.c
 
+rc_adjustments_unittest_SRC := \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c \
+        $(USER_DIR)/fc/rc_adjustments.c \
+        $(USER_DIR)/pg/adjustments.c \
+        $(USER_DIR)/pg/blackbox.c \
+        $(USER_DIR)/pg/pg.c
+
 tune_advisor_unittest_SRC := \
         $(USER_DIR)/flight/tune_advisor.c
 
