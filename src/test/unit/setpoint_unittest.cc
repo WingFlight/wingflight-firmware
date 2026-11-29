@@ -23,6 +23,10 @@ float applyRatesCurve(const int, float rcCommandf) { return rcCommandf * fullSti
 
 static float feedforwardGain = 0.0f;
 float pidGetFeedforward(int, float rate) { return feedforwardGain * rate; }
+
+// Flight detection is tested in airborne_unittest.
+void airborneInit(void) {}
+void airborneUpdate(const float *) {}
 }
 // Dummy variables.
 uint8_t armingFlags = 0;

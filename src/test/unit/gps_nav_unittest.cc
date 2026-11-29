@@ -388,7 +388,7 @@ TEST_F(GpsNavTurnTest, SlowGroundSpeedIsFlooredSoTheYawRateStaysSane)
 
 TEST_F(GpsNavTurnTest, NavThrottleIsAPercentage)
 {
-    EXPECT_FLOAT_EQ(0.6f, navGetThrottle()); // default
+    EXPECT_FLOAT_EQ(0.65f, navGetThrottle()); // default (pg/gps_nav.c, raised to 65 in #186)
     gpsNavConfigMutable()->throttle = 45;
     EXPECT_FLOAT_EQ(0.45f, navGetThrottle());
 }
