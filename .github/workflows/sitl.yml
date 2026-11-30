@@ -31,3 +31,30 @@ jobs:
 
     - name: Smoke test
       run: python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+
+  sitl-windows:
+
+    # Most SITL users run it on Windows (wingflight-sitl-hitl's setup-sitl.ps1)
+    runs-on: windows-latest
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@v4
+
+    - name: Set up MSYS2
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: MSYS
+        update: false
+        install: make curl unzip git
+
+    - name: Install MinGW-w64 GCC
+      shell: msys2 {0}
+      run: make mingw_sdk_install
+
+    - name: Build SITL
+      shell: msys2 {0}
+      run: make -j$(nproc) TARGET=SITL
+
+    - name: Smoke test
+      run: python src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
