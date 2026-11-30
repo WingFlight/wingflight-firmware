@@ -1,9 +1,12 @@
 name: SITL
 
-# Builds TARGET=SITL and runs src/utils/sitl-smoke-test.py on it: boot, MSP, CLI save,
-# arming, motor and surface outputs (the default mixer and the rate loop), and the
-# clock under a bursty FDM feed. No flight model needed; the test feeds the FDM
-# packets itself. The JSBSim tooling is in the wingflight-sitl-hitl repo.
+# Builds TARGET=SITL and runs two checks on it:
+# - src/utils/sitl-smoke-test.py: boot, MSP, CLI save, arming, motor and surface outputs
+#   (the default mixer and the rate loop), and the clock under a bursty FDM feed. Needs no
+#   flight model; it feeds the FDM packets itself.
+# - src/utils/sitl/plane-check.py: the firmware flies the 2 m 3D plane from
+#   wingflight-sim-models in JSBSim: ANGLE holds the wings level, a roll stick banks the
+#   right way, ANGLE levels them again.
 
 on:
   pull_request:
@@ -15,6 +18,10 @@ on:
       - 'master'
       - 'RF-*'
 
+env:
+  # wingflight-sim-models commit the plane check flies; bump it to take model changes
+  MODELS_REF: 58170ec38d23fc334239391f065d6a7cef3e5480
+
 jobs:
 
   sitl-linux:
@@ -25,12 +32,27 @@ jobs:
     - name: Check out repository
       uses: actions/checkout@v4
 
+    - name: Check out the flight models
+      uses: actions/checkout@v4
+      with:
+        repository: WingFlight/wingflight-sim-models
+        ref: ${{ env.MODELS_REF }}
+        path: sim-models
+
     - name: Build SITL
       # Native build with the system gcc; the ARM toolchain is not needed
       run: make -j$(nproc) TARGET=SITL
 
     - name: Smoke test
       run: python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+
+    - name: Install JSBSim
+      run: |
+        python3 -m venv .venv
+        .venv/bin/pip install -q jsbsim
+
+    - name: Plane check
+      run: .venv/bin/python src/utils/sitl/plane-check.py obj/main/wingflight_SITL.elf sim-models/jsbsim/aircraft
 
   sitl-windows:
 
@@ -40,6 +62,13 @@ jobs:
     steps:
     - name: Check out repository
       uses: actions/checkout@v4
+
+    - name: Check out the flight models
+      uses: actions/checkout@v4
+      with:
+        repository: WingFlight/wingflight-sim-models
+        ref: ${{ env.MODELS_REF }}
+        path: sim-models
 
     - name: Set up MSYS2
       uses: msys2/setup-msys2@v2
@@ -58,3 +87,9 @@ jobs:
 
     - name: Smoke test
       run: python src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+
+    - name: Install JSBSim
+      run: python -m pip install -q jsbsim
+
+    - name: Plane check
+      run: python src/utils/sitl/plane-check.py obj/main/wingflight_SITL.elf sim-models/jsbsim/aircraft

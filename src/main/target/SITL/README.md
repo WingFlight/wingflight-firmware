@@ -29,6 +29,21 @@ under a bursty FDM feed. It feeds the FDM packets itself, so no flight model is
 needed, and uses only the Python standard library. The `SITL` workflow runs it on
 every PR. Ports 5761, 9002 and 9003 must be free.
 
+### Plane check
+
+```sh
+pip install jsbsim
+git clone https://github.com/WingFlight/wingflight-sim-models
+python3 src/utils/sitl/plane-check.py obj/main/wingflight_SITL.elf wingflight-sim-models/jsbsim/aircraft
+```
+
+The firmware flies the 2 m 3D plane model in JSBSim, closed loop and in real time:
+started in the air with ANGLE on, it has to keep the wings level, bank right on a
+right roll stick and level them again, without losing more than 40 m. A reversed
+aileron, a wrong mixer sign or a broken rate/level loop fails it. `PLANE_TRACE=1`
+prints the attitude every half second. The `SITL` workflow runs it on every PR, on the
+commit of wingflight-sim-models named in `MODELS_REF`.
+
 ### Ports
 
 | Direction | Address | Payload |
