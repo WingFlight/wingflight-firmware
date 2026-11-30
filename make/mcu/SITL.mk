@@ -66,11 +66,11 @@ MCU_EXCLUDES = \
             telemetry/srxl.c \
             io/displayport_oled.c
 
-# common/string_light.c redefines the C library's ctype functions, which
-# glibc also provides as macros: leave it to the C library on Linux/macOS.
-ifneq ($(OSFAMILY),windows)
+# common/string_light.c redefines the C library's ctype and strcasecmp functions,
+# which every host C library has: glibc as macros, MinGW-w64 (UCRT) as DLL imports,
+# which fail to build against the redefinitions. Leave them to the C library.
+# Its strcasestr(), which MinGW lacks, has its own copy in cli.c, the only user.
 MCU_EXCLUDES += common/string_light.c
-endif
 
 TARGET_MAP  = $(OBJECT_DIR)/$(FORKNAME)_$(TARGET).map
 
