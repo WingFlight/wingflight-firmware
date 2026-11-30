@@ -51,3 +51,6 @@ ubuntu*.log
 
 # EEPROM image file (created by SITL)
 eeprom.bin
+
+# local test dashboard settings (src/utils/local-ci)
+make/local-ci.json
