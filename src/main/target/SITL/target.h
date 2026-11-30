@@ -31,6 +31,12 @@
 
 #define SIMULATOR_MULTITHREAD
 
+// ESC sensor task at 250 Hz, as fast boards run it (STM32_UNIFIED: 100-250 Hz). The
+// generic default of 50 Hz is slower than the 10 ms reply window of the XDFLY/OMPHOBBY/ZTW
+// and FLYROTOR parameter dialogues: a reply arrives, but the request is resent and the
+// buffer reset before the next task run can decode it. (As in Rotorflight's SITL.)
+#define ESC_SENSOR_TASK_FREQ_HZ 250
+
 // use simulatior's attitude directly
 // disable this if wants to test AHRS algorithm
 #undef USE_IMU_CALC
@@ -112,8 +118,9 @@
 #undef USE_VCP
 #undef USE_PPM
 #undef USE_PWM
-#undef USE_SERIAL_RX
-#undef USE_SERIALRX_CRSF
+// Serial RX with CRSF over a TCP UART, for a (simulated) radio. CRSF v3 renegotiates
+// the baud rate, which a TCP port has no use for.
+#undef USE_CRSF_V3
 #undef USE_SERIALRX_GHST
 #undef USE_SERIALRX_IBUS
 #undef USE_SERIALRX_IBUS2
@@ -124,9 +131,9 @@
 #undef USE_SERIALRX_SUMH
 #undef USE_SERIALRX_XBUS
 // The backup RX providers decode serial RX frames (SBUS/FBUS/FPort/EX Bus/CRSF)
-// and timestamp bytes with microsISR(); SITL has neither a serial RX stack nor
-// drivers/system.c. Keep the core USE_RX_INPUT_BACKUP API (fc/core.c and msp.c
-// call it unconditionally) but build it with no providers, so it stays inert.
+// from a second receiver, which SITL has no use for. Keep the core
+// USE_RX_INPUT_BACKUP API (fc/core.c and msp.c call it unconditionally) but build
+// it with no providers, so it stays inert.
 #undef USE_RX_INPUT_BACKUP_SBUS
 #undef USE_RX_INPUT_BACKUP_FBUS
 #undef USE_RX_INPUT_BACKUP_FPORT
@@ -139,7 +146,6 @@
 #undef USE_SPORT_MASTER
 #undef USE_TELEMETRY_MAVLINK
 #undef USE_RESOURCE_MGMT
-#undef USE_TELEMETRY_CRSF
 #undef USE_TELEMETRY_GHST
 #undef USE_TELEMETRY_IBUS
 #undef USE_TELEMETRY_JETIEXBUS
