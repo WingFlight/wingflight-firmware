@@ -58,6 +58,15 @@ aileron, a wrong mixer sign or a broken rate/level loop fails it. `PLANE_TRACE=1
 prints the attitude every half second. The `SITL` workflow runs it on every PR, on the
 commit of wingflight-sim-models named in `MODELS_REF`.
 
+### Local test dashboard
+
+```sh
+python3 src/utils/local-ci/local_ci.py
+```
+
+Runs the same builds, unit tests and SITL checks as CI on your machine, one after another, and
+shows them in a web page. See [its README](../../../utils/local-ci/README.md).
+
 ### Ports
 
 | Direction | Address | Payload |
