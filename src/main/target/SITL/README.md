@@ -16,6 +16,19 @@ make TARGET=SITL            # -> obj/main/wingflight_SITL.elf (a native executab
 On Linux/macOS the system `gcc` is used. Delete any stale
 `obj/main/wingflight_SITL.exe`: `make` only produces the `.elf`.
 
+### Smoke test
+
+```sh
+python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+```
+
+Runs the build in a temporary directory and checks first start, MSP identity, a CLI
+save, arming, motor 1 at full throttle, the default mixer's surface outputs (roll,
+pitch and yaw sticks, and the ailerons countering a measured roll rate) and the clock
+under a bursty FDM feed. It feeds the FDM packets itself, so no flight model is
+needed, and uses only the Python standard library. The `SITL` workflow runs it on
+every PR. Ports 5761, 9002 and 9003 must be free.
+
 ### Ports
 
 | Direction | Address | Payload |

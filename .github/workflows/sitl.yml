@@ -1,0 +1,33 @@
+name: SITL
+
+# Builds TARGET=SITL and runs src/utils/sitl-smoke-test.py on it: boot, MSP, CLI save,
+# arming, motor and surface outputs (the default mixer and the rate loop), and the
+# clock under a bursty FDM feed. No flight model needed; the test feeds the FDM
+# packets itself. The JSBSim tooling is in the wingflight-sitl-hitl repo.
+
+on:
+  pull_request:
+    branches:
+      - 'master'
+      - 'RF-*'
+  push:
+    branches:
+      - 'master'
+      - 'RF-*'
+
+jobs:
+
+  sitl-linux:
+
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@v4
+
+    - name: Build SITL
+      # Native build with the system gcc; the ARM toolchain is not needed
+      run: make -j$(nproc) TARGET=SITL
+
+    - name: Smoke test
+      run: python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
