@@ -189,22 +189,33 @@ class FdmFeed(threading.Thread):
         self.burst = burst
         self.roll_rate = 0.0
         self.running = True
+        self.error = None       # set if the feed died; check() turns it into a Failure
 
     def run(self):
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        t0 = time.monotonic()
-        n = 0
-        while self.running:
-            for _ in range(self.burst):
-                ts = n / self.rate
-                # timestamp, gyro rpy, accel xyz (NED body, 1 g up), quat wxyz, velocity, position
-                pkt = struct.pack("<17d", ts, self.roll_rate, 0, 0, 0, 0, -9.80665,
-                                  1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-                s.sendto(pkt, ("127.0.0.1", FDM_PORT))
-                n += 1
-            delay = t0 + n / self.rate - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            t0 = time.monotonic()
+            n = 0
+            while self.running:
+                for _ in range(self.burst):
+                    ts = n / self.rate
+                    # timestamp, gyro rpy, accel xyz (NED body, 1 g up), quat wxyz, velocity, position
+                    pkt = struct.pack("<17d", ts, self.roll_rate, 0, 0, 0, 0, -9.80665,
+                                      1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                    s.sendto(pkt, ("127.0.0.1", FDM_PORT))
+                    n += 1
+                delay = t0 + n / self.rate - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+        except Exception as e:
+            self.error = e
+
+    def check(self):
+        """A stage only counts if its feed ran throughout."""
+        if self.error:
+            raise Failure("FDM feed stopped: %r" % self.error)
+        if not self.is_alive() and self.running:
+            raise Failure("FDM feed stopped")
 
 
 class OutputReader(threading.Thread):
@@ -367,6 +378,7 @@ def run(elf, rundir):
         motors = outputs.motors()
         if armed or not motors or motors[0] != 0:
             raise Failure("switch off: armed=%s motors=%s" % (armed, motors))
+        feed.check()
         log("PASS disarmed, motor 1 = 0")
         sock.close()
     finally:
@@ -377,20 +389,25 @@ def run(elf, rundir):
 
     # 6. the firmware clock follows real time under a bursty FDM feed
     feed = FdmFeed(burst=4)
+    feed.start()
+    # Same epoch for both clocks: the firmware's uptime starts in systemInit(), just after
+    # the process does, so `real` is the uptime plus the boot time and never less
+    t0 = time.time()
     sitl = Sitl(elf, rundir, "4-clock")
     try:
-        feed.start()
         sock = connect_uart1(sitl)
-        t0 = time.time()
         time.sleep(10)
         out = cli(sock, ["status"])
         real = time.time() - t0
         sock.close()
+        feed.check()
         uptime = [int(w) for line in out.splitlines() if "System Uptime" in line
                   for w in line.replace(",", " ").split() if w.isdigit()]
-        if not uptime or abs(uptime[0] - real) > 4:
-            raise Failure("clock under a bursty feed: firmware uptime %s s after %.0f s\n%s" % (uptime, real, out))
-        log("PASS clock: uptime %d s after %.0f s with packets sent 4 at a time" % (uptime[0], real))
+        if not uptime or not (real - 5 <= uptime[0] <= real + 1):
+            raise Failure("clock under a bursty feed: firmware uptime %s s, %.1f s after starting the "
+                          "process\n%s" % (uptime, real, out))
+        log("PASS clock: uptime %d s, %.1f s after starting the process, with packets sent 4 at a time"
+            % (uptime[0], real))
     finally:
         feed.running = False
         sitl.stop()

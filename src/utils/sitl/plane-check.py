@@ -64,6 +64,7 @@ class Rc(threading.Thread):
         self.frame = smoke.rc_frame()
         self.armed = False
         self.flags = []
+        self.status_seen = False    # flags/armed are only meaningful once a status came back
         self.error = None
         self.running = True
 
@@ -74,6 +75,7 @@ class Rc(threading.Thread):
                 self.msp.rc(self.frame)
                 if n % 10 == 0:
                     self.armed, self.flags = self.msp.status()
+                    self.status_seen = True
                 n += 1
                 time.sleep(0.02)
         except Exception as e:      # reported by the main loop
@@ -164,9 +166,11 @@ class Model:
 
 def configure(elf, rundir):
     sitl = Sitl(elf, rundir, "1-first-start")
-    if sitl.wait(30) != 0:
-        raise Failure("first start did not write the defaults")
-    sitl.stop()
+    try:
+        if sitl.wait(30) != 0:
+            raise Failure("first start did not write the defaults")
+    finally:
+        sitl.stop()     # also on a timeout, so the process doesn't keep the ports
     sitl = Sitl(elf, rundir, "2-config")
     try:
         sock = connect_uart1(sitl)
@@ -214,11 +218,13 @@ def fly(elf, rundir, aircraft_dir):
             time.sleep(0.2)
             if rc.error:
                 raise Failure("RC: %s" % rc.error)
-            if not rc.flags:
+            if rc.status_seen and not rc.flags:
                 break
-            if rc.flags != seen:
+            if rc.status_seen and rc.flags != seen:
                 log("     waiting on %s" % rc.flags)
                 seen = rc.flags
+        if not rc.status_seen:
+            raise Failure("no MSP status within 30 s")
         if rc.flags:
             raise Failure("arming blockers did not clear within 30 s: %s" % rc.flags)
         rc.set(throttle=1000, aux1=ARM_ON)
