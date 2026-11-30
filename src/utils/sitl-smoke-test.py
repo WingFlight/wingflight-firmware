@@ -493,7 +493,10 @@ def run(elf, rundir):
             armed, flags = msp.status()
         if flags:
             raise Failure("CRSF: arming blockers did not clear within 30 s: %s" % flags)
-        if not radio.frames or radio.bad_crc:
+        deadline = time.time() + 5      # telemetry starts with the link, a moment after RX
+        while radio.frames < 10 and time.time() < deadline:
+            time.sleep(0.1)
+        if radio.frames < 10 or radio.bad_crc:
             raise Failure("CRSF telemetry: %d frames, %d with a bad CRC" % (radio.frames, radio.bad_crc))
         log("PASS CRSF: RX up, %d telemetry frames, no CRC errors" % radio.frames)
 
