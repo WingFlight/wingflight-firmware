@@ -29,6 +29,20 @@ under a bursty FDM feed. It feeds the FDM packets itself, so no flight model is
 needed, and uses only the Python standard library. The `SITL` workflow runs it on
 every PR. Ports 5761, 9002 and 9003 must be free.
 
+### Virtual ESCs
+
+```sh
+python3 src/utils/sitl/esc/esc_check.py obj/main/wingflight_SITL.elf [protocol ...]
+python3 src/utils/sitl/esc/esc_sim.py --protocol openyge --port 5763     # one ESC, by hand
+```
+
+Emulated ESCs answer on UART3 as OpenYGE, Hobbywing V5, Scorpion, FlyRotor, XDFly,
+OMPHobby or ZTW would. For each, the check configures the ESC sensor, waits for the
+firmware to read the parameter block (`MSP_ESC_PARAMETERS`), checks the telemetry
+(`MSP_MOTOR_TELEMETRY`) and writes one setting back (`MSP_SET_ESC_PARAMETERS`) until the
+emulated ESC holds the new value: the path the Configurator's ESC tab uses. Standard
+library only; from rotorflight-firmware#601.
+
 ### Plane check
 
 ```sh

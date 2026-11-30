@@ -39,6 +39,11 @@ FDM_PORT = 9003         # we send FDM packets here
 OUTPUT_PORT = 9002      # and read the output packets here
 UART1_PORT = 5761       # MSP RX and the CLI
 
+
+def uart_port(n):
+    """TCP port of UARTn."""
+    return 5760 + n
+
 MSP_API_VERSION = 1
 MSP_FC_VARIANT = 2
 MSP_BOARD_INFO = 4

@@ -1,9 +1,12 @@
 name: SITL
 
-# Builds TARGET=SITL and runs two checks on it:
+# Builds TARGET=SITL and runs three checks on it:
 # - src/utils/sitl-smoke-test.py: boot, MSP, CLI save, arming, motor and surface outputs
 #   (the default mixer and the rate loop), and the clock under a bursty FDM feed. Needs no
 #   flight model; it feeds the FDM packets itself.
+# - src/utils/sitl/esc/esc_check.py: virtual ESCs (OpenYGE, Hobbywing V5, Scorpion, FlyRotor,
+#   XDFly, OMPHobby, ZTW) on UART3: the parameter block is read, telemetry arrives, a
+#   parameter write reaches the ESC.
 # - src/utils/sitl/plane-check.py: the firmware flies the 2 m 3D plane from
 #   wingflight-sim-models in JSBSim: ANGLE holds the wings level, a roll stick banks the
 #   right way, ANGLE levels them again.
@@ -46,6 +49,9 @@ jobs:
     - name: Smoke test
       run: python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
 
+    - name: ESC check
+      run: python3 src/utils/sitl/esc/esc_check.py obj/main/wingflight_SITL.elf
+
     - name: Install JSBSim
       run: |
         python3 -m venv .venv
@@ -87,6 +93,9 @@ jobs:
 
     - name: Smoke test
       run: python src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+
+    - name: ESC check
+      run: python src/utils/sitl/esc/esc_check.py obj/main/wingflight_SITL.elf
 
     - name: Install JSBSim
       run: python -m pip install -q jsbsim
