@@ -210,6 +210,20 @@ Configurator and Lua versions misread the servo lists:
   `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
   instead of eight: the rate, which came after rpos, is gone.
 
+## Minimum F Gain Lowered to 5
+
+The roll, pitch and yaw F gain floor (`PID_F_GAIN_MIN` in
+`src/main/flight/pid.h`) is now 5 instead of 50. Light airframes with very
+large surfaces need far less feedforward: at 50 the F-term alone overshoots and
+P and I fight it back, which shows as a wobble when the stick returns to
+centre. MANUAL no longer depends on this floor; its full-stick throw has its
+own minimum (`MANUAL_MIN_THROW`, 30 % travel, in `src/main/flight/setpoint.c`).
+
+The floor still applies to the CLI (`roll_f_gain`, `pitch_f_gain`,
+`yaw_f_gain`), in-flight adjustments and `MSP_SET_PID_TUNING`. Stored profiles
+keep their values; nothing is reset. The Configurator allows F down to 5 on the
+Profiles tab.
+
 ## ATT HOLD Gives Up a Lost Target
 
 The quaternion hold (`flight/hold_engine.c`, shared by ATT HOLD and the thrust
