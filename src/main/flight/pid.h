@@ -46,9 +46,11 @@
 // Floor on roll/pitch/yaw F gain. F sets most of the surface deflection for a commanded rate; P
 // and I are small corrections on top (I is capped by error_limit). With the default P and I, F = 0
 // lets full stick reach only about 100 of a commanded 250 deg/s on roll and pitch, late, once I
-// has wound up. At 50, I can still make up the rest of the deflection. MANUAL (MANUAL_MODE) has
-// its own full-stick floor in setpoint.c and does not rely on this.
-#define PID_F_GAIN_MIN              50
+// has wound up. Light airframes with very large surfaces need far less F than that: at 50 the
+// feedforward alone overshoots and P and I fight it back, which shows as a wobble when the stick
+// returns to centre. So the floor only keeps F from reaching 0. MANUAL (MANUAL_MODE) has its own
+// full-stick floor (MANUAL_MIN_THROW in setpoint.c) and does not rely on this.
+#define PID_F_GAIN_MIN              5
 
 // Floor on the combined throttle x GPS speed attenuation of P, D, F and B, so no TPA/SPA
 // curve can take the surfaces' stick authority away.
