@@ -617,6 +617,11 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     pid.propHangCosAngle = cos_approx(DEGREES_TO_RADIANS(constrain(propHangConfig->angle, PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX)));
     pid.propHangFade = MIN(propHangConfig->fade, PROP_HANG_FADE_MAX) * 0.001f;
 
+    // I-term stick limit (separate per-profile storage, see itermStickConfig_t)
+    const itermStickConfig_t *itermStickConfig = itermStickConfigs(getCurrentPidProfileIndex());
+    for (int i = 0; i < PID_AXIS_COUNT; i++)
+        pid.itermStickLimit[i] = MIN(itermStickConfig->limit[i], 100) * 0.01f;
+
 
     // Initialise sub-profiles
 #ifdef USE_ACC
@@ -653,6 +658,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(levelConfigsMutable(dstPidProfileIndex), levelConfigs(srcPidProfileIndex), sizeof(levelConfig_t));
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
+        memcpy(itermStickConfigsMutable(dstPidProfileIndex), itermStickConfigs(srcPidProfileIndex), sizeof(itermStickConfig_t));
     }
 }
 
@@ -716,6 +722,39 @@ static float applyItermRelax(int axis, float itermError, float gyroRate, float s
     DEBUG_AXIS(ITERM_RELAX, axis, 5, itermError * 1000);
 
     return itermError;
+}
+
+/*
+ * I-term stick limit
+ *
+ * While the pilot holds the stick out, the aircraft flies a commanded rotation. The rate
+ * error there comes from F not matching the airspeed or the prop wash, not from a trim the
+ * surfaces need. Integrating it winds I up during the roll, and at the stop that I cancels
+ * the opposite surface P puts in: the surface only goes back to neutral and the aircraft
+ * drifts on (logs: roll I at its limit, up to 190 deg rolled after the stick was centred).
+ *
+ * From half the limit the accumulation fades out, and beyond the limit it is held. What I
+ * already holds (the trim) stays, and decay runs as normal. Not while a leveling mode shapes
+ * the axis: there the stick is an angle, and I must trim the held angle.
+ */
+static float getItermStickFactor(int axis)
+{
+    const float limit = pid.itermStickLimit[axis];
+
+    if (limit <= 0)
+        return 1.0f;
+
+#ifdef USE_ACC
+    if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
+        return 1.0f;
+#endif
+
+    const float deflection = fabsf(getRcDeflection(axis));
+    const float factor = constrainf((limit - deflection) / (0.5f * limit), 0.0f, 1.0f);
+
+    DEBUG_AXIS(ITERM_RELAX, axis, 6, factor * 1000);
+
+    return factor;
 }
 
 static void updateCrossAxisRelax(void)
@@ -1189,7 +1228,8 @@ static void pidApplyMode1(uint8_t axis)
     const float propHangRelax = (axis == PID_ROLL) ? pid.propHangRelax :
                                 (axis == PID_YAW) ? pid.propHangYawRelax : 0;
 
-    const float itermErrorRate = applyItermRelax(axis, errorRate, gyroRate, setpoint) * crossAxisRelax * snapRelax * (1.0f - propHangRelax);
+    const float itermErrorRate = applyItermRelax(axis, errorRate, gyroRate, setpoint) * crossAxisRelax * snapRelax *
+                                 (1.0f - propHangRelax) * getItermStickFactor(axis);
 
     // Saturation
     const bool saturation = (pidAxisSaturated(axis) && pid.data[axis].axisError * itermErrorRate > 0);

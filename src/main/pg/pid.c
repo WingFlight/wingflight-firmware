@@ -213,6 +213,22 @@ void pgResetFn_propHangConfigs(propHangConfig_t *configs)
     }
 }
 
+PG_REGISTER_ARRAY_WITH_RESET_FN(itermStickConfig_t, PID_PROFILE_COUNT, itermStickConfigs, PG_ITERM_STICK_CONFIG, 0);
+
+void resetItermStickConfig(itermStickConfig_t *config)
+{
+    RESET_CONFIG(itermStickConfig_t, config,
+        .limit = { 0, 0, 0 },
+    );
+}
+
+void pgResetFn_itermStickConfigs(itermStickConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetItermStickConfig(&configs[i]);
+    }
+}
+
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis)
 {
     if (!override) {

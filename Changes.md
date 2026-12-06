@@ -210,6 +210,27 @@ Configurator and Lua versions misread the servo lists:
   `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
   instead of eight: the rate, which came after rpos, is gone.
 
+## I-Term Stick Limit
+
+`iterm_stick_limit = <roll>,<pitch>,<yaw>` (per PID profile, percent of stick,
+0 = off, default `0,0,0`) stops I from building while the stick is held out.
+Beyond half the limit the accumulation fades out, and beyond the limit it is
+held. What I already holds (the trim) stays, and I-term decay runs as normal.
+With the stick near centre I trims as before.
+
+During a commanded roll the rate error comes from F not matching the airspeed
+or the prop wash, not from a trim the surfaces need. Logs showed roll I winding
+to its limit in every full-stick roll; at the stop it cancelled the opposite
+aileron P puts in, so the aileron only went back to neutral and the aircraft
+rolled on (up to 190 deg after the stick was centred). Not applied while ANGLE
+or a mode leveling with it shapes roll and pitch: there the stick is an angle,
+and I must trim the held angle.
+
+Separate per-profile storage (`PG_ITERM_STICK_CONFIG`, 1027), so adding it
+resets nothing. CLI only for now (no MSP or Configurator field). Blackbox
+header line `iterm_stick_limit`; debug mode `ITERM_RELAX` value 6 is the
+accumulation factor (x1000) on the `debug_axis`.
+
 ## F Gain Can Be 0
 
 The roll, pitch and yaw F gain floor (`PID_F_GAIN_MIN` in
