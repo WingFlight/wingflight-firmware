@@ -1729,6 +1729,9 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("prop_hang", "%d,%d,%d",                propHangConfigs(getCurrentPidProfileIndex())->strength,
                                                                             propHangConfigs(getCurrentPidProfileIndex())->angle,
                                                                             propHangConfigs(getCurrentPidProfileIndex())->fade);
+        BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        itermStickConfigs(getCurrentPidProfileIndex())->limit[0],
+                                                                            itermStickConfigs(getCurrentPidProfileIndex())->limit[1],
+                                                                            itermStickConfigs(getCurrentPidProfileIndex())->limit[2]);
         // mode, deadband, hysteresis, reverse limit, motor time, time constant, surface gain, fade, dwell,
         // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
         // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the

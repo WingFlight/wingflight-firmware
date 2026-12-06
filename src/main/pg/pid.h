@@ -222,5 +222,14 @@ PG_DECLARE_ARRAY(propHangConfig_t, PID_PROFILE_COUNT, propHangConfigs);
 
 void resetPropHangConfig(propHangConfig_t *config);
 
+// I-term stick limit, one per PID profile. Separate storage, like snapRelaxConfig_t.
+typedef struct {
+    uint8_t  limit[PID_AXIS_COUNT];  // Stick deflection, percent, beyond which I stops building on that axis. 0 = off
+} itermStickConfig_t;
+
+PG_DECLARE_ARRAY(itermStickConfig_t, PID_PROFILE_COUNT, itermStickConfigs);
+
+void resetItermStickConfig(itermStickConfig_t *config);
+
 // Positive axis overrides use the SAFE-style range; zero preserves the legacy shared value.
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis);

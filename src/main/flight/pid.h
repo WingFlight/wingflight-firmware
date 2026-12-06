@@ -162,6 +162,8 @@ typedef struct pid_s {
     pt1Filter_t propHangVarioFilter;            // Vario for the hang test, smoothed over about a second
     float reverseTrim[PID_AXIS_COUNT][2];       // Reverse flight: slow average of each axis's I, [0] forward, [1] reverse
 
+    float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see itermStickConfig_t
+
     float itermDecayRate[PID_AXIS_COUNT];
     float itermDecayLimit;
 

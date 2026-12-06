@@ -889,3 +889,68 @@ TEST_F(PIDReverseFlightTest, NoneAxisKeepsStickAndGyroInReverse)
     fly(-300, 3.0f);
     EXPECT_NEAR(rollOutput(0.1f, 100), forward, fabsf(forward) * 1e-3f);
 }
+
+class PIDItermStickTest : public PIDTestBase {
+  public:
+    void TearDown() override
+    {
+        gyro.gyroADCf[0] = 0;
+        PIDTestBase::TearDown();
+    }
+    // Roll axis data after holding the roll stick at stick for 500 ms with the airframe
+    // rolling at gyroRate, iterm_stick_limit roll at limit
+    pidAxisData_t rollAfterHold(uint8_t limit, float stick, float gyroRate)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        itermStickConfigsMutable(0)->limit[0] = limit;
+        pidInit(mockPidProfile);
+
+        gyro.gyroADCf[0] = gyroRate;
+
+        PIDIO input;
+        for (int i = 0; i < 500; i++) {
+            input[0].push_back(stick);
+            input[1].push_back(0);
+            input[2].push_back(0);
+            input[3].push_back(0);
+        }
+        getResponse(input);
+        return pidGetAxisData()[0];
+    }
+};
+
+TEST_F(PIDItermStickTest, HeldStickDoesNotWindUpI)
+{
+    // Airframe rolling at half the commanded rate: I winds up unless the stick limit holds it
+    const pidAxisData_t off = rollAfterHold(0, 0.8f, 0.4f * 360);
+    EXPECT_GT(off.axisError, 0);
+
+    const pidAxisData_t on = rollAfterHold(50, 0.8f, 0.4f * 360);
+    EXPECT_FLOAT_EQ(on.axisError, 0);
+    EXPECT_FLOAT_EQ(on.P, off.P);
+}
+
+TEST_F(PIDItermStickTest, CentredStickStillTrims)
+{
+    // Stick centred, airframe drifting: I trims as without the limit
+    const pidAxisData_t off = rollAfterHold(0, 0, -50);
+    const pidAxisData_t on = rollAfterHold(50, 0, -50);
+    EXPECT_GT(off.axisError, 0);
+    EXPECT_FLOAT_EQ(on.axisError, off.axisError);
+}
+
+TEST_F(PIDItermStickTest, FadesBetweenHalfAndFullLimit)
+{
+    // Stick at 3/4 of the limit: I builds at about half the rate
+    const pidAxisData_t off = rollAfterHold(0, 0.375f, 0);
+    const pidAxisData_t on = rollAfterHold(50, 0.375f, 0);
+    EXPECT_GT(on.axisError, off.axisError * 0.4f);
+    EXPECT_LT(on.axisError, off.axisError * 0.6f);
+}
