@@ -184,7 +184,7 @@
 #define PG_SERVO_TRIMS               1024
 #define PG_FBUS_MUX_FPGA_CONFIG      1025
 #define PG_REVERSE_FLIGHT_CONFIG     1026
-#define PG_ITERM_STICK_CONFIG        1027
+#define PG_PID_AXIS_CONFIG           1027
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

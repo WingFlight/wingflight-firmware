@@ -63,6 +63,8 @@ bool mixerStabilizationBypassed(void) { return stabilizationBypassed; }
 void attHoldInit(const pidProfile_t *) {}
 float attHoldApply(int, float pidSetpoint) { return pidSetpoint; }
 float attHoldIDecayScale(int) { return 1.0f; }
+bool mockAttHoldHolding = false;
+bool attHoldIsHolding(int) { return mockAttHoldHolding; }
 uint8_t getCurrentPidProfileIndex(void) { return 0; }
 void changePidProfile(uint8_t) {}
 } // extern "C"
@@ -676,6 +678,45 @@ TEST_F(PIDReverseFlightTest, HandoverKeepsStickDropsGyro)
     EXPECT_FLOAT_EQ(rollOutput(0, 100), 0);
 }
 
+// With P on the rate error the stick loses P's share of its throw while the factor fades:
+// the stick feed puts back F's share only. With P on the gyro only (p_setpoint_weight 0) the
+// stick's throw is F's alone, the same forward, through the handover and in reverse.
+TEST_F(PIDReverseFlightTest, DamperKeepsStickThrowThroughHandover)
+{
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float rateForward = rollOutput(0.1f, 0);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_LT(rollOutput(0.1f, 0), rateForward * 0.9f);
+
+    reverseFlightReset();
+    pidAxisConfigsMutable(0)->p_setpoint_weight[0] = 0;
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+}
+
+// In reverse only the damping reverses: the surface moves against the rotation in the
+// aircraft's frame, so the other way round than forward
+TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
+{
+    pidAxisConfigsMutable(0)->p_setpoint_weight[0] = 0;
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0, 100);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_LT(forward, 0);
+    EXPECT_NEAR(rollOutput(0, 100), -forward, fabsf(forward) * 1e-3f);
+}
+
 // Falling out of a reverse hang the aircraft still turns fast when the thrust goes forward
 // again. On a coupled axis (rudder linked to the gimbal yaw) the gyro is already back on in
 // the handover, and I used to integrate the left-over rotation to its limit.
@@ -909,7 +950,7 @@ class PIDItermStickTest : public PIDTestBase {
             mockPidProfile->pid[axis].F = 0;
             mockPidProfile->pid[axis].B = 0;
         }
-        itermStickConfigsMutable(0)->limit[0] = limit;
+        pidAxisConfigsMutable(0)->iterm_stick_limit[0] = limit;
         pidInit(mockPidProfile);
 
         gyro.gyroADCf[0] = gyroRate;
@@ -953,4 +994,113 @@ TEST_F(PIDItermStickTest, FadesBetweenHalfAndFullLimit)
     const pidAxisData_t on = rollAfterHold(50, 0.375f, 0);
     EXPECT_GT(on.axisError, off.axisError * 0.4f);
     EXPECT_LT(on.axisError, off.axisError * 0.6f);
+}
+
+class PIDDamperTest : public PIDTestBase {
+  public:
+    void TearDown() override
+    {
+        gyro.gyroADCf[0] = 0;
+        mockAttHoldHolding = false;
+        DISABLE_FLIGHT_MODE(ANGLE_MODE);
+        DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+        PIDTestBase::TearDown();
+    }
+    // Roll only, P and F, I and D off; weight and authority in percent
+    void setup(uint16_t P, uint16_t F, uint8_t weight, uint8_t authority = 100)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 0;
+            mockPidProfile->pid[axis].I = 0;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        mockPidProfile->pid[0].P = P;
+        mockPidProfile->pid[0].F = F;
+        pidAxisConfigsMutable(0)->p_setpoint_weight[0] = weight;
+        pidAxisConfigsMutable(0)->gyro_authority[0] = authority;
+        pidInit(mockPidProfile);
+    }
+    // Roll output over ms milliseconds with the roll stick at stick and the gyro at gyroRate
+    std::vector<float> roll(float stick, float gyroRate, int ms)
+    {
+        gyro.gyroADCf[0] = gyroRate;
+        PIDIO input;
+        for (int i = 0; i < ms; i++) {
+            input[0].push_back(stick);
+            for (int axis = 1; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        return getResponse(input)[0];
+    }
+};
+
+TEST_F(PIDDamperTest, StickThrowIndependentOfP)
+{
+    setup(0, 100, 0);
+    const float fOnly = roll(0.5f, 0, 10).back();
+
+    setup(200, 100, 0);
+    EXPECT_FLOAT_EQ(roll(0.5f, 0, 10).back(), fOnly);
+
+    // With P on the rate error, P adds to the stick's throw
+    setup(200, 100, 100);
+    EXPECT_GT(roll(0.5f, 0, 10).back(), fOnly * 1.1f);
+}
+
+TEST_F(PIDDamperTest, DampsLikeRateLoopWithStickCentred)
+{
+    setup(100, 100, 100);
+    const float rate = roll(0, 200, 10).back();
+    setup(100, 100, 0);
+    EXPECT_LT(rate, 0);
+    EXPECT_FLOAT_EQ(roll(0, 200, 10).back(), rate);
+}
+
+TEST_F(PIDDamperTest, AuthorityCapsFeedbackNotStick)
+{
+    setup(200, 100, 0, 10);
+    EXPECT_NEAR(roll(0, 2000, 10).back(), -0.10f, 1e-5f);
+
+    // The stick keeps its throw on top of the capped feedback
+    setup(0, 100, 0, 10);
+    const float stick = roll(0.5f, 0, 10).back();
+    setup(200, 100, 0, 10);
+    EXPECT_NEAR(roll(0.5f, 2000, 10).back(), stick - 0.10f, 1e-5f);
+}
+
+TEST_F(PIDDamperTest, ProfileSwitchFadesWeight)
+{
+    setup(200, 0, 100);
+    const float full = roll(0.5f, 0, 10).back();
+    EXPECT_GT(full, 0);
+
+    // New profile weight 0: P's share of the stick fades out over 150 ms, no step
+    pidAxisConfigsMutable(0)->p_setpoint_weight[0] = 0;
+    pidChangeProfile(mockPidProfile);
+    const std::vector<float> out = roll(0.5f, 0, 200);
+    EXPECT_NEAR(out[0], full, fabsf(full) * 0.02f);
+    EXPECT_NEAR(out[74], full * 0.5f, fabsf(full) * 0.02f);
+    EXPECT_FLOAT_EQ(out.back(), 0);
+}
+
+TEST_F(PIDDamperTest, LevelingAndHoldGetFullWeight)
+{
+    setup(200, 0, 100);
+    const float full = roll(0.5f, 0, 10).back();
+
+    setup(200, 0, 0);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    EXPECT_NEAR(roll(0.5f, 0, 200).back(), full, fabsf(full) * 1e-3f);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
+    EXPECT_FLOAT_EQ(roll(0.5f, 0, 200).back(), 0);
+
+    // ATT HOLD only while holding, not while the stick still tracks freely
+    ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
+    EXPECT_FLOAT_EQ(roll(0.5f, 0, 200).back(), 0);
+    mockAttHoldHolding = true;
+    EXPECT_NEAR(roll(0.5f, 0, 200).back(), full, fabsf(full) * 1e-3f);
 }

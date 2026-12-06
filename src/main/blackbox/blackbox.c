@@ -1729,9 +1729,15 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("prop_hang", "%d,%d,%d",                propHangConfigs(getCurrentPidProfileIndex())->strength,
                                                                             propHangConfigs(getCurrentPidProfileIndex())->angle,
                                                                             propHangConfigs(getCurrentPidProfileIndex())->fade);
-        BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        itermStickConfigs(getCurrentPidProfileIndex())->limit[0],
-                                                                            itermStickConfigs(getCurrentPidProfileIndex())->limit[1],
-                                                                            itermStickConfigs(getCurrentPidProfileIndex())->limit[2]);
+        BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[2]);
+        BLACKBOX_PRINT_HEADER_LINE("p_setpoint_weight", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->p_setpoint_weight[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->p_setpoint_weight[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->p_setpoint_weight[2]);
+        BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);
         // mode, deadband, hysteresis, reverse limit, motor time, time constant, surface gain, fade, dwell,
         // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
         // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the

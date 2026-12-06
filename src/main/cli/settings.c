@@ -1145,9 +1145,13 @@ const clivalue_t valueTable[] = {
     { "prop_hang_angle",            VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX }, PG_PROP_HANG_CONFIG, offsetof(propHangConfig_t, angle) },
     { "prop_hang_fade",             VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PROP_HANG_FADE_MAX }, PG_PROP_HANG_CONFIG, offsetof(propHangConfig_t, fade) },
 
-    // I-term stick limit: roll, pitch, yaw stick deflection (percent) beyond which I stops
-    // building, so a held roll does not wind it up against the stop. 0 = off.
-    { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_ITERM_STICK_CONFIG, offsetof(itermStickConfig_t, limit) },
+    // Per-axis stick feel (roll, pitch, yaw). iterm_stick_limit: stick deflection (percent)
+    // beyond which I stops building, 0 = off. p_setpoint_weight: share of the setpoint in P's
+    // error, 100 = rate error (default), 0 = P on the gyro only (damper). gyro_authority: cap on
+    // P + D at weight 0, percent of full travel, 100 = no cap. Arrays are clamped on load.
+    { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
+    { "p_setpoint_weight",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, p_setpoint_weight) },
+    { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
 
     { "angle_level_strength",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_strength) },
     { "angle_level_limit",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_limit) },

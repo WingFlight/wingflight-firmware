@@ -173,26 +173,45 @@ U8 enabled, U8 state, S8 direction, U8 stick in deadband, U16 throttle channel
 (us), then S16 x1000 stick thrust, motor command, thrust estimate, speed
 estimate, gimbal factor and surface factor.
 
-## I-Term Stick Limit
+## Per-Axis Stick Feel: I-Term Stick Limit and Damper
 
-`iterm_stick_limit = <roll>,<pitch>,<yaw>` (per PID profile, percent of stick,
-0 = off, default `0,0,0`) stops I from building while the stick is held out.
-Beyond half the limit the accumulation fades out, and beyond the limit it is
-held. What I already holds (the trim) stays, and I-term decay runs as normal.
-With the stick near centre I trims as before.
+Three per-profile settings, each `<roll>,<pitch>,<yaw>`, in their own storage
+(`PG_PID_AXIS_CONFIG`, 1027), so adding them resets nothing else. CLI only for
+now (no MSP or Configurator field). Blackbox header lines of the same names.
 
-During a commanded roll the rate error comes from F not matching the airspeed
-or the prop wash, not from a trim the surfaces need. Logs showed roll I winding
-to its limit in every full-stick roll; at the stop it cancelled the opposite
-aileron P puts in, so the aileron only went back to neutral and the aircraft
-rolled on (up to 190 deg after the stick was centred). Not applied while ANGLE
-or a mode leveling with it shapes roll and pitch: there the stick is an angle,
-and I must trim the held angle.
+| Setting | Range | Default | Effect |
+|---|---|---|---|
+| `iterm_stick_limit` | 0-100 % stick | 0 (off) | I stops building while the stick is held out |
+| `p_setpoint_weight` | 0-100 % | 100 | share of the setpoint in P's error; 0 = P on the gyro only (damper) |
+| `gyro_authority` | 5-100 % travel | 100 (no cap) | cap on P + D at weight 0 |
 
-Separate per-profile storage (`PG_ITERM_STICK_CONFIG`, 1027), so adding it
-resets nothing. CLI only for now (no MSP or Configurator field). Blackbox
-header line `iterm_stick_limit`; debug mode `ITERM_RELAX` value 6 is the
-accumulation factor (x1000) on the `debug_axis`.
+**I-term stick limit.** Beyond half the limit I's accumulation fades out, and
+beyond the limit it is held. What I already holds (the trim) stays, and I-term
+decay runs as normal. During a commanded roll the rate error comes from F not
+matching the airspeed or the prop wash, not from a trim the surfaces need. Logs
+showed roll I winding to its limit in every full-stick roll; at the stop it
+cancelled the opposite aileron P puts in, so the aileron only went back to
+neutral and the aircraft rolled on (up to 190 deg after the stick was
+centred). Not while ANGLE or a mode leveling with it shapes roll and pitch.
+
+**Damper (`p_setpoint_weight`).** P = Kp x (weight x setpoint - gyro). At 100 P
+acts on the rate error as before, and P's share of the setpoint adds to the
+stick's throw, so raising P also raises the throw. At 0 P only damps the
+rotation, like a traditional RC gyro: the stick reaches the surface through F
+alone (the same throw as MANUAL), and P and D only even out gusts and stop the
+rotation. `gyro_authority` caps how much travel they get; the cap lifts with
+the weight. Pair it with `iterm_stick_limit` or TRADITIONAL, otherwise I fills
+in the missing rate during rolls. With 4D the stick's throw now stays the same
+through the handover: the stick feed puts back F's share of the stick only, so
+with P on the rate error the stick lost P's share while the gyro factor faded.
+In reverse only the damping reverses, as with every gyro correction.
+
+ANGLE and the modes leveling with it, the acro trainer while limiting, and an
+ATT HOLD axis that is holding get full weight. The weight in use fades over
+150 ms to its target, so neither a mode change nor a profile switch (4D
+switches profiles on every reversal) steps the surface. Debug mode
+`ITERM_RELAX` on the `debug_axis`: value 6 is the I accumulation factor, value
+7 the weight in use (both x1000).
 
 ## F Gain Can Be 0
 

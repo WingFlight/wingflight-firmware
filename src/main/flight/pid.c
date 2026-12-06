@@ -650,10 +650,15 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     pid.propHangCosAngle = cos_approx(DEGREES_TO_RADIANS(constrain(propHangConfig->angle, PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX)));
     pid.propHangFade = MIN(propHangConfig->fade, PROP_HANG_FADE_MAX) * 0.001f;
 
-    // I-term stick limit (separate per-profile storage, see itermStickConfig_t)
-    const itermStickConfig_t *itermStickConfig = itermStickConfigs(getCurrentPidProfileIndex());
-    for (int i = 0; i < PID_AXIS_COUNT; i++)
-        pid.itermStickLimit[i] = MIN(itermStickConfig->limit[i], 100) * 0.01f;
+    // Per-axis stick feel (separate per-profile storage, see pidAxisConfig_t). The weight in
+    // use is not set here: it fades to the new profile's, so a profile switch (4D switches on
+    // every reversal) never steps the surface.
+    const pidAxisConfig_t *pidAxisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
+    for (int i = 0; i < PID_AXIS_COUNT; i++) {
+        pid.itermStickLimit[i] = MIN(pidAxisConfig->iterm_stick_limit[i], 100) * 0.01f;
+        pid.pSetpointWeight[i] = MIN(pidAxisConfig->p_setpoint_weight[i], 100) * 0.01f;
+        pid.gyroAuthority[i] = constrain(pidAxisConfig->gyro_authority[i], GYRO_AUTHORITY_MIN, 100) * 0.01f;
+    }
 
 
     // Initialise sub-profiles
@@ -679,6 +684,9 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
     pidSetLooptime(gyro.targetLooptime);
     pidInitFilters(pidProfile);
     pidChangeProfile(pidProfile);
+
+    for (int i = 0; i < PID_AXIS_COUNT; i++)
+        pid.pWeight[i] = pid.pSetpointWeight[i];
 }
 
 void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
@@ -691,7 +699,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(levelConfigsMutable(dstPidProfileIndex), levelConfigs(srcPidProfileIndex), sizeof(levelConfig_t));
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
-        memcpy(itermStickConfigsMutable(dstPidProfileIndex), itermStickConfigs(srcPidProfileIndex), sizeof(itermStickConfig_t));
+        memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
     }
 }
 
@@ -788,6 +796,46 @@ static float getItermStickFactor(int axis)
     DEBUG_AXIS(ITERM_RELAX, axis, 6, factor * 1000);
 
     return factor;
+}
+
+/*
+ * P setpoint weight (damper)
+ *
+ * P = Kp * (w * setpoint - gyro). At 1 (default) P acts on the rate error as always. At 0
+ * P only damps the rotation: the stick reaches the surface through F alone, so no gain
+ * changes the stick's throw (a traditional RC gyro), and the throw is the same as in
+ * MANUAL. With 4D it also stays the same through the handover: the stick feed there puts
+ * back F's share of the stick only, so with P on the rate error the stick lost P's share
+ * while the factor faded.
+ *
+ * Leveling, the acro trainer while limiting, and an ATT HOLD axis that is holding close
+ * their own loop through P on their error, so they get full weight. The weight in use fades
+ * over P_WEIGHT_FADE_TIME towards its target, so neither a mode nor a profile switch steps
+ * the surface.
+ */
+#define P_WEIGHT_FADE_TIME  0.15f   // s, from 0 to 1
+
+static float updatePSetpointWeight(int axis)
+{
+    float target = pid.pSetpointWeight[axis];
+
+#ifdef USE_ACC
+    if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
+        target = 1.0f;
+    if (FLIGHT_MODE(ATTHOLD_MODE) && attHoldIsHolding(axis))
+        target = 1.0f;
+#endif
+#ifdef USE_ACRO_TRAINER
+    if (FLIGHT_MODE(TRAINER_MODE) && acroTrainerIsLimiting(axis))
+        target = 1.0f;
+#endif
+
+    const float step = pid.dT / P_WEIGHT_FADE_TIME;
+    pid.pWeight[axis] += constrainf(target - pid.pWeight[axis], -step, step);
+
+    DEBUG_AXIS(ITERM_RELAX, axis, 7, pid.pWeight[axis] * 1000);
+
+    return pid.pWeight[axis];
 }
 
 static void updateCrossAxisRelax(void)
@@ -1277,8 +1325,13 @@ static void pidApplyMode1(uint8_t axis)
     // Cross-axis relax
     const float crossAxisRelax = getCrossAxisRelaxFactor(axis);
 
+    // P's error: the setpoint weighted (see updatePSetpointWeight()), 1 = the rate error
+    const float pWeight = updatePSetpointWeight(axis);
+    const float pErrorRate = pWeight * setpoint - gyroRate;
+
     // Snap relax: feedback pushing against a snapped stick
     const float snapRelax = getSnapRelaxFactor(axis, errorRate, setpoint);
+    const float snapRelaxP = getSnapRelaxFactor(axis, pErrorRate, setpoint);
 
     // Optional per-axis curve scaling master gain by |stick deflection|
     const float curveMult = pidAxisGainCurve(axis);
@@ -1288,7 +1341,7 @@ static void pidApplyMode1(uint8_t axis)
   //// P-term
 
     // Calculate P-component
-    pid.data[axis].P = pid.coef[axis].Kp * masterGain * atten * crossAxisRelax * snapRelax * errorRate;
+    pid.data[axis].P = pid.coef[axis].Kp * masterGain * atten * crossAxisRelax * snapRelaxP * pErrorRate;
 
 
   //// D-term (gyro only)
@@ -1299,6 +1352,17 @@ static void pidApplyMode1(uint8_t axis)
     // Calculate D-component. Relaxed only while it pushes against the snap too.
     const float snapRelaxD = getSnapRelaxFactor(axis, dTerm, setpoint);
     pid.data[axis].D = pid.coef[axis].Kd * masterGain * atten * crossAxisRelax * snapRelaxD * dTerm;
+
+    // Gyro authority: at weight 0, P and D together get at most this much travel, so the gyro
+    // evens out gusts and stops the rotation but never takes the stick's travel. Lifted with
+    // the weight: at 1 P also carries the stick, and leveling and ATT HOLD need full authority.
+    const float authority = pid.gyroAuthority[axis] + (1.0f - pid.gyroAuthority[axis]) * pWeight;
+    const float feedback = fabsf(pid.data[axis].P + pid.data[axis].D);
+    if (feedback > authority) {
+        const float scale = authority / feedback;
+        pid.data[axis].P *= scale;
+        pid.data[axis].D *= scale;
+    }
 
 
   //// I-term
