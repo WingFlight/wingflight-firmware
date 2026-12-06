@@ -173,19 +173,24 @@ U8 enabled, U8 state, S8 direction, U8 stick in deadband, U16 throttle channel
 (us), then S16 x1000 stick thrust, motor command, thrust estimate, speed
 estimate, gimbal factor and surface factor.
 
-## Minimum F Gain Lowered to 5
+## F Gain Can Be 0
 
 The roll, pitch and yaw F gain floor (`PID_F_GAIN_MIN` in
-`src/main/flight/pid.h`) is now 5 instead of 50. Light airframes with very
-large surfaces need far less feedforward: at 50 the F-term alone overshoots and
-P and I fight it back, which shows as a wobble when the stick returns to
-centre. MANUAL no longer depends on this floor; its full-stick throw has its
-own minimum (`MANUAL_MIN_THROW`, 30 % travel, in `src/main/flight/setpoint.c`).
+`src/main/flight/pid.h`) is now 0 instead of 50, so feedforward can be switched
+off. Light airframes with very large surfaces need far less feedforward: at 50
+the F-term alone overshoots and P and I fight it back, which shows as a wobble
+when the stick returns to centre. With F at 0 the stick works through P and I
+alone. MANUAL no longer depends on F; its full-stick throw has its own minimum
+(`MANUAL_MIN_THROW`, 30 % travel, in `src/main/flight/setpoint.c`).
 
-The floor still applies to the CLI (`roll_f_gain`, `pitch_f_gain`,
-`yaw_f_gain`), in-flight adjustments and `MSP_SET_PID_TUNING`. Stored profiles
-keep their values; nothing is reset. The Configurator allows F down to 5 on the
-Profiles tab.
+In 4D reverse flight the stick keeps its throw through the handover only through
+F (`reverseFlightStickFeed()` in `src/main/flight/pid.c`). With F at or near 0
+the surfaces barely answer the stick while the gyro factor is faded out.
+
+This applies to the CLI (`roll_f_gain`, `pitch_f_gain`, `yaw_f_gain`),
+in-flight adjustments and `MSP_SET_PID_TUNING`. Stored profiles keep their
+values; nothing is reset. The Configurator allows F down to 0 on the Profiles
+tab.
 
 ## ATT HOLD Gives Up a Lost Target
 
