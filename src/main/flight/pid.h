@@ -160,7 +160,10 @@ typedef struct pid_s {
     float propHangYawRelax;                     // Current yaw I accumulation relax: propHangRelax while torque rolling fast
     pt1Filter_t propHangVarioFilter;            // Vario for the hang test, smoothed over about a second
 
-    float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see itermStickConfig_t
+    float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see pidAxisConfig_t
+    float pSetpointWeight[PID_AXIS_COUNT];      // 0..1, the profile's share of the setpoint in P's error
+    float pWeight[PID_AXIS_COUNT];              // 0..1, the share in use, faded towards its target
+    float gyroAuthority[PID_AXIS_COUNT];        // 0..1 of full travel, cap on P + D at weight 0
 
     float itermDecayRate[PID_AXIS_COUNT];
     float itermDecayLimit;

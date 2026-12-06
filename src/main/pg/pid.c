@@ -213,19 +213,22 @@ void pgResetFn_propHangConfigs(propHangConfig_t *configs)
     }
 }
 
-PG_REGISTER_ARRAY_WITH_RESET_FN(itermStickConfig_t, PID_PROFILE_COUNT, itermStickConfigs, PG_ITERM_STICK_CONFIG, 0);
+// v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 1);
 
-void resetItermStickConfig(itermStickConfig_t *config)
+void resetPidAxisConfig(pidAxisConfig_t *config)
 {
-    RESET_CONFIG(itermStickConfig_t, config,
-        .limit = { 0, 0, 0 },
+    RESET_CONFIG(pidAxisConfig_t, config,
+        .iterm_stick_limit = { 0, 0, 0 },
+        .p_setpoint_weight = { 100, 100, 100 },
+        .gyro_authority = { 100, 100, 100 },
     );
 }
 
-void pgResetFn_itermStickConfigs(itermStickConfig_t *configs)
+void pgResetFn_pidAxisConfigs(pidAxisConfig_t *configs)
 {
     for (int i = 0; i < PID_PROFILE_COUNT; i++) {
-        resetItermStickConfig(&configs[i]);
+        resetPidAxisConfig(&configs[i]);
     }
 }
 
