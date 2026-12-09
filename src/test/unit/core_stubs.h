@@ -28,6 +28,7 @@ extern "C" {
 #include "blackbox/blackbox.h"
 #include "blackbox/blackbox_fielddefs.h"
 #include "build/debug.h"
+#include "cli/cli.h"
 #include "config/config.h"
 #include "config/feature.h"
 #include "fc/rc_adjustments.h"
@@ -60,6 +61,7 @@ uint8_t debugMode;
 
 uint8_t activeFilterLoopDenom;
 uint8_t activePidLoopDenom;
+bool cliMode;
 bool cmsInMenu;
 struct pidProfile_s *currentPidProfile;
 gpsSolutionData_t gpsSol;
