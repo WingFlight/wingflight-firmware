@@ -110,6 +110,7 @@
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
+#include "flight/tune_advisor.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -308,10 +309,12 @@ bool mspCatalogueProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
 #if (defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER))
     case MSP2_WING_FBUS_MASTER_CONFIG: {
-        sbufWriteU8(dst, 1); // payload version -- only the forwarding slots so far
+        sbufWriteU8(dst, 2); // payload version -- 2 adds the port wiring
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             sbufWriteU8(dst, fbusMasterConfig()->forwardedSensors[i]);
         }
+        sbufWriteU8(dst, fbusMasterConfig()->pinSwap);
+        sbufWriteU8(dst, fbusMasterConfig()->inverted);
         break;
     }
 
@@ -979,7 +982,6 @@ mspResult_e mspCatalogueProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             sbufWriteU16(dst, servoParams(i)->max);
             sbufWriteU16(dst, servoParams(i)->rneg);
             sbufWriteU16(dst, servoParams(i)->rpos);
-            sbufWriteU16(dst, servoParams(i)->rate);
             sbufWriteU16(dst, servoParams(i)->speed);
             sbufWriteU16(dst, servoParams(i)->flags);
         }
@@ -1070,6 +1072,7 @@ mspResult_e mspCatalogueProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP
             }
         }
         pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_ADJUSTMENT_RANGE:
@@ -1116,6 +1119,7 @@ mspResult_e mspCatalogueProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP
             currentControlRateProfile->yaw_dynamic_deadband_filter= sbufReadU8(src);
         }
         loadControlRateProfile();
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_MOTOR_CONFIG:
@@ -1378,6 +1382,7 @@ mspResult_e mspCatalogueProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP
         }
         /* Load new values */
         pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_SENSOR_CONFIG:
@@ -1496,6 +1501,11 @@ mspResult_e mspCatalogueProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP
         break;
 
     case MSP_SET_MIXER_RULE:
+        // payload: U8 idx plus the 14-byte rule. The rule is applied live,
+        // so refuse a short payload rather than read past the end of it.
+        if (dataSize < 15) {
+            return MSP_RESULT_ERROR;
+        }
         i = sbufReadU8(src);
         if (i >= MIXER_RULE_COUNT) {
             return MSP_RESULT_ERROR;
@@ -1927,6 +1937,29 @@ mspResult_e mspCatalogueProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP
         }
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             fbusMasterConfigMutable()->forwardedSensors[i] = sbufReadU8(src);
+        }
+        // Port wiring, from payload version 2. A client that only knows the
+        // forwarding slots leaves it alone. A change is applied at once when
+        // the port can be reopened (fbusMasterApplyWiring()), and at the next
+        // boot otherwise.
+        if (sbufBytesRemaining(src) >= 2) {
+            const uint8_t pinSwap = sbufReadU8(src) ? 1 : 0;
+            const uint8_t inverted = sbufReadU8(src) ? 1 : 0;
+            // Not while a wiring trial runs: it owns these two settings, and
+            // a value written under it would be reported as the wiring it
+            // tested.
+#ifdef USE_FBUS_MASTER
+            const bool trialRunning = fbusMasterTrialIsRunning();
+#else
+            const bool trialRunning = false;
+#endif
+            if (!trialRunning && (pinSwap != fbusMasterConfig()->pinSwap || inverted != fbusMasterConfig()->inverted)) {
+                fbusMasterConfigMutable()->pinSwap = pinSwap;
+                fbusMasterConfigMutable()->inverted = inverted;
+#ifdef USE_FBUS_MASTER
+                fbusMasterApplyWiring();
+#endif
+            }
         }
         // Forwarding buffers are only loaded from config at boot -- reload
         // them now so the change is live immediately, without a reboot.

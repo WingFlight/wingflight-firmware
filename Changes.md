@@ -3,16 +3,230 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## RPM Sensor Status
+
+New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
+(frequency) sensor input: a flags byte (bit 0 active, bit 1 pin level) and a
+16-bit edge counter. The edges count at any speed, also below where the RPM
+reading starts, so the wiring can be checked by turning the prop by hand.
+
+## Goosky ESC Telemetry
+
+New `esc_sensor_protocol = GOOSKY`. Goosky ESCs run AM32 firmware, so it reads
+the same telemetry as `BLHELI32`; the separate name lets the Configurator
+offer Goosky's own ESC settings.
+
+## CRSF Sniffer
+
+New `MSP2_WING_CRSF_SNIFFER` (0x5F3D) captures the frames the CRSF sensors
+port receives, whole: their bytes, whether the CRC matched, and whether the
+sensor decoder used them. The driver holds one frame between its receive
+interrupt and its task, so a frame arriving before the task took the previous
+one is lost; the capture shows these as skipped. A frame type filter and the
+frames with a bad CRC are optional.
+
+A developer option like the FBUS sniffer: only in builds made with
+`make OPTIONS="USE_CRSF_SNIFFER"`. The payloads are described in
+[src/main/msp/msp_protocol.h](src/main/msp/msp_protocol.h), the capture in
+[src/main/drivers/crsf_sniffer.h](src/main/drivers/crsf_sniffer.h).
+
+## FBUS Sniffer
+
+New `MSP2_WING_FBUS_SNIFFER` (0x5F3C) captures the frames passing through the
+flight controller between the radio and the devices on the FBUS master line,
+for debugging device configuration (Ethos Device config, XAct servo scripts).
+Each frame has a time, where it was seen (from the radio, to the device, from
+the device, back to the radio), physical ID, frame ID, App ID and data. A
+request from the radio that was not passed on to a device is marked.
+
+A developer option: it is only in builds made with
+`make OPTIONS="USE_FBUS_SNIFFER"`, so release builds carry neither its code
+nor its buffer, and answer the command as unsupported. The capture is off
+until a client asks for it, and stops when the client has not asked for 5
+seconds. By default it holds configuration traffic only (reads,
+writes, responses and the polls that collect them); a flag adds telemetry. The
+payloads are described in
+[src/main/msp/msp_protocol.h](src/main/msp/msp_protocol.h), the capture in
+[src/main/drivers/fbus_sniffer.h](src/main/drivers/fbus_sniffer.h).
+
+## Motor Off Default Lowered to 980 µs
+
+The default of `min_command` (Motor Off, the PWM pulse sent while the motor is
+stopped) is now 980 µs, down from 1000 µs. Some ESCs do not treat 1000 µs as
+throttle off and refuse to arm or initialise.
+
+The motor parameter group version is bumped, so the motor settings stored by an
+older build (protocol, endpoints, pole counts, gear ratios, motor pins) reset to
+defaults on upgrade. No MSP change. See
+[src/main/pg/motor.c](src/main/pg/motor.c).
+
+## ANGLE Bench Check Under the Mode Override
+
+The setup wizards (Configurator and the Ethos Lua suite) force ANGLE with
+`MSP2_WING_SET_MODE_OVERRIDE` and ask the pilot to tilt the model and watch the
+surfaces push back. That used the flight response, which is quartered on the
+ground and follows the tune, so the surfaces often barely moved: about 7 % of
+travel at 30° of tilt with the defaults.
+
+While the override is forcing ANGLE (`isModeOverrideForcing(BOXANGLE)`, bench
+only: the override is refused and cleared when armed):
+
+- Roll and pitch tilt maps straight to surface travel. 20° of tilt gives the
+  rate profile's full-stick rate, raised if needed so that F alone gives full
+  travel, and proportionally less below 20°. `angle_level_strength`,
+  `angle_level_damping` and the on-ground quarter do not apply.
+- Throttle and GPS speed attenuation (`fw_tpa_gain`, `fw_tpa_curve`, SPA) is
+  not applied, so a curve that is low at idle does not shrink the response.
+
+- Yaw has no attitude to level to, so the swing of the nose is added up from the
+  yaw rate and treated like tilt: 20° of swing gives full rudder travel against
+  it. The swing fades over about 3 s, so the rudder returns to center after the
+  model stops. Before, the rudder only moved while the model was turning, and
+  by very little.
+
+ANGLE from a switch, armed or not, is unchanged, and so are the other modes the
+override can force. No MSP or settings change; the API version is
+unchanged.
+
+## F.Bus Master Wiring Detection
+
+New `MSP2_WING_FBUS_MASTER_TRIAL` (0x5F37) finds which pin and polarity the
+F.Bus output is on, the way `MSP2_WING_ESC_SENSOR_TRIAL` does for ESC telemetry.
+The flight controller reopens the F.Bus port with each combination of
+`fbus_master_pinswap` and `fbus_master_inverted`, starting from the one already
+set, until a device on the line answers.
+
+- Request: U8 action, optional: 0 poll, 1 start, 2 stop and put the wiring back.
+- Reply, 8 bytes: U8 state (0 idle, 1 running, 2 success, 3 failed, 4
+  rejected), U8 combination index, U8 combination count, U8 `pinSwap`, U8
+  `inverted` (the wiring in use now), U16 valid frames received on it, U8 port
+  open.
+- Success leaves the found wiring live and in the configuration in RAM; the
+  client saves it. Stop after a success puts the old wiring back.
+- Each combination is tried for 1.5 s. A run that is not polled for 3 s, or a
+  model that is armed, restores the old wiring.
+- Rejected when no F.Bus port is open (the port function needs a restart
+  first), when armed, and on boards with an F.Bus send pin (the FBUS mux): the
+  mux is told the line polarity at boot.
+
+`MSP2_WING_SET_FBUS_MASTER_CONFIG` now applies a pin swap or inversion change
+at once under the same conditions, by reopening the port. Otherwise the change
+still applies at the next boot.
+
+Also fixed: a stop sent after a rejected start of the ESC telemetry trial or
+the receiver trial restored wiring settings that were never saved (zeros on a
+fresh boot) over the ones in use, in RAM.
+
+The API version is unchanged. Firmware without the command answers it with no
+payload.
+
+## F.Bus Master Pin Swap and Inversion over MSP
+
+`MSP2_WING_FBUS_MASTER_CONFIG` now carries `fbus_master_pinswap` and
+`fbus_master_inverted`, which could only be set in the CLI. F.Bus output runs
+on the UART's TX pin; the pin swap moves it to the RX pin, which is the SBUS
+connector on boards such as the RF007 and Nexus X/XR.
+
+- Reply, payload version 2, 11 bytes: U8 version, 8 x U8 forwarding slots,
+  U8 `pinSwap`, U8 `inverted`. Version 1 ended after the forwarding slots.
+- `MSP2_WING_SET_FBUS_MASTER_CONFIG`, 10 bytes: 8 x U8 forwarding slots, U8
+  `pinSwap`, U8 `inverted`, with no version byte. Each wiring value is stored
+  as 0 or 1.
+- The 8-byte set request (forwarding slots only) still works and leaves the
+  wiring unchanged.
+- The forwarding slots apply at once. The wiring applies after a reboot,
+  because the port is opened at boot. The FBUS mux FPGA keeps the polarity the
+  port was opened with until then.
+
+The API version is unchanged. Clients tell the two layouts apart by the reply
+length.
+
+## 24 Servos, PWM or Bus
+
+A servo is no longer a "PWM servo" (S1-S8) or a "bus servo" (S9-S32). There are
+24 servos, S1-S24. Servo N is sent on PWM output N where the board has one, and
+on channel N of a bus output (SBUS, F.Bus) when one is set up. Both get the same
+finished output from one output stage (`servoUpdate()` in `flight/servos.c`):
+override, geometry correction, balance curve, speed limit, reverse, scale, trim
+and travel limits. The bus drivers only convert it to the wire format.
+
+- `bus_servo_clone_pwm` is removed. A bus channel always carries the servo with
+  the same number, so there is nothing to clone. To send something different on
+  the bus, use a servo number the board has no PWM output for.
+- The servos in use are S1 up to the larger of the board's PWM outputs and the
+  bus channel count.
+- Every servo has the same signal range, 880-2159us, on a PWM output and on a
+  bus alike. It is the whole 11-bit channel field of SBUS / F.Bus at the usual
+  scale (1500us is 992; 1000/2000us are 192/1792), which was clipped to
+  1000-2000us before. A PWM output could go from 50 to 2250us before.
+- The default travel (`servo` min/max) is -600/600 on every servo. It was
+  -700/700 on S1-S8 and -500/500 on the bus servos.
+- The servo center (`servo` mid) is limited to 1000-2000us on every servo.
+  Narrow-pulse (760us) servos are no longer supported.
+- The PWM update rate is one setting for every servo output,
+  `servo_pwm_rate` (25-333Hz, default 50), instead of a rate per servo that
+  servos on one hardware timer had to share. 50Hz suits any servo; a higher
+  rate is for digital servos only. It takes effect at boot. The `servo` CLI
+  line no longer has a rate: `servo <index> <mid> <min> <max> <rneg> <rpos>
+  <speed> <flags>`. A line with nine values, from an older `diff`/`dump`, is
+  still taken, without its rate.
+- The two digital channels of a 16-channel SBUS/F.Bus frame (CH17-18) come from
+  S17 and S18 (they were S25 and S26).
+- The speed limit of every servo now steps at the PID loop rate. Before, bus
+  servos stepped once per bus frame, separately for SBUS and F.Bus.
+- Servo probe (`MSP2_WING_SET_SERVO_PROBE`) works on every servo, not only the
+  ones with a PWM output.
+- Mixer outputs: S1-S24 are outputs 1-24 and the motors stay at 27-30. Outputs
+  25 and 26 (were S25, S26) are reserved, and 31-36 (were S27-S32) are gone.
+- Stored settings reset on upgrade: `servoParams`, `servoConfig`, `servoCurves`,
+  `servoTrims` and `mixerRules` have a new PG version. A rule or servo line that
+  named S9 or above meant a bus channel 8 lower than it does now, so an old
+  `diff`/`dump` must not be pasted back as it is.
+- CLI: `servo`, `servo status`, `servo override` and `servo trim` list the
+  servos in use without the PWM/bus split. `diff`/`dump` also print any other
+  servo that isn't at its default.
+- Blackbox logs the first eight servos in use, as before, whether they are on
+  a PWM output or a bus.
+
+MSP, API 22.16. The API version is bumped with this change because older
+Configurator and Lua versions misread the servo lists:
+
+- Servo index N is servo S(N+1) in every message. The remapping that skipped
+  the missing PWM outputs is gone from `MSP_SERVO_CONFIGURATIONS`,
+  `MSP_SET_SERVO_CONFIGURATION`, `MSP_SERVO_TRIM`, `MSP2_WING_SET_SERVO_TRIM`,
+  `MSP_SERVO_CURVES` and `MSP_SET_SERVO_CURVE`.
+- `MSP_STATUS` servo count, `MSP_SERVO`, `MSP_SERVO_CONFIGURATIONS`,
+  `MSP_SERVO_TRIM`, `MSP_SERVO_CURVES` and `MSP_SERVO_OVERRIDE` hold the servos
+  in use (`MSP_SERVO` and `MSP_SERVO_OVERRIDE` used to send every slot).
+- The set messages take any servo 0-23, in use or not.
+- After `MSP_SET_MIXER_CONFIG` changes a bus channel count, the servo lists
+  read next already have the new length.
+- `MSP2_WING_SERVO_TIMING` count is the number of PWM outputs: servos below it
+  have one, the rest are bus only.
+- `MSP_MIXER_CONFIG` / `MSP_SET_MIXER_CONFIG`: the second byte (was
+  `bus_servo_clone_pwm`) is sent as 0 and ignored. `U16 servo_pwm_rate` is
+  appended (optional on set, after the two bus channel counts).
+- `MSP_SERVO_CONFIGURATIONS`, `MSP_SET_SERVO_CONFIGURATION`,
+  `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
+  instead of eight: the rate, which came after rpos, is gone.
+
 ## SRXL2 Dual Motor
 
 An SRXL2 ESC can drive a second motor (Spektrum "Smart" dual ESCs such as the
-SPMXAE1020). `srxl2esc_motor2_channel` (0 = off, 1..31) names the SRXL2
-channel that carries motor 2; channel 0 stays motor 1. With it set the motor
+SPMXAE1020). `srxl2esc_motor2_channel` (0 = off, 2..32) names the SRXL2
+channel that carries motor 2; channel 1 stays motor 1. With it set the motor
 count is 2, mixer output M2 is sent as that channel's value in the same channel
 data frame, and the per-frame throttle timing accounts for the longer frame
 (`drivers/srxl2_esc.c`, `flight/motors.c`). `srxl2escConfig` became PG
 version 1, so stored SRXL2 ESC settings reset to defaults on upgrade. Ported
 from Rotorflight PR #537.
+
+Channels are numbered from 1, as in Rotorflight PR #537. Before, the setting
+was a 0-based index (0 = off, 1..31, motor 1 on channel 0), so a stored value
+now names the channel one lower. `srxl2escConfig` is PG version 2 for that
+reason, which resets the SRXL2 ESC settings once more on upgrade. The MSP
+payload layout is unchanged; `motor2_channel` is 0 or 2..32, and anything else
+reads as off.
 
 MSP: new `MSP2_WING_SRXL2_ESC_CONFIG` (0x5F35) returns payload version 1, then
 `throttle_rate_hz` (U16), `telem_interval_frames` (U8) and `motor2_channel`
@@ -302,7 +516,8 @@ clients. Flight behaviour is unchanged.
   counter-surface and the I-term at release.
 - Statistics accumulate across flights and clear when the PID gains, master
   gains, I-term relax, PID mode, rates or active profiles change (checked on
-  arming).
+  arming, and in flight after a profile switch, an RC adjustment or an MSP
+  write of the PID or rate settings).
 - `MSP2_WING_TUNE_ADVISOR` (0x5F18) reads one axis per request. Request:
   `U8 axis` (0 roll, 1 pitch, 2 yaw). Reply (48 bytes: one CRSF frame),
   payload v2: `U8 version, U8 flags` (bits 0-1 axis, bit 2 collecting),

@@ -55,7 +55,7 @@
 #define MSP_PROTOCOL_VERSION                 0
 
 #define API_VERSION_MAJOR                    22
-#define API_VERSION_MINOR                    15
+#define API_VERSION_MINOR                    16
 #define API_VERSION_LENGTH                   2
 
 #define FLIGHT_CONTROLLER_IDENTIFIER_LENGTH  4
@@ -218,6 +218,7 @@
 #define MSP_XACT_SERVO_LIST                  165
 #define MSP_GPSSTATISTICS                    166
 #define MSP_GET_ADJUSTMENT_FUNCTION_IDS      167
+#define MSP_FREQ_SENSOR_STATUS               168  // Edge counts and pin levels of the RPM (frequency) sensor inputs
 
 #define MSP_MIXER_INPUTS                     170
 #define MSP_SET_MIXER_INPUT                  171
@@ -398,4 +399,37 @@
 #define MSP2_WING_GYRO_REGISTERS              0x5F31
 #define MSP2_WING_SETPOINT_INFO               0x5F32
 
+// F.Bus master wiring trial: finds the pin swap and polarity on which a device
+// answers. Request: U8 action (0 poll, 1 start, 2 stop), optional. Reply: U8
+// state, U8 combo index, U8 combo count, U8 pinSwap, U8 inverted, U16 valid
+// frames on this wiring, U8 port open.
+#define MSP2_WING_FBUS_MASTER_TRIAL           0x5F37
+// Servo names (pg/servo_name.h), labels only. 0x5F38-0x5F39 are free.
+// MSP2_WING_SERVO_NAMES reply: U8 servo count, U8 name length N, then per servo N bytes,
+// zero-padded. MSP2_WING_SET_SERVO_NAME request: U8 servo (0-based), then the name, up to
+// N printable ASCII bytes (none clears it).
+#define MSP2_WING_SERVO_NAMES                 0x5F3A
+#define MSP2_WING_SET_SERVO_NAME              0x5F3B
+// FBUS sniffer (drivers/fbus_sniffer.h): the frames passing between the radio and the
+// devices on the FBUS master line, for debugging. Only in builds with USE_FBUS_SNIFFER. Request: U8 flags, optional (bit 0
+// capture on, bit 1 also telemetry data frames and polls); none only reads. A request with
+// bit 0 clear stops the capture and empties it, and the capture stops by itself when no
+// request has had bit 0 set for 5 s. Reply: U8 payload version (1), U8 flags of the
+// running capture (0 when off), U32 time (ms), U16 frames dropped since the last reply,
+// U8 frames left to read, U8 frame count, then per frame, oldest first: U32 time (ms),
+// U8 direction (0 from radio, 1 to device, 2 from device, 3 to radio; bit 7 set on a
+// request from the radio that was not passed on), U8 physical ID, U8 frame ID, U16 App ID,
+// U32 data. Frames in a reply are removed from the capture.
+#define MSP2_WING_FBUS_SNIFFER                0x5F3C
+// CRSF sniffer (drivers/crsf_sniffer.h): the frames the CRSF sensors port receives, for
+// debugging. Only in builds with USE_CRSF_SNIFFER. Request: U8 flags, optional (bit 0
+// capture on, bit 1 also frames with a bad CRC), U8 frame type, optional (0: every type);
+// none only reads. A request with bit 0 clear stops the capture and empties it, and the
+// capture stops by itself when no request has had bit 0 set for 5 s. Reply: U8 payload
+// version (1), U8 flags of the running capture (0 when off), U32 time (ms), U16 frames
+// dropped since the last reply, U8 frames left to read, U8 frame count, then per frame,
+// oldest first: U32 time (ms), U8 flags (bit 0 CRC ok, bit 1 decoded, bit 2 skipped: lost
+// because the decoder had not taken the previous frame), U8 length, then the frame from
+// its address byte to its CRC. Frames in a reply are removed from the capture.
+#define MSP2_WING_CRSF_SNIFFER                0x5F3D
 #define MSP_V2_FRAME                         255

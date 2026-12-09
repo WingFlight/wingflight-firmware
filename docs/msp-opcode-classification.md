@@ -2,7 +2,7 @@
 
 Every opcode `msp/msp.c` handles, sorted by what step 5 of
 [parameter-addressing-design.md](parameter-addressing-design.md) does to it, and which of
-Wingflight's own clients send it today. Generated from the source on 2026-09-26, with the opcodes master added since classified by hand (2026-11-01): firmware
+Wingflight's own clients send it today. Generated from the source on 2026-09-26, with the opcodes master added since classified by hand (2026-11-01, 2026-12-09): firmware
 dispatch functions, `MSPCodes` references in the configurator (by opcode number; reply
 handlers excluded), and the `*_COMMAND` constants in the Lua suite. The addressed
 `MSP2_WING_*` opcodes in `msp_param.c` / `msp_runtime.c` are not listed; they stay.
@@ -15,9 +15,9 @@ the extractor left it to be hand-written; **not built** = not compiled into that
 | class | opcodes | C | L | neither | codec |
 | --- | --- | --- | --- | --- | --- |
 | frozen | 16 | 14 | 8 | 2 | 0 |
-| keep | 38 | 32 | 17 | 3 | 0 |
+| keep | 41 | 33 | 18 | 5 | 0 |
 | runtime | 34 | 29 | 22 | 1 | 0 |
-| live | 33 | 28 | 6 | 3 | 0 |
+| live | 34 | 28 | 6 | 4 | 0 |
 | config | 97 | 86 | 60 | 7 | 94 |
 
 ## What this means for step 5
@@ -42,6 +42,11 @@ the extractor left it to be hand-written; **not built** = not compiled into that
   The SRXL2 ESC config (`MSP2_WING_SRXL2_ESC_CONFIG` and its setter, added by master on
   2026-11-03) is runtime too: the setter also moves the motor PWM rate, and only while an
   SRXL2 ESC is the motor protocol.
+- The servo names (`MSP2_WING_SERVO_NAMES` and `MSP2_WING_SET_SERVO_NAME`, added by master on
+  2026-11-16, both sent by C and L) are left out of the tables. They are plain `servoNames`
+  PG bytes, so they are *config*, but they still sit in `msp/msp.c` and have no codec: they
+  need moving into `msp/msp_catalogue.c` before step 5. The setter's printable-ASCII check
+  (`setServoName()`) would then live in the clients.
 - *Config* is `msp/msp_catalogue.c`, which step 5 deletes; *frozen*, *keep* and *runtime* stay in
   `msp/msp.c`. *Keep* is longer than §8.2 listed: the configurator's connect flow alone needs
   `MSP_SET_ARMING_DISABLED` and `MSP_SET_RTC`, and calibration, overrides and the
@@ -110,6 +115,9 @@ the extractor left it to be hand-written; **not built** = not compiled into that
 | `0x5F1B` | `MSP2_WING_SET_MODE_OVERRIDE` | C | L |  |
 | `0x5F1C` | `MSP2_WING_SET_SERVO_PROBE` | C | L |  |
 | `0x5F24` | `MSP2_WING_SET_FBUS_MUX_OVERRIDE` | C |  |  |
+| `0x5F37` | `MSP2_WING_FBUS_MASTER_TRIAL` | C | L |  |
+| `0x5F3C` | `MSP2_WING_FBUS_SNIFFER` |  |  |  |
+| `0x5F3D` | `MSP2_WING_CRSF_SNIFFER` |  |  |  |
 
 ## Runtime — stored config, but runtime state decides the bytes; profile actions
 
@@ -172,6 +180,7 @@ the extractor left it to be hand-written; **not built** = not compiled into that
 | 130 | `MSP_BATTERY_STATE` | C |  |  |
 | 139 | `MSP_MOTOR_TELEMETRY` | C |  |  |
 | 164 | `MSP_GPSSVINFO` | C |  |  |
+| 168 | `MSP_FREQ_SENSOR_STATUS` |  |  |  |
 | 165 | `MSP_XACT_SERVO_LIST` | C |  |  |
 | 187 | `MSP_TX_INFO` |  |  |  |
 | 199 | `MSP_LOGIC_CONDITIONS_STATUS` | C |  |  |
