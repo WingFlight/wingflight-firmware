@@ -186,9 +186,16 @@ Feature branch dev builds embed `FC_VER_SUFFIX` from the `feature/<name>` branch
 the workflow fail with `fc_version_string_too_long`. This is a real compile failure, not a superseded run; either
 keep feature branch names short or update `.github/workflows/dev-build.yml` to truncate the generated suffix.
 
-Unit tests exist for PID, setpoint, curves, maths and the acro trainer. The hold engine, ATTHOLD,
-the thrust-vector loop, leveling, airborne detection, servos and GPS navigation have none, so changes there
-need extra care and, where possible, a new test.
+The unit tests in `src/test/unit` need clang 7-18 and BlocksRuntime (on Ubuntu:
+`sudo apt install clang libblocksruntime-dev`); gcc does not work. Linux, macOS or WSL. The
+`Unit-Tests` workflow runs them on every PR. Run one with `make test_<name>` (e.g.
+`make test_flight_mixer_unittest`). New tests should pass in any order
+(`--gtest_shuffle`).
+
+Unit tests exist for PID, setpoint, the mixer, arming checks, failsafe (incl. stage 2), mode
+activation and overrides, RC adjustments, airborne detection, GPS navigation, the IMU, curves,
+maths and the acro trainer. The hold engine, ATTHOLD, the thrust-vector loop, leveling and servos
+have none, so changes there need extra care and, where possible, a new test.
 
 ## Before Changing Flight-Control Code
 

@@ -10,6 +10,12 @@ New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
 16-bit edge counter. The edges count at any speed, also below where the RPM
 reading starts, so the wiring can be checked by turning the prop by hand.
 
+## Goosky ESC Telemetry
+
+New `esc_sensor_protocol = GOOSKY`. Goosky ESCs run AM32 firmware, so it reads
+the same telemetry as `BLHELI32`; the separate name lets the Configurator
+offer Goosky's own ESC settings.
+
 ## CRSF Sniffer
 
 New `MSP2_WING_CRSF_SNIFFER` (0x5F3D) captures the frames the CRSF sensors
