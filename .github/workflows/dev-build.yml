@@ -82,6 +82,15 @@ jobs:
         echo "GIT_TAG=dev/${SLUG}" >> "${GITHUB_ENV}"
         cat "${GITHUB_ENV}"
 
+    # As in release.yml: without its manifest, a dev build has no build ID,
+    # never applies the board config embedded by the configurator, and the
+    # flasher cannot compile one into it. The manifests come first, because
+    # each drops the wf_build_id.h the hex is built with.
+    - name: Generate parameter manifests
+      run: |
+        pip install pyelftools==0.31 pycparser==2.22
+        make manifests FC_VER_SUFFIX="${{ env.GIT_PRE }}"
+
     - name: Build HEX files for unified targets
       run: make unified FC_VER_SUFFIX="${{ env.GIT_PRE }}" FLASH_CONFIG_ERASE=yes
 
@@ -108,7 +117,7 @@ jobs:
           echo "accumulated. Not for production use."
         } > Notes.md
         gh release create "${GIT_TAG}" --prerelease --notes-file Notes.md \
-          --title "Wingflight Dev Build: ${BRANCH}" obj/*.hex
+          --title "Wingflight Dev Build: ${BRANCH}" obj/*.hex obj/*_manifest.json obj/*_codecs.lua
 
     - name: Generate wingflight-artifacts App token
       id: artifacts-app-token
@@ -127,6 +136,8 @@ jobs:
         rm -rf "artifacts-repo/firmware/${GIT_TAG}"
         mkdir -p "artifacts-repo/firmware/${GIT_TAG}"
         cp obj/*.hex "artifacts-repo/firmware/${GIT_TAG}/"
+        cp obj/*_manifest.json "artifacts-repo/firmware/${GIT_TAG}/"
+        cp obj/*_codecs.lua "artifacts-repo/firmware/${GIT_TAG}/"
         cd artifacts-repo
         git config user.name "wingflight-artifacts[bot]"
         git config user.email "wingflight-artifacts[bot]@users.noreply.github.com"
