@@ -225,6 +225,12 @@ static bool lsm6dsk320xConfigure(const extDevice_t *dev, uint8_t hardware_lpf, u
 #endif
     };
 
+    // MSP_SET_FILTER_CONFIG stores gyro_hardware_lpf unchecked; the other
+    // drivers fall back to their default case, so this one does too.
+    if (hardware_lpf >= GYRO_HARDWARE_LPF_COUNT) {
+        hardware_lpf = GYRO_HARDWARE_LPF_NORMAL;
+    }
+
     if (!lsm6dsk320xReset(dev)) {
         return false;
     }
