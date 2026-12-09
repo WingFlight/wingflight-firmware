@@ -31,6 +31,12 @@
 
 #define SIMULATOR_MULTITHREAD
 
+// ESC sensor task at 250 Hz, as fast boards run it (STM32_UNIFIED: 100-250 Hz). The
+// generic default of 50 Hz is slower than the 10 ms reply window of the XDFLY/OMPHOBBY/ZTW
+// and FLYROTOR parameter dialogues: a reply arrives, but the request is resent and the
+// buffer reset before the next task run can decode it. (As in Rotorflight's SITL.)
+#define ESC_SENSOR_TASK_FREQ_HZ 250
+
 // use simulatior's attitude directly
 // disable this if wants to test AHRS algorithm
 #undef USE_IMU_CALC
