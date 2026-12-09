@@ -134,12 +134,11 @@ const char * const mixerInputNames[MIXER_INPUT_COUNT] = {
     [MIXER_IN_RC_CHANNEL_24]         = "CH24",
 };
 
-// In mixer output order (flight/mixer.h): servos S1..S26, motors M1..M4,
-// then servos S27..S32. Targets with fewer outputs use a prefix.
+// In mixer output order (flight/mixer.h): servos S1..S24, two reserved
+// slots, then motors M1..M4. Targets with fewer outputs use a prefix.
 const char * const mixerOutputNames[] = {
     "-", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17", "S18",
-    "S19", "S20", "S21", "S22", "S23", "S24", "S25", "S26", "M1", "M2", "M3", "M4",
-    "S27", "S28", "S29", "S30", "S31", "S32"
+    "S19", "S20", "S21", "S22", "S23", "S24", "R25", "R26", "M1", "M2", "M3", "M4",
 };
 STATIC_ASSERT(ARRAYLEN(mixerOutputNames) >= MIXER_OUTPUT_COUNT, mixer_output_names_too_short);
 
@@ -193,6 +192,8 @@ typedef struct cliLimits_s {
     // servo
     int32_t servoPulseMin;
     int32_t servoPulseMax;
+    int32_t servoCenterMin;         // `servo`: range of the center (mid)
+    int32_t servoCenterMax;
     int32_t servoLimitMin;
     int32_t servoLimitMax;
     int32_t servoScaleMin;
@@ -200,9 +201,7 @@ typedef struct cliLimits_s {
     int32_t servoRateMin;
     int32_t servoRateMax;
     int32_t servoFlagsAll;
-    int32_t busServoOffset;
-    int32_t busServoFunctionMask;   // serial functions that make S9.. bus servos
-    int32_t busServoSignalMin;      // the signal range of S9.., which servoTravelMin/Max() keep to
+    int32_t busServoSignalMin;      // the signal range of every servo, PWM or bus, which servoTravelMin/Max() keep to
     int32_t busServoSignalMax;
     int32_t servoTrimLimitPercent;  // `servo trim`: share of the larger scale a saved trim may reach
     // rxfail
@@ -244,6 +243,8 @@ const cliLimits_t cliLimits = {
     .mixerRuleRoleCount  = MIXER_RULE_ROLE_COUNT,
     .servoPulseMin       = PWM_SERVO_PULSE_MIN,
     .servoPulseMax       = PWM_SERVO_PULSE_MAX,
+    .servoCenterMin      = SERVO_CENTER_MIN,
+    .servoCenterMax      = SERVO_CENTER_MAX,
     .servoLimitMin       = SERVO_LIMIT_MIN,
     .servoLimitMax       = SERVO_LIMIT_MAX,
     .servoScaleMin       = SERVO_SCALE_MIN,
@@ -251,8 +252,6 @@ const cliLimits_t cliLimits = {
     .servoRateMin        = SERVO_RATE_MIN,
     .servoRateMax        = SERVO_RATE_MAX,
     .servoFlagsAll       = SERVO_FLAGS_ALL,
-    .busServoOffset      = BUS_SERVO_OFFSET,
-    .busServoFunctionMask = FUNCTION_SBUS_OUT | FUNCTION_FBUS_MASTER,
     .busServoSignalMin   = BUS_SERVO_MIN_SIGNAL,
     .busServoSignalMax   = BUS_SERVO_MAX_SIGNAL,
     .servoTrimLimitPercent = SERVO_TRIM_LIMIT_PERCENT,

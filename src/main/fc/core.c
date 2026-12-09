@@ -774,17 +774,12 @@ void processRxModes(timeUs_t currentTimeUs)
 
     if (sensors(SENSOR_ACC)) {
 #ifdef USE_GPS_RESCUE
-        // GPS_RESCUE_MODE / gps_rescue.c is a multirotor/heli hover-throttle-learning descent
-        // algorithm: it learns a "hover throttle" from tilt vs. throttle and manages a vertical
-        // descent velocity, neither of which is meaningful -- or safe -- on a fixed-wing
-        // airframe. Nothing wires GPS_RESCUE_MODE on any more: BOXRTH drives the fixed-wing-native
-        // RTH_MODE / navRthStart() path (below, USE_GPS_NAV block), and a failsafe_procedure of
-        // FAILSAFE_PROCEDURE_GPS_RESCUE is handled entirely inside failsafe.c via that same
-        // RTH_MODE path. BOXGPSRESCUE, formerly a redundant switch alias for BOXRTH, has been
-        // retired (fc/rc_modes.h). Keep GPS_RESCUE_MODE explicitly, unconditionally cleared here
-        // (rather than just deleting this block) so updateGPSRescueState() -- still compiled in,
-        // still called every GPS fix -- stays a guaranteed no-op even if something else ever sets
-        // the flag by mistake.
+        // GPS_RESCUE_MODE is never used on a wing: BOXRTH drives the fixed-wing RTH_MODE /
+        // navRthStart() path (below, USE_GPS_NAV block), and a failsafe_procedure of
+        // FAILSAFE_PROCEDURE_GPS_RESCUE is handled inside failsafe.c via that same RTH_MODE path.
+        // The multirotor rescue controller it used to drive has been removed. The flag (and its
+        // bit) stays for telemetry and Blackbox compatibility, so keep it cleared here in case
+        // anything ever sets it by mistake.
         DISABLE_FLIGHT_MODE(GPS_RESCUE_MODE);
 #endif
 
@@ -796,7 +791,11 @@ void processRxModes(timeUs_t currentTimeUs)
             // Start nav on the switch's off->on edge, and also whenever the mode is
             // on but nav is not running: failsafe recovery calls navStop() while the
             // switch is still held, and nothing else would restart it.
-            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXRTH)) {
+            //
+            // Not on a GPS that can't navigate (gpsProviderSupportsNav()): nav would never get
+            // a position, but the mode flag alone makes the mixer fly nav_throttle, so the
+            // switch would take the throttle away and steer nowhere. The pilot keeps control.
+            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXRTH) && gpsProviderSupportsNav()) {
                 if (!wasRthActive || !navIsActive()) {
                     navRthStart();
                 }
@@ -821,7 +820,7 @@ void processRxModes(timeUs_t currentTimeUs)
                 wasRthActive = false;
             }
 
-            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXLOITER) && !FLIGHT_MODE(RTH_MODE)) {
+            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXLOITER) && !FLIGHT_MODE(RTH_MODE) && gpsProviderSupportsNav()) {
                 if (!wasLoiterActive || !navIsActive()) {
                     navLoiterStart();
                 }
@@ -969,10 +968,6 @@ void subTaskTelemetryPollSensors(timeUs_t currentTimeUs)
 {
     static timeUs_t lastGyroTempTimeUs = 0;
 
-#if defined(USE_SPORT_MASTER) && !defined(USE_FBUS_MASTER)
-    fbusSensorUpdate(currentTimeUs);
-#endif
-
     if (cmpTimeUs(currentTimeUs, lastGyroTempTimeUs) >= GYRO_TEMP_READ_DELAY_US) {
         // Read out gyro temperature if used for telemmetry
         gyroReadTemperature();
@@ -1072,6 +1067,8 @@ static void subTaskMotorsServosUpdate(timeUs_t currentTimeUs)
 
 static void subTaskFilterUpdate(timeUs_t currentTimeUs)
 {
+    UNUSED(currentTimeUs);   // only used with USE_DYN_LPF
+
 #ifdef USE_FREQ_SENSOR
     freqUpdate();
 #endif

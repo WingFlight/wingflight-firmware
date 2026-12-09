@@ -40,6 +40,7 @@
 #include "fc/core.h"
 #include "fc/rc.h"
 #include "fc/rc_controls.h"
+#include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
 #include "flight/imu.h"
@@ -52,12 +53,21 @@
 
 #include "leveling.h"
 
+// Bench check (see levelingBenchCheck()): tilt that gives the full response, and the least
+// surface travel F gives at that tilt.
+#define LEVEL_BENCH_FULL_ANGLE      20.0f
+#define LEVEL_BENCH_MIN_THROW       1.0f
+// Yaw has no attitude to level to: the bench check turns the yaw rate into a swing angle,
+// which fades over this time so the rudder recentres and gyro drift cannot build up.
+#define LEVEL_BENCH_YAW_FADE_TIME   3.0f
+
 typedef struct {
     float Gain;
     float Damping;
     float AngleLimit[2];
     float Target[2];
     bool Engaged[2];
+    float BenchYaw;
 } level_t;
 
 static FAST_DATA_ZERO_INIT level_t level;
@@ -101,9 +111,6 @@ static float calcLevelTargetAngle(int axis)
     const float angleLimit = level.AngleLimit[axis];
     float angle = angleLimit * getLevelModeDeflection(axis);
 
-#ifdef USE_GPS_RESCUE
-    angle += gpsRescueAngle[axis] / 100.0f; // ANGLE IS IN CENTIDEGREES
-#endif
 #ifdef USE_GPS_NAV
     angle += navAngle[axis] / 100.0f; // ANGLE IS IN CENTIDEGREES
 #endif
@@ -111,10 +118,18 @@ static float calcLevelTargetAngle(int axis)
     return constrainf(angle, -angleLimit, angleLimit);
 }
 
+// True while a setup wizard holds ANGLE on through the mode override (bench only: the
+// override cannot be set, and does not survive, while armed).
+bool levelingBenchCheck(void)
+{
+    return isModeOverrideForcing(BOXANGLE);
+}
+
 void angleModeReset(void)
 {
     level.Engaged[FD_ROLL] = false;
     level.Engaged[FD_PITCH] = false;
+    level.BenchYaw = 0;
 }
 
 float angleModeApply(int axis, float pidSetpoint)
@@ -140,12 +155,42 @@ float angleModeApply(int axis, float pidSetpoint)
 
         float errorAngle = level.Target[axis] - currentAngle;
 
-        if (!isAirborne())
-            errorAngle *= 0.25f;
+        if (levelingBenchCheck()) {
+            // ANGLE forced by the mode override: a setup wizard is asking the pilot to tilt
+            // the model by hand and watch the surfaces push back. The flight response is
+            // too small to see (quartered on the ground, and scaled by a tune that may be
+            // gentle), so map the tilt straight to surface travel instead:
+            // LEVEL_BENCH_FULL_ANGLE of tilt gives at least LEVEL_BENCH_MIN_THROW from F,
+            // whatever the level strength, rates or F are set to.
+            const float kf = pidGetFeedforward(axis, 1.0f);
+            const float benchRate = (kf > 0) ? fmaxf(maxRate, LEVEL_BENCH_MIN_THROW / kf) : maxRate;
 
-        // Rate damping goes through the rate PID's F term, so it scales with the airframe's tune.
-        pidSetpoint = errorAngle * level.Gain - gyro.gyroADCf[axis] * level.Damping;
-        pidSetpoint = constrainf(pidSetpoint, -maxRate, maxRate);
+            pidSetpoint = constrainf(errorAngle / LEVEL_BENCH_FULL_ANGLE, -1.0f, 1.0f) * benchRate;
+        }
+        else {
+            if (!isAirborne())
+                errorAngle *= 0.25f;
+
+            // Rate damping goes through the rate PID's F term, so it scales with the airframe's tune.
+            pidSetpoint = errorAngle * level.Gain - gyro.gyroADCf[axis] * level.Damping;
+            pidSetpoint = constrainf(pidSetpoint, -maxRate, maxRate);
+        }
+    }
+    else if (axis == FD_YAW && levelingBenchCheck()) {
+        // The gyro check on yaw. The rate response alone is over as soon as the model stops
+        // turning and is too small to see, so add up how far the nose has been swung and
+        // push back against that, like the tilt above: LEVEL_BENCH_FULL_ANGLE of swing
+        // gives at least LEVEL_BENCH_MIN_THROW from F. The swing fades, so the rudder
+        // returns to center a few seconds after the model stops.
+        const float dT = pidGetDT();
+        const float maxRate = fabsf(applyRatesCurve(axis, 1.0f));
+        const float kf = pidGetFeedforward(axis, 1.0f);
+        const float benchRate = (kf > 0) ? fmaxf(maxRate, LEVEL_BENCH_MIN_THROW / kf) : maxRate;
+
+        level.BenchYaw += gyro.gyroADCf[axis] * dT - level.BenchYaw * dT / LEVEL_BENCH_YAW_FADE_TIME;
+        level.BenchYaw = constrainf(level.BenchYaw, -LEVEL_BENCH_FULL_ANGLE, LEVEL_BENCH_FULL_ANGLE);
+
+        pidSetpoint -= level.BenchYaw / LEVEL_BENCH_FULL_ANGLE * benchRate;
     }
 #ifdef USE_GPS_NAV
     else if (axis == FD_YAW && FLIGHT_MODE(LOITER_MODE | RTH_MODE)) {

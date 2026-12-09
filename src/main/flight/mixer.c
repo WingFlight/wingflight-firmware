@@ -67,6 +67,8 @@ STATIC_ASSERT(MIXER_INPUT_COUNT <= 64, mixer_input_count_exceeds_mapping_bits);
 STATIC_ASSERT(MAX_SUPPORTED_RC_CHANNEL_COUNT == 18 + (MIXER_IN_RC_CHANNEL_24 - MIXER_IN_RC_CHANNEL_19 + 1),
               mixer_rc_channel_inputs_mismatch);
 
+STATIC_ASSERT(MIXER_SERVO_OFFSET + MAX_SUPPORTED_SERVOS <= MIXER_MOTOR_OFFSET, mixer_servo_outputs_overlap_motors);
+
 typedef struct {
 
     float           input[MIXER_INPUT_COUNT];
@@ -284,10 +286,17 @@ static void mixerSetInput(int index, float value)
 // Writes a PASSTHROUGH/MANUAL value to a stabilized input, unless a bench override holds it.
 // Overrides only apply while disarmed (see mixerSetInput()), and a setup tool that holds an
 // axis must win over the pilot's mode switch, or the radio keeps moving the surface.
+// The same goes for a wiggle: mixerSetInput() has already put it on roll/pitch/yaw, and
+// the indication must show whatever flight mode the switches happen to select.
 static void mixerSetBypassInput(int index, float value)
 {
-    if (!ARMING_FLAG(ARMED) && mixerOverrideSet(index)) {
-        return;
+    if (!ARMING_FLAG(ARMED)) {
+        if (mixerOverrideSet(index)) {
+            return;
+        }
+        if (wiggleActive() && index >= MIXER_IN_STABILIZED_ROLL && index <= MIXER_IN_STABILIZED_YAW) {
+            return;
+        }
     }
     mixer.input[index] = value;
 }
@@ -617,7 +626,7 @@ static void addMapping(uint8_t in, uint8_t out)
 
 // Rebuild the output -> inputs map that mixerSaturateOutput() uses to flag the
 // stabilized inputs feeding a servo at its travel limit. Called at init and after
-// every rule write (MSP_SET_MIXER_RULE, CLI "mixer rule"), which edit rules live,
+// every rule write or reset (MSP_SET_MIXER_RULE, CLI "mixer rule", "mixer reset"),
 // so anti-windup follows the current wiring rather than the boot-time one.
 void mixerUpdateMapping(void)
 {

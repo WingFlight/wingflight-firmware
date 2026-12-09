@@ -16,6 +16,48 @@ make TARGET=SITL            # -> obj/main/wingflight_SITL.elf (a native executab
 On Linux/macOS the system `gcc` is used. Delete any stale
 `obj/main/wingflight_SITL.exe`: `make` only produces the `.elf`.
 
+### Smoke test
+
+```sh
+python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+```
+
+Runs the build in a temporary directory and checks first start, MSP identity, a CLI
+save, arming, motor 1 at full throttle, the default mixer's surface outputs (roll,
+pitch and yaw sticks, and the ailerons countering a measured roll rate) and the clock
+under a bursty FDM feed. It feeds the FDM packets itself, so no flight model is
+needed, and uses only the Python standard library. The `SITL` workflow runs it on
+every PR. Ports 5761, 9002 and 9003 must be free.
+
+### Virtual ESCs
+
+```sh
+python3 src/utils/sitl/esc/esc_check.py obj/main/wingflight_SITL.elf [protocol ...]
+python3 src/utils/sitl/esc/esc_sim.py --protocol openyge --port 5763     # one ESC, by hand
+```
+
+Emulated ESCs answer on UART3 as OpenYGE, Hobbywing V5, Scorpion, FlyRotor, XDFly,
+OMPHobby or ZTW would. For each, the check configures the ESC sensor, waits for the
+firmware to read the parameter block (`MSP_ESC_PARAMETERS`), checks the telemetry
+(`MSP_MOTOR_TELEMETRY`) and writes one setting back (`MSP_SET_ESC_PARAMETERS`) until the
+emulated ESC holds the new value: the path the Configurator's ESC tab uses. Standard
+library only; from rotorflight-firmware#601.
+
+### Plane check
+
+```sh
+pip install jsbsim
+git clone https://github.com/WingFlight/wingflight-sim-models
+python3 src/utils/sitl/plane-check.py obj/main/wingflight_SITL.elf wingflight-sim-models/jsbsim/aircraft
+```
+
+The firmware flies the 2 m 3D plane model in JSBSim, closed loop and in real time:
+started in the air with ANGLE on, it has to keep the wings level, bank right on a
+right roll stick and level them again, without losing more than 40 m. A reversed
+aileron, a wrong mixer sign or a broken rate/level loop fails it. `PLANE_TRACE=1`
+prints the attitude every half second. The `SITL` workflow runs it on every PR, on the
+commit of wingflight-sim-models named in `MODELS_REF`.
+
 ### Ports
 
 | Direction | Address | Payload |

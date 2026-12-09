@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include <errno.h>
+#include <sched.h>
 #include <time.h>
 #if defined(_WIN32) || defined(__MINGW32__)
 #include <pthread_time.h>
@@ -101,6 +102,7 @@ const timerHardware_t timerHardware[SITL_TIMER_MOTOR_COUNT + SITL_TIMER_SERVO_CO
 uint32_t SystemCoreClock;
 
 static fdm_packet fdmPkt;
+static int fdmPktSize;          // bytes of fdmPkt the last datagram carried
 static servo_packet pwmPkt;
 
 // Anything the simulator sends to the state port lands here and is dispatched
@@ -110,7 +112,14 @@ static union {
     baro_packet baro;
 } statePkt;
 
-STATIC_ASSERT(sizeof(baro_packet) != sizeof(fdm_packet), SITL_state_packets_must_differ_in_size);
+STATIC_ASSERT(sizeof(fdm_packet) == FDM_PACKET_SIZE_PACK, SITL_fdm_packet_layout);
+STATIC_ASSERT(sizeof(baro_packet) < FDM_PACKET_SIZE_BASE, SITL_state_packets_must_differ_in_size);
+
+static bool isFdmPacketSize(int n)
+{
+    return n == FDM_PACKET_SIZE_BASE || n == FDM_PACKET_SIZE_ERPM || n == FDM_PACKET_SIZE_BARO ||
+           n == FDM_PACKET_SIZE_MCU || n == FDM_PACKET_SIZE_RAILS || n == FDM_PACKET_SIZE_PACK;
+}
 
 // The two halves of the servo path have to agree, and nothing else checks them.
 //
@@ -132,7 +141,10 @@ STATIC_ASSERT(USABLE_TIMER_CHANNEL_COUNT == ARRAYLEN(timerHardware),
 static struct timespec start_time;
 static double simRate = 1.0;
 static pthread_t udpWorker;
-static bool workerRunning = true;
+// Cleared by systemResetHard() on the main thread, polled by the UDP thread.
+// Without volatile, LTO may keep it in a register in that loop: the thread never
+// sees the reset, the join hangs, and a save never ends the process.
+static volatile bool workerRunning = true;
 static udpLink_t stateLink, pwmLink;
 static pthread_mutex_t updateLock;
 static pthread_mutex_t mainLoopLock;
@@ -218,11 +230,20 @@ static void updateFakeBaroFromPacket(const baro_packet *pkt)
 // sees the IC altitude as 0 m MSL, and the reading is noise-free.
 static void updateFakeBaroFromFdm(const fdm_packet *pkt)
 {
+    const double altitudeMeters = -pkt->position_xyz[2];
+
+    // The FDM tail's pressure (Rotorflight's layout) is a simulator barometer too.
+    if (fdmPktSize >= FDM_PACKET_SIZE_BARO && isfinite(pkt->pressure) && pkt->pressure > 0) {
+        lastBaroPacketUs = micros64_real();
+        fakeBaroSet((int32_t)lrint(pkt->pressure),
+                    (int32_t)lrint((15.0 - 0.0065 * altitudeMeters) * 100.0));
+        return;
+    }
+
     if (lastBaroPacketUs && micros64_real() - lastBaroPacketUs < BARO_PACKET_TIMEOUT_US) {
         return;
     }
 
-    const double altitudeMeters = -pkt->position_xyz[2];
 
     // ISA: p = p0 * (1 - 2.25577e-5 * h)^5.25588, valid to ~11 km.
     double factor = 1.0 - 2.25577e-5 * altitudeMeters;
@@ -256,6 +277,15 @@ void updateState(const fdm_packet* pkt) {
 
     const double deltaSim = pkt->timestamp - last_timestamp;  // in seconds
     if (deltaSim < 0) { // don't use old packet
+        return;
+    }
+
+    // The UDP thread starts before the sensors are initialised: a simulator
+    // that is already sending (a bridge left running while SITL restarts after
+    // a save) would write through a NULL device and crash the process. Drop
+    // sensor data until both fake devices exist. Ported from Rotorflight's SITL
+    // (rotorflight-firmware#596).
+    if (!fakeAccDev || !fakeGyroDev) {
         return;
     }
 
@@ -318,11 +348,23 @@ void updateState(const fdm_packet* pkt) {
 #endif
 
 
+    // The firmware clock runs at simRate = simulated time / real time. Taken
+    // per packet, two packets that arrive bunched (a sender or host that stalls
+    // and catches up) give a few ms of sim time over a few us of real time, and
+    // the clock races hundreds of times too fast until the next packet - every
+    // firmware timer with it. Measure over a window of at least 50 ms of real
+    // time instead (time-weighted, so bunching averages out), and clamp.
     if (deltaSim < 0.02 && deltaSim > 0) { // simulator should run faster than 50Hz
-//        simRate = simRate * 0.5 + (1e6 * deltaSim / (realtime_now - last_realtime)) * 0.5;
+        static double windowSim, windowReal;
         struct timespec out_ts;
         timeval_sub(&out_ts, &now_ts, &last_ts);
-        simRate = deltaSim / (out_ts.tv_sec + 1e-9*out_ts.tv_nsec);
+        windowSim += deltaSim;
+        windowReal += out_ts.tv_sec + 1e-9*out_ts.tv_nsec;
+        if (windowReal >= 0.05) {
+            simRate = constrainf(windowSim / windowReal, 0.05f, 20.0f);
+            windowSim = 0;
+            windowReal = 0;
+        }
     }
 //    printf("simRate = %lf, millis64 = %lu, millis64_real = %lu, deltaSim = %lf\n", simRate, millis64(), millis64_real(), deltaSim*1e6);
 
@@ -358,9 +400,11 @@ static void* udpThread(void* data) {
 
     while (workerRunning) {
         n = udpRecv(&stateLink, &statePkt, sizeof(statePkt), 100);
-        if (n == sizeof(fdm_packet)) {
-//            printf("[data]new fdm %d\n", n);
+        if (isFdmPacketSize(n)) {
+            // fields beyond what this datagram carries read as 0
+            memset((uint8_t *)&statePkt.fdm + n, 0, sizeof(fdm_packet) - n);
             fdmPkt = statePkt.fdm;
+            fdmPktSize = n;
             updateState(&fdmPkt);
         }
 #if defined(USE_FAKE_BARO)
@@ -375,13 +419,71 @@ static void* udpThread(void* data) {
 }
 
 // system
+// The main loop's pause between scheduler passes. 50 us where a short sleep
+// takes about that long; where it overshoots (0.7 ms on WSL1, ~107 us on some CI
+// runners, a timer tick on Windows) only yield, or the gyro boundary is missed
+// and the gyro/PID loop starves. SITL_LOOP_SLEEP_US overrides.
+#define SIM_LOOP_SLEEP_DEFAULT_US   50
+static uint32_t simLoopSleepUs = SIM_LOOP_SLEEP_DEFAULT_US;
+
+static void simChooseLoopIdle(void)
+{
+    const char *loopSleep = getenv("SITL_LOOP_SLEEP_US");
+    if (loopSleep && *loopSleep) {
+        simLoopSleepUs = (uint32_t)strtoul(loopSleep, NULL, 10);
+        printf("[system]main loop idle: %u us (SITL_LOOP_SLEEP_US)\n", (unsigned)simLoopSleepUs);
+        return;
+    }
+#if defined(_WIN32) || defined(__MINGW32__)
+    simLoopSleepUs = 0;
+    printf("[system]main loop idle: 0 us (Windows)\n");
+#else
+    // How long does a short sleep really take here? Median of 9.
+    uint64_t took[9];
+    for (unsigned i = 0; i < ARRAYLEN(took); i++) {
+        const uint64_t t0 = nanos64_real();
+        const struct timespec ts = { 0, SIM_LOOP_SLEEP_DEFAULT_US * 1000 };
+        nanosleep(&ts, NULL);
+        took[i] = nanos64_real() - t0;
+    }
+    for (unsigned i = 1; i < ARRAYLEN(took); i++) {     // insertion sort
+        for (unsigned j = i; j > 0 && took[j - 1] > took[j]; j--) {
+            const uint64_t t = took[j]; took[j] = took[j - 1]; took[j - 1] = t;
+        }
+    }
+    const unsigned medianUs = (unsigned)(took[ARRAYLEN(took) / 2] / 1000);
+    simLoopSleepUs = (medianUs * 2 <= 3 * SIM_LOOP_SLEEP_DEFAULT_US) ? SIM_LOOP_SLEEP_DEFAULT_US : 0;
+    printf("[system]main loop idle: %u us (a %u us sleep takes %u us here)\n",
+           (unsigned)simLoopSleepUs, SIM_LOOP_SLEEP_DEFAULT_US, medianUs);
+#endif
+}
+
+void simLoopIdle(void)
+{
+    if (simLoopSleepUs) {
+        delayMicroseconds_real(simLoopSleepUs);
+    } else {
+        sched_yield();
+    }
+}
+
 void systemInit(void) {
     int ret;
+
+    // A log redirected to a file should be complete up to the moment the
+    // process is killed. The Windows CRT takes _IOLBF as full buffering (a
+    // 4 KiB block), so unbuffered there. Ported from Rotorflight's SITL.
+#if defined(_WIN32) || defined(__MINGW32__)
+    setvbuf(stdout, NULL, _IONBF, 0);
+#else
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
 
     clock_gettime(CLOCK_MONOTONIC, &start_time);
     printf("[system]Init...\n");
 
     SystemCoreClock = 500 * 1e6; // fake 500MHz
+    simChooseLoopIdle();
 
     if (pthread_mutex_init(&updateLock, NULL) != 0) {
         printf("Create updateLock error!\n");
@@ -504,8 +606,13 @@ static uint64_t simNanos64(void)
 
     pthread_mutex_lock(&clockLock);
     const uint64_t now = nanos64_real();
-    out += (now - last) * simRate;
-    last = now;
+    // A host clock read on another core can be a few ns behind the last one;
+    // the unsigned difference would wrap and throw the clock far ahead.
+    // Never step back.
+    if (now > last) {
+        out += (now - last) * simRate;
+        last = now;
+    }
     const uint64_t result = out;
     pthread_mutex_unlock(&clockLock);
 
@@ -668,7 +775,7 @@ static void refreshPwmPacket(bool motorsActive)
     }
 
     // wing control-surface outputs (S1-Sn), in microseconds, for fixed-wing FDMs
-    const uint8_t servoCount = MIN(getServoCount(), (uint8_t)ARRAYLEN(pwmPkt.servo));
+    const uint8_t servoCount = MIN(getPwmServoCount(), (uint8_t)ARRAYLEN(pwmPkt.servo));
     for (uint8_t i = 0; i < ARRAYLEN(pwmPkt.servo); i++) {
         pwmPkt.servo[i] = (i < servoCount) ? getServoOutput(i) : 0;
     }
@@ -728,6 +835,43 @@ char _Min_Stack_Size;
 // fake EEPROM
 static FILE *eepromFd = NULL;
 
+#if defined(_WIN32) || defined(__MINGW32__)
+// From <windows.h>, which this file does not include (its macros collide with
+// the firmware's).
+__declspec(dllimport) int __stdcall MoveFileExA(const char *existing, const char *replacement, unsigned long flags);
+#define SIM_MOVEFILE_REPLACE_EXISTING 0x1
+#endif
+
+// Writes the whole store through a temporary file renamed over eeprom.bin, so a
+// process killed in the middle of a save leaves the previous store intact
+// instead of a torn one, which the next start would reject and replace with
+// defaults. Ported from Rotorflight's SITL (rotorflight-firmware#596).
+static bool eepromWriteFile(void)
+{
+    static const char tmpName[] = EEPROM_FILENAME ".tmp";
+    FILE *f = fopen(tmpName, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "[FLASH] cannot create '%s': %s\n", tmpName, strerror(errno));
+        return false;
+    }
+    const bool written = fwrite(eepromData, sizeof(eepromData), 1, f) == 1 && fflush(f) == 0;
+    fclose(f);
+    if (!written) {
+        fprintf(stderr, "[FLASH] write to '%s' failed: %s\n", tmpName, strerror(errno));
+        remove(tmpName);
+        return false;
+    }
+#if defined(_WIN32) || defined(__MINGW32__)
+    if (!MoveFileExA(tmpName, EEPROM_FILENAME, SIM_MOVEFILE_REPLACE_EXISTING)) {
+#else
+    if (rename(tmpName, EEPROM_FILENAME) != 0) {
+#endif
+        fprintf(stderr, "[FLASH] cannot replace '%s'\n", EEPROM_FILENAME);
+        return false;
+    }
+    return true;
+}
+
 void FLASH_Unlock(void) {
     if (eepromFd != NULL) {
         fprintf(stderr, "[FLASH_Unlock] eepromFd != NULL\n");
@@ -771,17 +915,11 @@ void FLASH_Unlock(void) {
 void FLASH_Lock(void) {
     // flush & close
     if (eepromFd != NULL) {
-        // Reopen truncating, so an oversized file from elsewhere shrinks to EEPROM_SIZE.
+        // Written whole at EEPROM_SIZE, so an oversized file from elsewhere shrinks.
         fclose(eepromFd);
         eepromFd = NULL;
-        FILE *out = fopen(EEPROM_FILENAME, "wb");
-        if (out == NULL || fwrite(eepromData, sizeof(eepromData), 1, out) != 1) {
-            fprintf(stderr, "[FLASH_Lock] failed to save '%s': %s\n", EEPROM_FILENAME, strerror(errno));
-        } else {
+        if (eepromWriteFile()) {
             printf("[FLASH_Lock] saved '%s'\n", EEPROM_FILENAME);
-        }
-        if (out != NULL) {
-            fclose(out);
         }
     } else {
         fprintf(stderr, "[FLASH_Lock] eeprom is not unlocked\n");
