@@ -1,3 +1,17 @@
+# 0.0.45
+
+Use with the 0.0.45 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 and 0.0.44 ones work too. Updating resets the motor settings to defaults, so note the Motors tab before updating and set it up again afterwards.
+Change the Motor Off (min_command) default to 980us: some ESCs do not take 1000us as throttle off.
+Add LSM6DSK320X, ICM-40608 and IIM-42652 gyro and accelerometer support (gyro_hardware and acc_hardware LSM6DSK320X, ICM40608 and IIM42652, numbered as in Rotorflight).
+Fix the ICM-42605 running its gyro at 8 kHz, which overloaded F4 and F7 boards; it now uses the ICM-42688P rates.
+Add Goosky to the ESC telemetry protocols (esc_sensor_protocol = GOOSKY), handled as BLHeli32 since Goosky ESCs run AM32.
+Add MSP_FREQ_SENSOR_STATUS: edge counts and pin levels of the RPM sensor inputs, so their wiring can be checked by turning the prop by hand.
+Make the setup wizards' gyro check move the surfaces further (full travel at 20 degrees of tilt) and move the rudder when the nose swings.
+Fix a disarmed board under failsafe being able to enter the airborne state.
+Fix stepped adjustments being dropped after a profile switch or an MSP or CLI write, a FrSky GPS on an S.Port master port never feeding GPS data, two Blackbox logs on USB storage getting the same short name, the OpenYGE parameter cache writing past its buffer, and short MSP_SET_ESC_PARAMETERS requests being read past their end.
+Add FBUS and CRSF sniffers over MSP for developers (build options USE_FBUS_SNIFFER and USE_CRSF_SNIFFER, not in release builds).
+Run the unit tests and SITL in CI on Linux and Windows, with the 3D plane model flown closed loop and emulated ESCs.
+
 # 0.0.44
 
 Use with the 0.0.43 or 0.0.44 Configurator and Lua suites (MSP API 22.16, unchanged). Updating resets nothing.
