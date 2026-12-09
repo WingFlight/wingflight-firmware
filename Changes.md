@@ -3,6 +3,13 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## RPM Sensor Status
+
+New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
+(frequency) sensor input: a flags byte (bit 0 active, bit 1 pin level) and a
+16-bit edge counter. The edges count at any speed, also below where the RPM
+reading starts, so the wiring can be checked by turning the prop by hand.
+
 ## Goosky ESC Telemetry
 
 New `esc_sensor_protocol = GOOSKY`. Goosky ESCs run AM32 firmware, so it reads
