@@ -217,6 +217,33 @@ TEST_F(AirborneTest, RecoveryOverridesRequireArming)
     }
 }
 
+// The failsafe LANDED phase disarms while the aircraft still glides: keep full authority
+// until the failsafe ends.
+TEST_F(AirborneTest, FailsafeDisarmHoldsFlight)
+{
+    response();
+    tick(251);
+    ASSERT_TRUE(isAirborne());
+    flightModeFlags = FAILSAFE_MODE;
+    receiving = false;
+    armingFlags = 0;
+    tick(1000);
+    EXPECT_TRUE(isAirborne());
+    flightModeFlags = 0;
+    tick(1);
+    EXPECT_FALSE(isAirborne());
+}
+
+// Disarmed under failsafe, stick and gyro response still don't count as flight.
+TEST_F(AirborneTest, FailsafeWhileDisarmedDoesNotDetectFlight)
+{
+    armingFlags = 0;
+    flightModeFlags = FAILSAFE_MODE;
+    response();
+    tick(1000);
+    EXPECT_FALSE(isAirborne());
+}
+
 TEST_F(AirborneTest, TimerWrapDoesNotBreakConfirmation)
 {
     now = UINT32_MAX - 100000;

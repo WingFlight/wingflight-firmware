@@ -117,8 +117,11 @@ void airborneUpdate(const float rc[XYZ_AXIS_COUNT])
     // FAILSAFE_MODE set until the link returns. Dropping to LANDED on that disarm cut the
     // self-level glide to the pre-airborne 25% authority with no I-term, which is the
     // opposite of what the procedure needs. Hold the flight state until the failsafe ends.
-    if (!ARMING_FLAG(ARMED) && !FLIGHT_MODE(FAILSAFE_MODE)) {
-        airborne.state = AIRBORNE_STATE_LANDED;
+    // Only hold it: a disarmed board never becomes airborne, not even under failsafe.
+    if (!ARMING_FLAG(ARMED)) {
+        if (!FLIGHT_MODE(FAILSAFE_MODE)) {
+            airborne.state = AIRBORNE_STATE_LANDED;
+        }
         resetResponse();
     } else if (airborne.state != AIRBORNE_STATE_AIRBORNE) {
         // Preserve the existing rescue/failsafe override. Loss of pilot response
