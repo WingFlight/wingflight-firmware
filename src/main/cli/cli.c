@@ -5120,6 +5120,9 @@ static void cliDefaults(const char *cmdName, char *cmdline)
         index++;
         tok = strtok_r(NULL, " ", &saveptr);
     }
+#if !defined(USE_CUSTOM_DEFAULTS)
+    UNUSED(index);   // only read by "show"
+#endif
 
     if (expectParameterGroupId) {
         cliShowParseError(cmdName);
