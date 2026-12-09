@@ -131,6 +131,35 @@ blackbox_encoding_unittest_SRC :=  \
 		$(USER_DIR)/common/printf.c \
 		$(USER_DIR)/common/typeconversion.c
 
+cli_unittest_SRC := \
+		$(USER_DIR)/cli/cli.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/config/feature.c \
+		$(USER_DIR)/pg/adjustments.c \
+		$(USER_DIR)/pg/beeper.c \
+		$(USER_DIR)/pg/feature.c \
+		$(USER_DIR)/pg/gps.c \
+		$(USER_DIR)/pg/gyro.c \
+		$(USER_DIR)/pg/ledstrip.c \
+		$(USER_DIR)/pg/logic_condition.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pilot.c \
+		$(USER_DIR)/pg/rx.c \
+		$(USER_DIR)/pg/serial.c \
+		$(USER_DIR)/pg/servo_name.c \
+		$(USER_DIR)/pg/servo_trim.c \
+		$(USER_DIR)/pg/servos.c \
+		$(USER_DIR)/pg/system.c \
+		$(USER_DIR)/pg/pg.c
+
+cli_unittest_DEFINES := \
+		USE_CLI= \
+		SystemCoreClock=1000000
+
 common_filter_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
@@ -140,6 +169,7 @@ curve_unittest_SRC := \
 
 encoding_unittest_SRC := \
 		$(USER_DIR)/common/encoding.c
+
 
 flight_failsafe_unittest_SRC := \
 		$(USER_DIR)/flight/failsafe.c \
@@ -160,9 +190,11 @@ flight_imu_unittest_SRC := \
 gps_conversion_unittest_SRC := \
 		$(USER_DIR)/common/gps_conversion.c
 
+
 alt_fusion_unittest_SRC := \
 		$(USER_DIR)/flight/alt_fusion.c \
 		$(USER_DIR)/common/maths.c
+
 
 gps_nav_unittest_DEFINES := USE_GPS_NAV=
 
@@ -174,11 +206,13 @@ gps_nav_unittest_SRC := \
 		$(USER_DIR)/common/maths.c \
 		$(USER_DIR)/common/streambuf.c
 
+
 io_serial_unittest_SRC := \
 		$(USER_DIR)/io/serial.c \
 		$(USER_DIR)/pg/serial.c \
 		$(USER_DIR)/drivers/serial_pinconfig.c \
 		$(USER_DIR)/pg/serial_pinconfig.c
+
 
 ledstrip_unittest_SRC := \
 		$(USER_DIR)/io/ledstrip.c \
@@ -199,8 +233,10 @@ ledstrip_unittest_DEFINES := \
 maths_unittest_SRC := \
 		$(USER_DIR)/common/maths.c
 
+
 streambuf_unittest_SRC := \
 		$(USER_DIR)/common/streambuf.c
+
 
 msp_shared_unittest_SRC := \
 		$(USER_DIR)/telemetry/msp_shared.c \
@@ -209,27 +245,12 @@ msp_shared_unittest_SRC := \
 msp_shared_unittest_DEFINES := \
 		USE_MSP_OVER_TELEMETRY=
 
-custom_defaults_unittest_SRC := \
-		$(USER_DIR)/common/crc.c \
-		$(USER_DIR)/common/streambuf.c \
-		$(USER_DIR)/config/custom_defaults.c \
-		$(USER_DIR)/pg/pg.c
-
-msp_param_unittest_SRC := \
-		$(USER_DIR)/common/crc.c \
-		$(USER_DIR)/common/streambuf.c \
-		$(USER_DIR)/config/build_id.c \
-		$(USER_DIR)/msp/msp_param.c \
-		$(USER_DIR)/pg/pg.c
-
-msp_runtime_unittest_SRC := \
-		$(USER_DIR)/common/streambuf.c \
-		$(USER_DIR)/msp/msp_runtime.c
 
 pg_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c \
 		$(USER_DIR)/pg/pg.c
+
 
 rx_crsf_unittest_SRC := \
 		$(USER_DIR)/rx/crsf.c \
@@ -245,6 +266,7 @@ rx_crsf_unittest_DEFINES := \
 
 rx_ibus_unittest_SRC := \
 		$(USER_DIR)/rx/ibus.c
+
 
 rx_rx_unittest_SRC := \
 		$(USER_DIR)/rx/rx.c \
@@ -583,6 +605,10 @@ CXX := clang++
 #CC  := gcc
 #CXX := g++
 
+# These flags are needed for clang 10 (linux / MacOS) to make test work:
+# -Wno-c99-extensions
+# -Wno-reorder
+
 COMMON_FLAGS = \
 	-g \
 	-Wall \
@@ -609,14 +635,6 @@ CC_VERSION = $(shell $(CC) -dumpversion)
 CXX_VERSION = $(shell $(CXX) -dumpversion)
 
 ifeq ($(shell $(CC) -v 2>&1 | grep -q "clang version" && echo "clang"),clang)
-
-# Needed for clang 10 (linux / MacOS) to make test work. These two are clang
-# spellings -- gcc has no -Wunused-command-line-argument and no
-# -Wc99-extensions -- so keeping them out of COMMON_FLAGS is what lets the gcc
-# option above actually build.
-COMMON_FLAGS += \
-	-Wno-error=unused-command-line-argument \
-	-Wno-c99-extensions
 
 # Please revisit versions when new clang version arrive. Supported versions: { Linux / OSX: 7 - 13 }
 # Travis reports CC_VERSION of 4.2.1
@@ -665,12 +683,7 @@ C_FLAGS = $(COMMON_FLAGS) \
 	-std=gnu17
 
 # Flags passed to the C++ compiler.
-#
-# -Wno-reorder is C++-only, not compiler-specific: PG_REGISTER() initialises
-# .fnv_hash before .copy, which C++ -- unlike C -- warns about as designator
-# order. It used to sit in COMMON_FLAGS, where gcc rejected it for C.
 CXX_FLAGS = $(COMMON_FLAGS) \
-	-Wno-reorder \
 	-std=c++17
 
 # Compiler flags for coverage instrumentation
@@ -734,6 +747,8 @@ test-representative: $(TESTS_REPRESENTATIVE:%=test_%)
 junittest: EXEC_OPTS = "--gtest_output=xml:$<_results.xml"
 junittest: $(TESTS:%=test_%)
 
+
+
 ## help        : print this help message and exit
 ## what        : print this help message and exit
 ## usage       : print this help message and exit
@@ -761,6 +776,7 @@ versions:
 ## clean       : Cleanup the UnitTest binaries.
 clean :
 	rm -rf $(OBJECT_DIR)
+
 
 # Builds gtest.a and gtest_main.a.
 
@@ -803,6 +819,7 @@ $(OBJECT_DIR)/gmock_main.a : $(OBJECT_DIR)/gmock-all.o $(OBJECT_DIR)/gtest-all.o
          $(OBJECT_DIR)/gtest-all.d \
          $(OBJECT_DIR)/gmock_main.d
 
+
 # includes in test dir must override includes in user dir, unless the user
 # specifies a list of endorsed directories in ${target}_INCLUDE_DIRS.
 # include override contains -isystem (-I) and -iquote:
@@ -815,6 +832,7 @@ test_cflags	   = $(addprefix -isystem,$(call test_include_dirs,$1) )
 # with system include.
 test_quote_include_dirs  = $(USER_DIR)/common
 test_cflags   += $(addprefix -iquote,$(call test_quote_include_dirs))
+
 
 # target name extractor
 # param $1 = expanded test name in the form of test.target
@@ -880,6 +898,7 @@ $(OBJECT_DIR)/$1/%.cc.o: $(TEST_DIR)/%.cc
                 $$(foreach def,$$($1_DEFINES),-D $$(def)) \
                 -c $$< -o $$@
 
+
 ifneq ($1,$(basename $1))
 # per-target tests may compile files from the target directory
 $(OBJECT_DIR)/$1/%.c.o: $(TARGET_DIR)/$(call get_base_target,$(call target,$1))/%.c
@@ -910,6 +929,7 @@ test_$1: $(OBJECT_DIR)/$1/$(basename $1)
 
 endef
 
+
 ifeq ($(MAKECMDGOALS),test-all)
     $(eval $(foreach test,$(TESTS_ALL),$(call test-specific-stuff,$(test))))
 else
@@ -924,6 +944,7 @@ $(foreach test,$(TESTS_ALL),$(if $($(basename $(test))_SRC),,$(error \
 	Test 'unit/$(basename $(test)).cc' has no '$(basename $(test))_SRC' variable defined)))
 $(foreach var,$(filter-out TARGET_SRC,$(filter %_SRC,$(.VARIABLES))),$(if $(filter $(var:_SRC=)%,$(TESTS_ALL)),,$(error \
 	Variable '$(var)' has no 'unit/$(var:_SRC=).cc' test)))
+
 
 target_list:
 	@echo ========== BASE TARGETS ==========

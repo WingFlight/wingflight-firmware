@@ -30,6 +30,7 @@
 
 #include "build/debug.h"
 
+#include "cli/cli.h"
 
 #include "common/axis.h"
 #include "common/filter.h"
@@ -770,7 +771,9 @@ void processRxModes(timeUs_t currentTimeUs)
     }
 #endif // USE_SERVOS
 
-    processRcAdjustments();
+    if (!cliMode) {
+        processRcAdjustments();
+    }
 
     if (sensors(SENSOR_ACC)) {
 #ifdef USE_GPS_RESCUE
@@ -1090,7 +1093,7 @@ static void subTaskFilterUpdate(timeUs_t currentTimeUs)
 static void subTaskBlackboxUpdate(timeUs_t currentTimeUs)
 {
 #ifdef USE_BLACKBOX
-    if (blackboxConfig()->device) {
+    if (!cliMode && blackboxConfig()->device) {
         blackboxUpdate(currentTimeUs);
     }
 #else
