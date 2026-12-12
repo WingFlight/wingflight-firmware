@@ -514,10 +514,12 @@ clients. Flight behaviour is unchanged.
 - Full stick: saturation share and the rate reached against the rate asked.
 - Stick releases: rebound as a fraction of the peak rate, the controller's
   counter-surface and the I-term at release.
-- Statistics accumulate across flights and clear when the PID gains, master
-  gains, I-term relax, PID mode, rates or active profiles change (checked on
-  arming, and in flight after a profile switch, an RC adjustment or an MSP
-  write of the PID or rate settings).
+- Statistics accumulate across flights. Two tunes are never mixed: editing the
+  PID gains, master gains, I-term relax, PID mode or rates of the profile flown
+  (RC adjustment, MSP write) starts them again, when arming or in flight.
+  Switching to another PID or rate profile keeps them: the reply describes the
+  profile with more data from the last flight and the gains it was measured on,
+  whichever profile is active by then.
 - `MSP2_WING_TUNE_ADVISOR` (0x5F18) reads one axis per request. Request:
   `U8 axis` (0 roll, 1 pitch, 2 yaw). Reply (48 bytes: one CRSF frame),
   payload v2: `U8 version, U8 flags` (bits 0-1 axis, bit 2 collecting),
@@ -530,6 +532,10 @@ clients. Flight behaviour is unchanged.
   U8 meanOvershoot x64, U8 meanCounter x100, S16 meanIterm x1000`. Scaled
   values saturate at their byte's range, counts at 65535. Payload v1
   (65 bytes, snapshots 0.0.32 to 0.0.38) was 16-bit throughout.
+- Request axis 3 for the profiles the statistics were measured on. Reply
+  (6 bytes): `U8 version, U8 flags, U16 seconds` as above (axis bits 3),
+  `U8 pid_profile, U8 rate_profile` (from 1). Firmware without it answers with
+  an error.
 - `MSP2_WING_TUNE_ADVISOR_CLEAR` (0x5F19) clears them.
 - New messages only, so the API version is unchanged. Firmware without the
   feature answers 0x5F18 with an error.
