@@ -52,7 +52,8 @@ typedef enum {
     ACC_FAKE,
     ACC_LSM6DSK320X,
     ACC_ICM40608,
-    ACC_IIM42652
+    ACC_IIM42652,
+    ACC_BMI423
 } accelerationSensor_e;
 
 typedef union {

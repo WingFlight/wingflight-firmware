@@ -64,7 +64,8 @@ typedef enum {
     GYRO_FAKE,
     GYRO_LSM6DSK320X,
     GYRO_ICM40608,
-    GYRO_IIM42652
+    GYRO_IIM42652,
+    GYRO_BMI423
 } gyroHardware_e;
 
 typedef enum {
