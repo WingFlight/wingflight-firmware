@@ -122,7 +122,7 @@ typedef struct gyroDev_s {
     uint32_t gyroSyncEXTI;
     int32_t gyroShortPeriod;
     int32_t gyroDmaMaxDuration;
-    busSegment_t segments[2];
+    busSegment_t segments[3];                                // DMA read, the last one has len 0
     volatile bool dataReady;
     bool gyro_high_fsr;
     bool gyro_rate_sync;

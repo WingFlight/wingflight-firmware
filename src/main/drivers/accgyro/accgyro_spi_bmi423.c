@@ -418,13 +418,23 @@ static bool bmi423GyroReadSPI(gyroDev_t *gyro)
 #ifdef USE_DMA
             if (spiUseDMA(&gyro->dev)) {
                 gyro->dev.callbackArg = (uint32_t)(uintptr_t)gyro;
-                // Read the three accelerometer words immediately followed by the three gyro words
+                // Read the three accelerometer words immediately followed by the three gyro words.
+                // The address and dummy bytes go in their own segment, with CS held low, so that
+                // the samples arrive at an even address with an even length. The F4 SPI DMA then
+                // writes whole halfwords, and a read that does not wait for the DMA never sees
+                // half of a new sample.
                 gyro->dev.txBuf[0] = BMI423_REG_LEG_ACC_DATA_X | BMI423_SPI_READ;
-                gyro->segments[0].len = BMI423_READ_PREFIX_LEN + 6 * sizeof(int16_t);
-                gyro->segments[0].callback = mpuIntcallback;
+                gyro->segments[0].len = BMI423_READ_PREFIX_LEN;
+                gyro->segments[0].callback = NULL;
                 gyro->segments[0].u.buffers.txData = gyro->dev.txBuf;
                 gyro->segments[0].u.buffers.rxData = &gyro->dev.rxBuf[1];
-                gyro->segments[0].negateCS = true;
+                gyro->segments[0].negateCS = false;
+                gyro->segments[1].len = 6 * sizeof(int16_t);
+                gyro->segments[1].callback = mpuIntcallback;
+                gyro->segments[1].u.buffers.txData = &gyro->dev.txBuf[BMI423_READ_PREFIX_LEN];
+                gyro->segments[1].u.buffers.rxData = &gyro->dev.rxBuf[1 + BMI423_READ_PREFIX_LEN];
+                gyro->segments[1].negateCS = true;
+                gyro->segments[2].len = 0;
                 gyro->gyroModeSPI = GYRO_EXTI_INT_DMA;
             } else
 #endif

@@ -222,6 +222,7 @@ static void bmiWrite(uint8_t reg, const uint8_t *data, unsigned len)
     }
 }
 
+static const uint8_t *rx_buffer_end; // end of the 16 byte device receive buffer
 static unsigned failure_mode_count;
 static unsigned exti_init_count;
 static unsigned sequence_count;
@@ -259,6 +260,7 @@ protected:
 
         gyro.dev.txBuf = tx_buffer;
         gyro.dev.rxBuf = rx_buffer;
+        rx_buffer_end = rx_buffer + 16;
         gyro.mpuDetectionResult.sensor = BMI_423_SPI;
         acc.mpuDetectionResult.sensor = BMI_423_SPI;
         acc.gyro = &gyro;
@@ -616,13 +618,22 @@ TEST_F(Bmi423, ReadsCombinedDmaFrameAtCorrectOffsets)
     ASSERT_FALSE(gyro.readFn(&gyro));
     ASSERT_EQ(GYRO_EXTI_INT_DMA, gyro.gyroModeSPI);
     EXPECT_EQ(0xd6, tx_buffer[0]); // LEG_ACC_DATA_X, read
-    EXPECT_EQ(15, gyro.segments[0].len); // address, two dummy bytes, six words
+    // Address and two dummy bytes, with CS held low for the samples that follow
+    EXPECT_EQ(3, gyro.segments[0].len);
     EXPECT_EQ(&rx_buffer[1], gyro.segments[0].u.buffers.rxData);
     EXPECT_EQ(tx_buffer, gyro.segments[0].u.buffers.txData);
-    EXPECT_TRUE(gyro.segments[0].negateCS);
-    EXPECT_EQ(mpuIntcallback, gyro.segments[0].callback);
+    EXPECT_FALSE(gyro.segments[0].negateCS);
+    EXPECT_EQ(nullptr, gyro.segments[0].callback);
+    // Six words at an even address with an even length, so the F4 SPI DMA writes whole
+    // halfwords and an unsynchronised read never sees half of a new sample
+    EXPECT_EQ(12, gyro.segments[1].len);
+    EXPECT_EQ(&rx_buffer[4], gyro.segments[1].u.buffers.rxData);
+    EXPECT_EQ(0u, (uintptr_t)gyro.segments[1].u.buffers.rxData & 1);
+    EXPECT_EQ(&tx_buffer[3], gyro.segments[1].u.buffers.txData);
+    EXPECT_TRUE(gyro.segments[1].negateCS);
+    EXPECT_EQ(mpuIntcallback, gyro.segments[1].callback);
+    EXPECT_EQ(0, gyro.segments[2].len);
     EXPECT_EQ((uint32_t)(uintptr_t)&gyro, gyro.dev.callbackArg);
-    EXPECT_EQ(0, gyro.segments[1].len);
     setSample();
     spiSequence(&gyro.dev, gyro.segments); // simulate the EXTI-triggered transfer
     ASSERT_TRUE(gyro.readFn(&gyro));
@@ -660,12 +671,34 @@ void spiWriteRegBuf(const extDevice_t *, uint8_t reg, uint8_t *data, uint32_t le
 void spiSequence(const extDevice_t *, busSegment_t *segments)
 {
     sequence_count++;
+    // As on the bus, segments that keep CS low form a single transaction with the device
+    uint8_t rx[32];
+    unsigned length = 0;
+    busSegment_t *segment = segments;
+    for (; segment->len; segment++) {
+        ASSERT_NE(nullptr, segment->u.buffers.rxData);
+        // Every segment has to fit the 16 byte device receive buffer
+        ASSERT_LE(segment->u.buffers.rxData + segment->len, rx_buffer_end);
+        length += segment->len;
+        if (segment[1].len) {
+            // CS stays low and only the final segment reports completion
+            ASSERT_FALSE(segment->negateCS);
+            ASSERT_EQ(nullptr, segment->callback);
+        } else {
+            ASSERT_TRUE(segment->negateCS);
+        }
+    }
+    ASSERT_LE(length, sizeof(rx));
     const uint8_t command = segments[0].u.buffers.txData[0];
     ASSERT_TRUE(command & 0x80);
-    // The frame has to fit the 16 byte receive buffer from rxBuf[1] on
-    ASSERT_LE(segments[0].len, 15);
-    segments[0].u.buffers.rxData[0] = COMMAND_BYTE;
-    bmiRead(command & 0x7f, segments[0].u.buffers.rxData + 1, segments[0].len - 1);
+    rx[0] = COMMAND_BYTE;
+    bmiRead(command & 0x7f, &rx[1], length - 1);
+
+    unsigned offset = 0;
+    for (segment = segments; segment->len; segment++) {
+        memcpy(segment->u.buffers.rxData, &rx[offset], segment->len);
+        offset += segment->len;
+    }
 }
 
 void spiWait(const extDevice_t *) { wait_count++; }
