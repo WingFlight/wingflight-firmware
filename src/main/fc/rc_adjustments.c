@@ -466,6 +466,10 @@ void processRcAdjustments(void)
             if (adjConfig->cfgName == NULL)
                 continue;
 
+            // No value channel assigned
+            if (!isAuxChannelValid(adjRange->adjChannel))
+                continue;
+
             // Refuse to touch a servo trim on a link that hasn't proven stable yet --
             // see SERVO_TRIM_LINK_SETTLE_MS.
             if (isServoTrimAdjustment(adjFunc) && !servoTrimLinkSettled)
