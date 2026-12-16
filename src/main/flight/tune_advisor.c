@@ -532,6 +532,7 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     h = hashBytes(h, pid->master_gain, sizeof(pid->master_gain));
     h = hashBytes(h, pid->iterm_relax, sizeof(pid->iterm_relax));
     h = hashBytes(h, &pid->pid_mode, sizeof(pid->pid_mode));
+    h = hashBytes(h, pid->gyro_cutoff, sizeof(pid->gyro_cutoff));
     tune->pidHash = h;
 
     h = 2166136261u;
