@@ -2892,27 +2892,39 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // 51: a frame holds 58 bytes after a 6-byte MSP header, and sendMspReply() sends a reply
         // that exactly fills one as two) and 11 S.Port/FBUS frames instead of 14. Counts saturate at 65535
         // (about 11 min of 100 Hz samples); scaled values saturate at their byte's range.
+        // Axis 3 asks for the profiles the statistics were measured on: after a profile switch
+        // they are not the active ones.
         if (sbufBytesRemaining(src) != 1) {
             return MSP_RESULT_ERROR;
         }
         const uint8_t axis = sbufReadU8(src);
-        if (axis >= XYZ_AXIS_COUNT) {
+        if (axis > XYZ_AXIS_COUNT) {
             return MSP_RESULT_ERROR;
         }
 
-        tuneAdvisorAxis_t ta;
-        tuneAdvisorGetAxis(axis, &ta);
+        tuneAdvisorTune_t tune;
+        if (!tuneAdvisorGetTune(&tune)) {
+            tuneAdvisorReadTune(&tune);
+        }
 
         sbufWriteU8(dst, 2); // payload version
         // bits 0-1 axis, bit 2 collecting now
         sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0));
         sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
 
+        if (axis == XYZ_AXIS_COUNT) {
+            sbufWriteU8(dst, tune.pidProfile + 1);
+            sbufWriteU8(dst, tune.rateProfile + 1);
+            break;
+        }
+
+        tuneAdvisorAxis_t ta;
+        tuneAdvisorGetAxis(axis, &ta);
+
         // The tune these numbers belong to, so a client can suggest new values
-        sbufWriteU32(dst, mspPackGains(currentPidProfile->pid[axis].P, currentPidProfile->pid[axis].F,
-                                       currentPidProfile->pid[axis].B));
-        sbufWriteU8(dst, currentPidProfile->iterm_relax[axis]);
-        sbufWriteU8(dst, currentControlRateProfile->rcRates[axis]);
+        sbufWriteU32(dst, mspPackGains(tune.P[axis], tune.F[axis], tune.B[axis]));
+        sbufWriteU8(dst, tune.relax[axis]);
+        sbufWriteU8(dst, tune.rcRate[axis]);
 
         sbufWriteU16(dst, mspSatU16(ta.ffCount));
         sbufWriteU8(dst, mspScaledU8(ta.ffGain, 64));               // x64, 0..3.98
