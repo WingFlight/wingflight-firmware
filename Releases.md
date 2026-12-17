@@ -1,3 +1,10 @@
+# 0.0.46
+
+Use with the 0.0.46 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 to 0.0.45 ones work too. Updating resets nothing.
+Fix the Tune Advisor losing a flight that ended on another PID or rate profile: it keeps one set of statistics per PID and rate profile pair, reports the one with more data from the last flight with the gains it was measured on, and says which profiles those were (MSP2_WING_TUNE_ADVISOR axis 3).
+Change the Tune Advisor to start a fresh data set when gyro_cutoff changes, as it does for the gains and rates.
+Fix a mode range or adjustment saved with the channel on AUTO reading past the end of the RC channels; it is now ignored.
+
 # 0.0.45
 
 Use with the 0.0.45 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 and 0.0.44 ones work too. Updating resets the motor settings to defaults, so note the Motors tab before updating and set it up again afterwards.
