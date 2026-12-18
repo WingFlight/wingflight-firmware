@@ -19,6 +19,12 @@ G = 9.80665
 
 MSP_STATUS, MSP_SET_RAW_RC, MSP_SET_MODE_RANGE, MSP_ACC_CAL = 101, 200, 35, 205
 MSP2_RF_CONFIG, MSP2_RF_STATUS = 0x5F37, 0x5F39
+MSP2_RF_SET_CONFIG = 0x5F38
+MSP_SET_MIXER_OVERRIDE = 191
+MIXER_IN_TV_ROLL, MIXER_IN_TV_PITCH = 27, 28
+MIXER_OVERRIDE_OFF = 2501
+ESC_NEUTRAL = 1467                      # set by the config phase
+TWIN_LEFT, TWIN_RIGHT = 6, 7            # S7, S8: two-motor tilt servos (0-based)
 FLAG_NAMES = ["NO_GYRO", "FAILSAFE", "RX_FAILSAFE", "BAD_RX_RECOVERY", "BOXFAILSAFE",
               "GOVERNOR", "RPM_SIGNAL", "THROTTLE", "ANGLE", "BOOT_GRACE_TIME",
               "NOPREARM", "LOAD", "CALIBRATING", "CLI", "NO_ARM_SWITCH", "BST", "MSP",
@@ -229,6 +235,15 @@ def do_config():
         "set motor_control_mode = 1,1,1,1",   # SITL has four motor outputs
         "set reverse_yaw_gyro = THRUST",      # rudder linked to the gimbal yaw
         "mixer rule 5 set TP S5 1000 0",
+        # Two-motor roll as the Configurator's mixer setup builds it with Roll and
+        # Pitch ticked (thrust_vector_rules.js): each tilt servo SET pitch, ADD roll,
+        # roll against each other. On S7/S8, away from the servos the checks use.
+        "mixer rule 10 set TP S7 1000 0 1000",
+        "mixer rule 11 add TR S7 1000 0 1000",
+        "mixer rule 12 set TP S8 1000 0 1000",
+        "mixer rule 13 add TR S8 -1000 0 -1000",
+        f"set esc_neutral = {ESC_NEUTRAL}",
+        "get esc_neutral",
         "get throttle_mode",
         "get reverse_yaw_gyro",
         "save",
@@ -244,6 +259,79 @@ def wait(sim, msp, secs, sample=None):
         time.sleep(0.01)
 
 
+def rf_config(msp):
+    return msp.query(MSP2_RF_CONFIG, v2=True)
+
+
+def esc_neutral_of(cfg):
+    return struct.unpack_from("<H", cfg, 25)[0]
+
+
+def set_payload(cfg, neutral=None):
+    """MSP2_WING_SET_REVERSE_FLIGHT_CONFIG from a GET reply: the 13 settings, the motor
+    mask, vario, gyro modes and stick mask (21 bytes), plus esc_neutral (23)."""
+    p = cfg[1:14] + cfg[16:17] + cfg[18:25]
+    return p if neutral is None else p + struct.pack("<H", neutral)
+
+
+def check_esc_neutral(msp):
+    cfg = rf_config(msp)
+    check("config reply is 27 bytes with esc_neutral", len(cfg) == 27, f"{len(cfg)}")
+    check("esc_neutral survived save and restart", esc_neutral_of(cfg) == ESC_NEUTRAL,
+          f"{esc_neutral_of(cfg)}")
+
+    ok = msp.query(MSP2_RF_SET_CONFIG, set_payload(cfg, 1480), v2=True)
+    after = rf_config(msp)
+    check("SET with 23 bytes sets esc_neutral", ok is not None and esc_neutral_of(after) == 1480,
+          f"{esc_neutral_of(after)}")
+    check("SET with 23 bytes keeps the other settings", after[:25] == cfg[:25])
+
+    msp.query(MSP2_RF_SET_CONFIG, set_payload(cfg), v2=True)
+    check("SET with 21 bytes leaves esc_neutral alone", esc_neutral_of(rf_config(msp)) == 1480)
+
+    msp.query(MSP2_RF_SET_CONFIG, set_payload(cfg, 5000), v2=True)
+    check("esc_neutral is limited to 2000", esc_neutral_of(rf_config(msp)) == 2000)
+
+    refused = msp.query(MSP2_RF_SET_CONFIG, set_payload(cfg, 1500) + bytes(2), v2=True)
+    check("SET in the 25-byte form is refused", refused is None)
+
+    msp.query(MSP2_RF_SET_CONFIG, set_payload(cfg, ESC_NEUTRAL), v2=True)
+    check("esc_neutral back to the saved value", esc_neutral_of(rf_config(msp)) == ESC_NEUTRAL)
+
+
+def override(msp, index, value):
+    msp.query(MSP_SET_MIXER_OVERRIDE, struct.pack("<Bh", index, value))
+
+
+def twin_servos(sim, msp, roll, pitch):
+    override(msp, MIXER_IN_TV_ROLL, roll)
+    override(msp, MIXER_IN_TV_PITCH, pitch)
+    time.sleep(0.4)
+    return sim.servo(TWIN_LEFT) - 1500, sim.servo(TWIN_RIGHT) - 1500
+
+
+def check_twin_roll(sim, msp):
+    """Two-motor thrust vector roll: the mixer rules the Configurator builds move the
+    two tilt servos against each other for roll and together for pitch."""
+    left, right = twin_servos(sim, msp, 0, 0)
+    check("twin tilt servos centred", abs(left) < 2 and abs(right) < 2, f"{left:+.0f} {right:+.0f}")
+
+    left, right = twin_servos(sim, msp, 500, 0)
+    check("TV roll tilts the two motors against each other",
+          left > 100 and right < -100 and abs(left + right) < 5, f"{left:+.0f} {right:+.0f}")
+
+    left, right = twin_servos(sim, msp, 0, 500)
+    check("TV pitch tilts the two motors together",
+          left > 100 and right > 100 and abs(left - right) < 5, f"{left:+.0f} {right:+.0f}")
+
+    left, right = twin_servos(sim, msp, 300, 300)
+    check("TV roll and pitch mix like elevons", left > right + 100, f"{left:+.0f} {right:+.0f}")
+
+    override(msp, MIXER_IN_TV_ROLL, MIXER_OVERRIDE_OFF)
+    override(msp, MIXER_IN_TV_PITCH, MIXER_OVERRIDE_OFF)
+    time.sleep(0.3)
+
+
 def do_test():
     sim = Sim()
     time.sleep(1.0)
@@ -252,6 +340,9 @@ def do_test():
     rf = rf_status(msp)
     check("4D enabled in the firmware", rf["enabled"] == 1, str(rf))
     check("disarmed state, factors 1", rf["state"] == "disarmed" and rf["vec"] == 1 and rf["surf"] == 1)
+
+    check_esc_neutral(msp)
+    check_twin_roll(sim, msp)
 
     # ---- arming prerequisites: wait for sensors, calibrate acc ----
     sim.set(thr=1500, aux1=1000)

@@ -1741,8 +1741,8 @@ static bool blackboxWriteSysinfo(void)
         // mode, deadband, hysteresis, reverse limit, motor time, time constant, surface gain, fade, dwell,
         // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
         // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the
-        // axes whose stick reverses (bit 0 roll, 1 pitch, 2 yaw)
-        BLACKBOX_PRINT_HEADER_LINE("reverse_flight", "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+        // axes whose stick reverses (bit 0 roll, 1 pitch, 2 yaw), then esc_neutral (us, 0 = middle)
+        BLACKBOX_PRINT_HEADER_LINE("reverse_flight", "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
                                                                             reverseFlightConfig()->throttle_mode,
                                                                             reverseFlightConfig()->throttle_deadband,
                                                                             reverseFlightConfig()->throttle_reverse_hysteresis,
@@ -1758,7 +1758,8 @@ static bool blackboxWriteSysinfo(void)
                                                                             reverseFlightConfig()->reverse_gyro[0],
                                                                             reverseFlightConfig()->reverse_gyro[1],
                                                                             reverseFlightConfig()->reverse_gyro[2],
-                                                                            reverseFlightConfigStickAxes(reverseFlightConfig()));
+                                                                            reverseFlightConfigStickAxes(reverseFlightConfig()),
+                                                                            reverseFlightConfig()->esc_neutral);
         BLACKBOX_PRINT_HEADER_LINE("rollBW", "%d,%d,%d",                    currentPidProfile->gyro_cutoff[PID_ROLL],
                                                                             currentPidProfile->dterm_cutoff[PID_ROLL],
                                                                             currentPidProfile->bterm_cutoff[PID_ROLL]);

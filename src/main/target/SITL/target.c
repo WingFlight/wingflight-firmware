@@ -93,6 +93,7 @@ const timerHardware_t timerHardware[SITL_TIMER_MOTOR_COUNT + SITL_TIMER_SERVO_CO
 
 #include "pg/rx.h"
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 
 #include "rx/rx.h"
 
@@ -612,8 +613,9 @@ static float pwmConvertToInternal(uint8_t mode, float throttle)
     float value = motorConfig()->mincommand;
 
     if (mode == MOTOR_CONTROL_BIDIR) {
-        // Zero is the middle of the range, as in drivers/pwm_output.c
-        value = scaleRangef(throttle, -1, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);
+        // Zero is esc_neutral or the middle of the range, as in drivers/pwm_output.c
+        value = reverseFlightBidirPulse(reverseFlightConfig()->esc_neutral, throttle,
+                                        motorConfig()->minthrottle, motorConfig()->maxthrottle);
     } else {
         if (throttle > 0)
             value = scaleRangef(throttle, 0, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);

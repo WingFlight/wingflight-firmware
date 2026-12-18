@@ -1560,8 +1560,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // (motor_control_mode, bit n set = motor n+1 bidirectional) and U8 motor count, then
         // U16 reverse_vario_crossover and U8 reverse_vario_fade, then U8 x3 reverse_*_gyro (roll,
         // pitch, yaw; reverseGyroMode_e) and U8 stick mask (reverse_*_stick, bit 0 roll, 1 pitch,
-        // 2 yaw). The byte after the dwell is the mask of the THRUST axes, which is what older
-        // readers know as reverse_coupled_axes.
+        // 2 yaw), then U16 esc_neutral (us, 0 = middle of the motor range). The byte after the
+        // dwell is the mask of the THRUST axes, which is what older readers know as
+        // reverse_coupled_axes.
         const reverseFlightConfig_t *cfg = reverseFlightConfig();
         sbufWriteU8(dst, 1); // payload version
         sbufWriteU8(dst, cfg->throttle_mode);
@@ -1590,6 +1591,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, cfg->reverse_gyro[axis]);
         }
         sbufWriteU8(dst, reverseFlightConfigStickAxes(cfg));
+        sbufWriteU16(dst, cfg->esc_neutral);
         break;
     }
 
@@ -4943,11 +4945,14 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         // read-only neutral and the motor count, optionally followed by U16 vario crossover and
         // U8 vario fade (17 bytes; 14 leaves them as they are), optionally followed by U8 x3 gyro mode
         // and U8 stick mask (21 bytes; then the THRUST-axes byte is ignored, else it sets the THRUST
-        // axes as reverse_coupled_axes did and the stick settings stay). Exact length, so a payload in the
-        // GET format (25 bytes) is refused. Not while armed: switching the throttle mode in flight would move the
+        // axes as reverse_coupled_axes did and the stick settings stay), optionally followed by U16
+        // esc_neutral (23 bytes; shorter leaves it as it is). Exact length, so a payload in the
+        // GET format (27 bytes) is refused. Not while armed: switching the throttle mode in flight would move the
         // motor's zero point. The settings take effect with the EEPROM write that follows
-        // (activateConfig()), the motor control modes after a reboot (motor driver init).
-        if ((dataSize != 14 && dataSize != 17 && dataSize != 21) || ARMING_FLAG(ARMED)) {
+        // (activateConfig()), the motor control modes after a reboot (motor driver init). esc_neutral
+        // applies at once: the motor driver reads it on every write, so the ESC sees the new
+        // pulse while disarmed (the Configurator's neutral slider relies on that).
+        if ((dataSize != 14 && dataSize != 17 && dataSize != 21 && dataSize != 23) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         reverseFlightConfig_t *cfg = reverseFlightConfigMutable();
@@ -4970,11 +4975,14 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             cfg->reverse_vario_crossover = MIN(sbufReadU16(src), REVERSE_VARIO_CROSSOVER_MAX);
             cfg->reverse_vario_fade = constrain(sbufReadU8(src), REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX);
         }
-        if (dataSize == 21) {
+        if (dataSize >= 21) {
             for (int axis = 0; axis < 3; axis++) {
                 cfg->reverse_gyro[axis] = MIN(sbufReadU8(src), REVERSE_GYRO_COUNT - 1);
             }
             reverseFlightConfigSetStickAxes(cfg, sbufReadU8(src) & REVERSE_AXES_MASK);
+            if (dataSize >= 23) {
+                cfg->esc_neutral = MIN(sbufReadU16(src), ESC_NEUTRAL_MAX);
+            }
         }
         else {
             reverseFlightConfigSetThrustAxes(cfg, thrustAxes);

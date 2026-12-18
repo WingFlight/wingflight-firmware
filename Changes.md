@@ -143,7 +143,7 @@ existing setup unchanged.
   Blackbox header line `reverse_flight` lists the settings: the tenth value is
   the mask of the `THRUST` axes (the old coupled axes), followed after the vario
   settings by the three gyro modes (0 motion, 1 thrust, 2 none) and the mask of
-  the axes whose stick reverses.
+  the axes whose stick reverses, then `esc_neutral`.
 
 **SITL:** a bidirectional motor's `motor_speed` in the `servo_packet` is the
 signed command -1..1, as `target.h` documents, instead of a pulse width offset.
@@ -153,8 +153,20 @@ signed command -1..1, as `target.h` documents, instead of a pulse width offset.
 SITL). A 3D ESC reads `min_command` (1000 us by default) as full reverse, so a
 disarmed or stopped bidirectional PWM motor was commanded to full reverse.
 
-New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026), version 1 (the per-axis
-settings reset stored 4D settings from older builds to their defaults). MSP:
+**ESC neutral:** `esc_neutral` (us, 0..2000, default 0) sets the pulse for zero
+thrust on a bidirectional PWM/OneShot motor. 0 keeps the middle of
+`min_throttle`..`max_throttle`; a value outside that range falls back to the
+middle. Forward thrust scales from the neutral to `max_throttle` and reverse from
+the neutral to `min_throttle` (`reverseFlightBidirPulse()` in
+`pg/reverse_flight.h`). The driver sends this pulse while disarmed too, which is
+what a 3D ESC needs to see at power-up to initialise, so an ESC whose neutral is
+not the middle of the range (one that wants 1467 us, say) can be matched from
+the FC instead of reprogramming the ESC. It applies at once, without a reboot.
+DShot is not affected.
+
+New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026), version 2 (the per-axis
+settings, and then `esc_neutral`, reset stored 4D settings from older builds to
+their defaults). MSP:
 `MSP2_WING_REVERSE_FLIGHT_CONFIG` (0x5F37) returns payload version 1, the ten
 settings in struct order (U8 mode, U8 deadband, U8 hysteresis, U8 reverse
 limit, U16 motor time, U16 time constant, U16 surface gain, U8 fade, U8 dwell,
@@ -162,12 +174,13 @@ U8 mask of the `THRUST` axes, which older readers know as the coupled axes),
 U16 throttle neutral (read only), U8 bidirectional motor mask (bit n = motor
 n+1 `motor_control_mode` BIDIR), U8 motor count, then U16 vario crossover and
 U8 vario fade, then U8 x3 gyro mode (roll, pitch, yaw) and U8 stick mask (bit 0
-roll, 1 pitch, 2 yaw).
+roll, 1 pitch, 2 yaw), then U16 `esc_neutral`.
 `MSP2_WING_SET_REVERSE_FLIGHT_CONFIG` (0x5F38) takes the ten settings and the
 motor mask (14 bytes), optionally followed by the vario crossover and fade (17
 bytes), optionally followed by the gyro modes and the stick mask (21 bytes; the
 `THRUST`-axes byte is then ignored, else it sets the `THRUST` axes as the coupled
-axes did), refused while armed; the motor modes apply after a
+axes did), optionally followed by U16 `esc_neutral` (23 bytes), refused while
+armed; the motor modes apply after a
 reboot. `MSP2_WING_REVERSE_FLIGHT_STATUS` (0x5F39) returns payload version 1,
 U8 enabled, U8 state, S8 direction, U8 stick in deadband, U16 throttle channel
 (us), then S16 x1000 stick thrust, motor command, thrust estimate, speed

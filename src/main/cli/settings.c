@@ -1062,6 +1062,7 @@ const clivalue_t valueTable[] = {
     { "reverse_yaw_stick",              VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[2]) },
     { "reverse_vario_crossover",        VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, REVERSE_VARIO_CROSSOVER_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_crossover) },
     { "reverse_vario_fade",             VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_fade) },
+    { "esc_neutral",                    VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, ESC_NEUTRAL_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, esc_neutral) },
     { "rc_smoothness",              VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_smoothness) },
     { "rc_threshold",               VAR_UINT8  | MASTER_VALUE | MODE_ARRAY, .config.array.length = 3, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_threshold) },
 

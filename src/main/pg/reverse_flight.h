@@ -57,6 +57,7 @@ typedef enum {
 #define REVERSE_VARIO_CROSSOVER_MAX         200     // 0.1 m/s
 #define REVERSE_VARIO_FADE_MIN              1       // 0.1 m/s
 #define REVERSE_VARIO_FADE_MAX              100     // 0.1 m/s
+#define ESC_NEUTRAL_MAX                     2000    // us, 0 = middle of min_throttle..max_throttle
 
 // 4D / reverse flight: bidirectional throttle and the direction estimate that
 // flips the stabilisation (flight/reverse_flight.c).
@@ -74,9 +75,25 @@ typedef struct reverseFlightConfig_s {
     uint8_t  reverse_stick[3];              // per axis: 1 = the stick reverses with the gyro
     uint16_t reverse_vario_crossover;       // 0.1 m/s nose-first where the surfaces flip in a vertical line with reverse thrust, 0 = off
     uint8_t  reverse_vario_fade;            // 0.1 m/s either side of the crossover over which the surface factor fades
+    uint16_t esc_neutral;                   // us, zero-thrust pulse of a bidirectional PWM/OneShot ESC, 0 = middle of the motor range
 } reverseFlightConfig_t;
 
 PG_DECLARE(reverseFlightConfig_t, reverseFlightConfig);
+
+// Pulse for a bidirectional PWM/OneShot motor command (-1..1), in the units of min_throttle /
+// max_throttle. Zero thrust is esc_neutral when it lies inside the range, else the middle of it.
+// Forward scales from the neutral to the maximum and reverse from the neutral to the minimum, so
+// full command still reaches either end. The motor driver also sends it while disarmed, which is
+// what a 3D ESC has to see at power-up to initialise.
+static inline float reverseFlightBidirPulse(uint16_t escNeutral, float throttle, float minPulse, float maxPulse)
+{
+    float neutral = (minPulse + maxPulse) / 2;
+    if (escNeutral > minPulse && escNeutral < maxPulse)
+        neutral = escNeutral;
+    if (throttle >= 0)
+        return neutral + throttle * (maxPulse - neutral);
+    return neutral + throttle * (neutral - minPulse);
+}
 
 #define REVERSE_AXES_MASK                   0x07    // bit 0 roll, 1 pitch, 2 yaw
 

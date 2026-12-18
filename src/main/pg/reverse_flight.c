@@ -26,7 +26,7 @@
 
 // Defaults are first guesses for a light indoor 4D shockflyer, to be refined
 // from blackbox logs. NORMAL keeps every existing setup unchanged.
-PG_REGISTER_WITH_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig, PG_REVERSE_FLIGHT_CONFIG, 1);
+PG_REGISTER_WITH_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig, PG_REVERSE_FLIGHT_CONFIG, 2);
 
 PG_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig,
     .throttle_mode = THROTTLE_MODE_NORMAL,
@@ -42,6 +42,7 @@ PG_RESET_TEMPLATE(reverseFlightConfig_t, reverseFlightConfig,
     .reverse_stick = { 0, 0, 0 },
     .reverse_vario_crossover = 30,  // 3.0 m/s, from the Nexus logs (aileron effect against measured motion)
     .reverse_vario_fade = 15,       // 1.5 m/s
+    .esc_neutral = 0,               // middle of min_throttle..max_throttle, as before the setting
 );
 
 uint8_t reverseFlightConfigThrustAxes(const reverseFlightConfig_t *config)

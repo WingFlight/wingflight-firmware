@@ -703,3 +703,30 @@ TEST_F(ReverseFlightTest, ClampMotorStopsAtNeutralAndKeepsTheDirection)
     EXPECT_FLOAT_EQ(reverseFlightClampMotor(-0.4f), -0.4f);
     EXPECT_FLOAT_EQ(reverseFlightClampMotor(0.1f), 0.0f);
 }
+
+TEST(ReverseFlightBidirPulse, AutoNeutralIsTheMiddleOfTheRange)
+{
+    // esc_neutral 0: zero thrust in the middle, the mapping before the setting
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(0, 0.0f, 1000, 2000), 1500.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(0, 1.0f, 1000, 2000), 2000.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(0, -1.0f, 1000, 2000), 1000.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(0, 0.5f, 1070, 2000), 1767.5f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(0, 0.0f, 1070, 2000), 1535.0f);
+}
+
+TEST(ReverseFlightBidirPulse, SetNeutralMovesZeroThrustAndKeepsTheEnds)
+{
+    // An ESC that initialises at 1467 us
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1467, 0.0f, 1000, 2000), 1467.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1467, 1.0f, 1000, 2000), 2000.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1467, -1.0f, 1000, 2000), 1000.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1467, 0.5f, 1000, 2000), 1733.5f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1467, -0.5f, 1000, 2000), 1233.5f);
+}
+
+TEST(ReverseFlightBidirPulse, NeutralOutsideTheRangeFallsBackToTheMiddle)
+{
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1000, 0.0f, 1000, 2000), 1500.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(2000, 0.0f, 1000, 2000), 1500.0f);
+    EXPECT_FLOAT_EQ(reverseFlightBidirPulse(1050, 0.0f, 1070, 2000), 1535.0f);
+}
