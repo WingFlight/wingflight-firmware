@@ -142,7 +142,7 @@ typedef struct pid_s {
     float snapRelaxHold;                        // s
     float snapAboveTime[XYZ_AXIS_COUNT];        // s since each stick crossed the threshold, 0 while below
     float snapDirection[XYZ_AXIS_COUNT];        // Stick sign when the snap was detected
-    float snapHoldTimer;                        // s of fade-out left after the snap ended
+    float snapFade;                             // Fade-out fraction left after the snap ended, 1..0
     bool snapActive;
     float snapRelax;                            // Current relax amount, 0..snapRelaxStrength
 
@@ -150,7 +150,7 @@ typedef struct pid_s {
     float propHangCosAngle;                     // Nose-up component of the body X axis that counts as vertical
     float propHangFade;                         // s
     float propHangTime;                         // s the hang conditions have held, 0 while not hanging
-    float propHangFadeTimer;                    // s of fade-out left after the hang ended
+    float propHangFadeLeft;                     // Fade-out fraction left after the hang ended, 1..0
     float propHangRelax;                        // Current roll I relax, 0..propHangStrength
 
     float itermDecayRate[PID_AXIS_COUNT];

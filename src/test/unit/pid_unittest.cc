@@ -443,6 +443,73 @@ TEST_F(PIDSnapRelaxTest, StaggeredInputInsideWindowIsASnap)
     EXPECT_FLOAT_EQ(on.P, 0);
 }
 
+class PIDSnapRelaxFadeTest : public PIDSnapRelaxTest {
+  public:
+    // Roll overspinning at twice the setpoint through a 200 ms snap, then sticks centred for
+    // 100 ms of the fade with hold 1000 ms, then the settings reloaded mid-fade (as a profile
+    // switch or a settings write does) and one more cycle. Returns the roll data of that cycle.
+    pidAxisData_t rollAfterHoldChange(uint8_t strength, uint16_t holdAfter, uint8_t strengthAfter)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        snapRelaxConfigsMutable(0)->strength = strength;
+        snapRelaxConfigsMutable(0)->hold = 1000;
+        pidInit(mockPidProfile);
+
+        gyro.gyroADCf[0] = 0.8f * 360 * 2.0f;
+
+        PIDIO input;
+        for (int i = 0; i < 300; i++) {
+            const float stick = (i < 200) ? 0.8f : 0;
+            input[0].push_back(stick);
+            input[1].push_back(stick);
+            input[2].push_back(stick);
+            input[3].push_back(0);
+        }
+        getResponse(input);
+
+        snapRelaxConfigsMutable(0)->strength = strengthAfter;
+        snapRelaxConfigsMutable(0)->hold = holdAfter;
+        pidLoadProfile(mockPidProfile);
+
+        PIDIO one;
+        for (int axis = 0; axis < 4; axis++) {
+            one[axis].push_back(0);
+        }
+        getResponse(one);
+        return pidGetAxisData()[0];
+    }
+};
+
+TEST_F(PIDSnapRelaxFadeTest, ShorterHoldMidFadeKeepsFeedbackDirection)
+{
+    // Unrelaxed, P opposes the overspin
+    const pidAxisData_t off = rollAfterHoldChange(0, 100, 0);
+    ASSERT_LT(off.P, 0);
+
+    // 100 ms into a 1000 ms fade 0.9 of it is left; on a 100 ms hold the next cycle leaves 0.89,
+    // so 50 % strength relaxes 0.445 of P. Dividing the time left by the new hold instead gave a
+    // relax of 4.5, which turned P around to push with the overspin.
+    const pidAxisData_t on = rollAfterHoldChange(100, 100, 50);
+    EXPECT_LT(on.P, 0);
+    EXPECT_NEAR(on.P, off.P * (1.0f - 0.5f * 0.89f), fabsf(off.P) * 1e-3f);
+}
+
+TEST_F(PIDSnapRelaxFadeTest, ZeroHoldMidFadeEndsTheRelax)
+{
+    // A hold of 0 ends the fade at once instead of dividing by zero
+    const pidAxisData_t off = rollAfterHoldChange(0, 0, 0);
+    const pidAxisData_t on = rollAfterHoldChange(100, 0, 100);
+    EXPECT_TRUE(std::isfinite(on.P));
+    EXPECT_FLOAT_EQ(on.P, off.P);
+}
+
 class PIDPropHangTest : public PIDTestBase {
   public:
     void TearDown() override
@@ -539,4 +606,74 @@ TEST_F(PIDPropHangTest, RollOnly)
     const float on = afterHang(100, 1.0f, 0)[1].axisError;
     EXPECT_GT(off, 10);
     EXPECT_FLOAT_EQ(on, off);
+}
+
+class PIDPropHangFadeTest : public PIDPropHangTest {
+  public:
+    // A 1 s hang, then 100 ms of a 1000 ms fade after climbing out, then the fade time reloaded
+    // mid-fade (profile switch or settings write) and one more cycle. Returns roll I before and
+    // after that cycle.
+    std::array<float, 2> rollIAroundFadeChange(uint16_t fadeAfter)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        propHangConfigsMutable(0)->strength = 100;
+        propHangConfigsMutable(0)->fade = 1000;
+        pidInit(mockPidProfile);
+
+        rMat[2][0] = 1.0f;
+        gyro.gyroADCf[0] = -100;
+
+        PIDIO input;
+        for (int i = 0; i < 1000; i++) {
+            for (int axis = 0; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        mockVario = 0;
+        getResponse(input);
+
+        PIDIO fade;
+        for (int i = 0; i < 100; i++) {
+            for (int axis = 0; axis < 4; axis++) {
+                fade[axis].push_back(0);
+            }
+        }
+        mockVario = 10.0f;
+        getResponse(fade);
+        const float before = pidGetAxisData()[0].axisError;
+
+        propHangConfigsMutable(0)->fade = fadeAfter;
+        pidLoadProfile(mockPidProfile);
+
+        PIDIO one;
+        for (int axis = 0; axis < 4; axis++) {
+            one[axis].push_back(0);
+        }
+        getResponse(one);
+        return { before, pidGetAxisData()[0].axisError };
+    }
+};
+
+TEST_F(PIDPropHangFadeTest, ShorterFadeMidFadeDoesNotReverseI)
+{
+    // The roll error is positive (torque rolling left), so roll I may only grow, slowly, while
+    // the relax fades. Dividing the time left by the new fade gave a relax of 9, which drove the
+    // I input negative: -0.8 deg in this one cycle.
+    const std::array<float, 2> i = rollIAroundFadeChange(100);
+    EXPECT_GT(i[1], i[0] - 0.01f);
+}
+
+TEST_F(PIDPropHangFadeTest, ZeroFadeMidFadeEndsTheRelax)
+{
+    // A fade of 0 ends the relax at once instead of dividing by zero: I builds unrelaxed
+    const std::array<float, 2> i = rollIAroundFadeChange(0);
+    EXPECT_TRUE(std::isfinite(i[1]));
+    EXPECT_GT(i[1], i[0]);
 }

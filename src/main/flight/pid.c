@@ -112,7 +112,7 @@ void INIT_CODE pidReset(void)
 
     memset(pid.snapAboveTime, 0, sizeof(pid.snapAboveTime));
     pid.snapActive = false;
-    pid.snapHoldTimer = 0;
+    pid.snapFade = 0;
     pid.snapRelax = 0;
 }
 
@@ -740,6 +740,15 @@ static float getCrossAxisRelaxFactor(int axis)
     return 1.0f - relaxAmount;
 }
 
+// One cycle of a linear fade-out over fadeTime, as the fraction left (1..0). Kept as a fraction,
+// not as time left, so a profile switch or a settings write during the fade continues it at the
+// new rate: time left divided by a shorter new fade time took the relax past its strength, and
+// snap relax past 1, which reversed the feedback it relaxes. A fade time of 0 ends it at once.
+static float fadeOutStep(float fade, float fadeTime)
+{
+    return (fadeTime > 0) ? MAX(fade - pid.dT / fadeTime, 0) : 0;
+}
+
 /*
  * Snap relax
  *
@@ -763,7 +772,7 @@ static void updateSnapRelax(void)
 {
     if (pid.snapRelaxStrength <= 0) {
         pid.snapActive = false;
-        pid.snapHoldTimer = 0;
+        pid.snapFade = 0;
         pid.snapRelax = 0;
         return;
     }
@@ -799,16 +808,13 @@ static void updateSnapRelax(void)
     }
 
     if (pid.snapActive) {
-        pid.snapHoldTimer = pid.snapRelaxHold;
-        pid.snapRelax = pid.snapRelaxStrength;
-    }
-    else if (pid.snapHoldTimer > 0) {
-        pid.snapHoldTimer = MAX(pid.snapHoldTimer - pid.dT, 0);
-        pid.snapRelax = pid.snapRelaxStrength * pid.snapHoldTimer / pid.snapRelaxHold;
+        pid.snapFade = 1;
     }
     else {
-        pid.snapRelax = 0;
+        pid.snapFade = fadeOutStep(pid.snapFade, pid.snapRelaxHold);
     }
+
+    pid.snapRelax = pid.snapRelaxStrength * pid.snapFade;
 
     DEBUG(SNAP_RELAX, 0, lrintf(pid.snapRelax * 1000));
     DEBUG(SNAP_RELAX, 1, pid.snapActive);
@@ -861,7 +867,7 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
 static void resetPropHangRelax(void)
 {
     pid.propHangTime = 0;
-    pid.propHangFadeTimer = 0;
+    pid.propHangFadeLeft = 0;
     pid.propHangRelax = 0;
 }
 
@@ -887,16 +893,13 @@ static void updatePropHangRelax(void)
     pid.propHangTime = hanging ? MIN(pid.propHangTime + pid.dT, PROP_HANG_ENTRY_TIME) : 0;
 
     if (pid.propHangTime >= PROP_HANG_ENTRY_TIME) {
-        pid.propHangFadeTimer = pid.propHangFade;
-        pid.propHangRelax = pid.propHangStrength;
-    }
-    else if (pid.propHangFadeTimer > 0) {
-        pid.propHangFadeTimer = MAX(pid.propHangFadeTimer - pid.dT, 0);
-        pid.propHangRelax = pid.propHangStrength * pid.propHangFadeTimer / pid.propHangFade;
+        pid.propHangFadeLeft = 1;
     }
     else {
-        pid.propHangRelax = 0;
+        pid.propHangFadeLeft = fadeOutStep(pid.propHangFadeLeft, pid.propHangFade);
     }
+
+    pid.propHangRelax = pid.propHangStrength * pid.propHangFadeLeft;
 
     DEBUG(PROP_HANG, 0, lrintf(pid.propHangRelax * 1000));
     DEBUG(PROP_HANG, 1, lrintf(noseUp * 1000));
