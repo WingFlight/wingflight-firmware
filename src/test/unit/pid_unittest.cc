@@ -583,6 +583,7 @@ class PIDReverseFlightTest : public PIDTestBase {
         reverseFlightConfig_t config = {};
         config.throttle_mode = THROTTLE_MODE_NORMAL;
         reverseFlightInit(&config);
+        DISABLE_FLIGHT_MODE(ANGLE_MODE);
         for (int axis = 0; axis < 3; axis++) {
             gyro.gyroADCf[axis] = 0;
         }
@@ -608,6 +609,35 @@ class PIDReverseFlightTest : public PIDTestBase {
         mockPidProfile->pid[0].P = P;
         mockPidProfile->pid[0].F = F;
         pidInit(mockPidProfile);
+    }
+    // Roll, pitch and yaw at P, I and D 50, snap relax at this strength
+    void snapGains(uint8_t strength)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 50;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        snapRelaxConfigsMutable(0)->strength = strength;
+        pidInit(mockPidProfile);
+    }
+    // All three sticks at 0.8 (a snap) for ms, the roll gyro at gyroStart + gyroStep per ms
+    pidAxisData_t snapRoll(int ms, float gyroStart, float gyroStep)
+    {
+        uint32_t time = 0;
+        for (int i = 0; i < ms; i++) {
+            time += gyro.targetLooptime;
+            gyro.gyroADCf[0] = gyroStart + gyroStep * i;
+            for (int axis = 0; axis < 4; axis++) {
+                EXPECT_CALL(mock, getDeflection(axis))
+                    .WillRepeatedly(testing::Return(axis < 3 ? 0.8f : 0));
+            }
+            pidController(mockPidProfile, time);
+        }
+        return pidGetAxisData()[0];
     }
     // Steady roll output for a roll stick deflection and roll gyro rate
     float rollOutput(float stick, float gyroRate)
@@ -676,6 +706,65 @@ TEST_F(PIDReverseFlightTest, HandoverKeepsStickDropsGyro)
 
     onlyRoll(100, 0);
     EXPECT_FLOAT_EQ(rollOutput(0, 100), 0);
+}
+
+// In reverse the stick's command is turned into the aircraft's frame, so the snap direction
+// is too: feedback against an overspeeding snap is relaxed there as forward (P and I with the
+// gyro past the setpoint, D with it still speeding up), and helping feedback is kept.
+TEST_F(PIDReverseFlightTest, SnapRelaxInReverse)
+{
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    ASSERT_LT(reverseFlightGetStickSign(0), 0);
+    const float setpoint = -0.8f * 360;   // the roll stick's command in the aircraft's frame
+
+    snapGains(0);
+    const pidAxisData_t off = snapRoll(200, setpoint * 2, 0);
+    EXPECT_GT(off.P, 0);
+    EXPECT_GT(off.axisError, 0);
+    snapGains(0);
+    EXPECT_GT(snapRoll(200, setpoint * 2, setpoint * 0.01f).D, 0);
+
+    snapGains(100);
+    const pidAxisData_t on = snapRoll(200, setpoint * 2, 0);
+    EXPECT_FLOAT_EQ(on.P, 0);
+    EXPECT_FLOAT_EQ(on.axisError, 0);
+    snapGains(100);
+    EXPECT_FLOAT_EQ(snapRoll(200, setpoint * 2, setpoint * 0.01f).D, 0);
+
+    // Slower than commanded: feedback adds to the stick and stays
+    snapGains(100);
+    EXPECT_LT(snapRoll(200, setpoint * 0.5f, 0).P, 0);
+}
+
+// The direction is turned where it is used, so a snap held through a reversal stays relaxed
+TEST_F(PIDReverseFlightTest, SnapRelaxFollowsAReversal)
+{
+    fly(300, 2.0f);
+    snapGains(100);
+    EXPECT_FLOAT_EQ(snapRoll(200, 0.8f * 360 * 2, 0).P, 0);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    const pidAxisData_t after = snapRoll(200, -0.8f * 360 * 2, 0);
+    EXPECT_FLOAT_EQ(after.P, 0);
+    EXPECT_FLOAT_EQ(after.D, 0);
+}
+
+// ANGLE takes the stick as an angle, and its leveling fades with the factor. The stick
+// still moves the surface in the handover, as in rate flight.
+TEST_F(PIDReverseFlightTest, HandoverKeepsStickInAngleMode)
+{
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+    EXPECT_GT(forward, 0);
+
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+    EXPECT_FLOAT_EQ(rollOutput(0, 0), 0);
 }
 
 // With P on the rate error the stick loses P's share of its throw while the factor fades:

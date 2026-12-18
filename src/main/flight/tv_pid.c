@@ -595,12 +595,13 @@ static void tvPidApplyAxis(uint8_t axis)
     // thrust passes through zero (flight/reverse_flight.c). The stick part of the setpoint
     // was turned with the same sign, so the stick tilts the gimbal as forward and only the
     // gyro's correction reverses; while the factor fades, put back the stick's feedforward
-    // it took away (as pid.c does). With reverse_*_stick ON the stick reverses with the
+    // it took away (as pid.c does, also in ANGLE). With reverse_*_stick ON the stick reverses with the
     // thrust, and is put back in the direction the gimbal works. Factor 1 and no stick
     // feed with normal throttle.
     const float vector = reverseFlightGetVectorFactor();
     tvPid.data[axis].pidSum = tvPid.data[axis].pidSum * vector +
-                              (1.0f - fabsf(vector)) * tvPid.coef[axis].Kf * masterGain * stick *
+                              (1.0f - fabsf(vector)) * tvPid.coef[axis].Kf * masterGain *
+                              pidGetStickFeedSetpoint(axis) *
                               reverseFlightGetVectorStickSign(axis) * reverseFlightGetVectorSign();
 }
 

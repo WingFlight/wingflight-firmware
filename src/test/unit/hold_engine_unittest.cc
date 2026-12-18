@@ -163,3 +163,43 @@ TEST_F(HoldEngineTest, StickClearsTheLostState)
     step();
     EXPECT_FALSE(hold.Lost[FD_ROLL]);
 }
+
+// Moving the stick during a lost target's fade-out hands the axis to the pilot at once: the old
+// correction is not added to the pilot's own command for the rest of the fade.
+TEST_F(HoldEngineTest, StickEndsTheLostFade)
+{
+    int i = 1;
+    for (; i < 2000 && !hold.Lost[FD_ROLL]; i++) {
+        setRoll(i * DT * 150, 150);
+        step();
+    }
+    ASSERT_TRUE(hold.Lost[FD_ROLL]);
+    ASSERT_GT(hold.FadeTime[FD_ROLL], 0);
+
+    // Without the stick the fade is still being added
+    setRoll(++i * DT * 150, 150);
+    EXPECT_LT(quatHoldApply(&hold, FD_ROLL, 0), -1.0f);
+
+    stick[FD_ROLL] = 0.5f;
+    setRoll(++i * DT * 150, 150);
+    EXPECT_FLOAT_EQ(200, quatHoldApply(&hold, FD_ROLL, 200));
+}
+
+// An axis the pilot has just taken still carries its old error in the target for that loop.
+// Past the lost limit, that used to mark the other, still frozen axes lost and re-aim them.
+TEST_F(HoldEngineTest, TrackingAxisErrorDoesNotLoseTheOthers)
+{
+    step();
+    setRoll(80, 0);                        // knocked 80 degrees off, still held
+    step();
+    ASSERT_FALSE(hold.Lost[FD_ROLL]);
+
+    stick[FD_ROLL] = 0.5f;                 // the pilot takes roll as it passes 90 degrees
+    setRoll(100, 0);
+    step();
+    EXPECT_FALSE(hold.Lost[FD_PITCH]);
+    EXPECT_FALSE(hold.Lost[FD_YAW]);
+    EXPECT_TRUE(quatHoldIsHolding(&hold, FD_PITCH));
+    EXPECT_TRUE(quatHoldIsHolding(&hold, FD_YAW));
+    EXPECT_EQ(0, hold.RecaptureCount);
+}

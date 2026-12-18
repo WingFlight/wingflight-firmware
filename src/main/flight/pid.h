@@ -94,6 +94,7 @@ typedef struct {
     float gyroRate;
     float axisError;
     float stickSetPoint;    // the stick's part of setPoint, in the stick's own sense (see pidApplySetpoint())
+    float stickFeedSetPoint; // the stick's rate command, also in ANGLE (see reverseFlightStickFeed())
 } pidAxisData_t;
 
 typedef struct {
@@ -204,6 +205,7 @@ float pidGetPidFrequency(void);
 
 float pidGetSetpoint(int axis);
 float pidGetStickSetpoint(int axis);
+float pidGetStickFeedSetpoint(int axis);
 float pidGetLevelingSetpoint(int axis);
 float pidGetOutput(int axis);
 float pidGetFeedforward(int axis, float rate);

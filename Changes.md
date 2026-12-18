@@ -36,8 +36,11 @@ existing setup unchanged.
   put back, so the stick keeps its full throw and only the gyro fades
   (`pidGetStickSetpoint()`, `pidGetLevelingSetpoint()`). ANGLE and the modes
   leveling with it take the stick as an angle, so there the setpoint stays in
-  the aircraft's frame. With `reverse_*_stick ON` the stick is a command in the
-  aircraft's frame and isn't turned; while the factor fades the stick's
+  the aircraft's frame; while the factor fades, the stick's rate command is put
+  back instead (`pidGetStickFeedSetpoint()`), so the stick still moves the
+  surfaces in the handover while the leveling can't act. With
+  `reverse_*_stick ON` the stick is a command in the aircraft's frame and isn't
+  turned; while the factor fades the stick's
   feedforward is put back in the direction the actuator works (the held sign),
   so in the handover it still moves the surface the way the airflow needs.
 - **Gimbal.** The thrust vector loop's gyro correction follows the sign of the
@@ -100,10 +103,12 @@ existing setup unchanged.
   reverse thrust, so the airframe can torque roll there without the roll I
   sitting at its limit. The hang test smooths the vario over about a second
   (in reverse hangs it swung +-2-3 m/s and hid two thirds of the hang). While
-  hanging and torque rolling faster than 200 deg/s, yaw I stops building too:
-  coning puts about a tenth of the roll rate on the yaw gyro, and yaw I wound up
-  against it until the rudder sat on its stop. Debug PROP_HANG value 6 is the
-  yaw relax.
+  hanging and torque rolling faster than 200 deg/s, yaw I builds slower by the
+  same prop-hang strength as roll (stops at 100 %, half as fast at 50 %, off at
+  0): coning puts about a tenth of the roll rate on the yaw gyro, and yaw I wound
+  up against it until the rudder sat on its stop. Like the roll relax it needs
+  rate flight (no leveling or hold mode) and an altitude estimate. Debug
+  PROP_HANG value 6 is the yaw relax.
 - **MANUAL** has no gyro: the surfaces and (with THRUST VECTOR on) the gimbal
   follow the sticks through the feedforward, the same in both directions, except
   on an axis with `reverse_*_stick ON`, which reverses as in stabilised flight.
@@ -254,9 +259,11 @@ where the ailerons get no airflow, the error grew to 180 degrees. There the
 shortest way back flips to the other side, and the correction jumped from full
 one way to full the other way in one loop: a full-throw surface snap once per
 turn. Now, once the target is more than 90 degrees away, the frozen axes go back
-to tracking (rate mode). The correction they were commanding fades out over
-0.3 s. They stay in tracking until the aircraft has actually stopped turning,
-without the usual 0.4 s settle cap, and then hold the attitude it stopped at.
+to tracking (rate mode). Only the frozen axes' error counts: an axis the pilot
+has just taken over doesn't make the others lose theirs. The correction they
+were commanding fades out over 0.3 s, or at once on an axis the pilot moves the
+stick on, so it never opposes the pilot's input. They stay in tracking until
+the aircraft has actually stopped turning, without the usual 0.4 s settle cap, and then hold the attitude it stopped at.
 The stall re-capture count also counts these. Debug ATTHOLD value 6 has bit 3
 set while an axis's target is lost.
 
@@ -603,7 +610,9 @@ pitch P and D are scaled down by `snap_relax_strength` only where they push
 against the direction the stick was snapped in. I stops building up against
 that direction, and the I-term rotation is paused. Feedback that helps the
 rotation, F, B and yaw are unchanged. If the stick is reversed during the
-fade, full feedback comes back.
+fade, full feedback comes back. With bidirectional (4D) throttle the snap
+direction is turned into the aircraft's frame with the stick, so a snap is
+relaxed the same way in reverse flight, also through a reversal.
 
 New per-profile settings, in their own parameter group
 (`PG_SNAP_RELAX_CONFIG`) so existing PID profiles are not reset:

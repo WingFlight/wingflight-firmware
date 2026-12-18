@@ -209,22 +209,29 @@ def mode_range(msp, slot, box, aux, lo, hi):
 
 def cli(cmds):
     s = socket.create_connection((HOST, MSP_PORT), timeout=3)
+    out = b""
+
+    # Read after every command: "save" resets SITL, and on Windows the reset connection
+    # drops whatever was still unread
+    def drain(wait):
+        nonlocal out
+        s.settimeout(wait)
+        try:
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return
+                out += chunk
+                s.settimeout(0.05)
+        except (socket.timeout, OSError):
+            pass
+
     s.sendall(b"#\r\n")
-    time.sleep(0.5)
+    drain(0.5)
     for c in cmds:
         s.sendall(c.encode() + b"\r\n")
-        time.sleep(0.15)
-    time.sleep(0.5)
-    out = b""
-    s.settimeout(0.5)
-    try:
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            out += chunk
-    except (socket.timeout, OSError):
-        pass
+        drain(0.15)
+    drain(0.5)
     s.close()
     return out.decode(errors="replace")
 
@@ -249,6 +256,10 @@ def do_config():
         "save",
     ])
     print(out[-1500:])
+    check("config: no CLI errors", "###ERROR" not in out)
+    for line in ("throttle_mode = BIDIRECTIONAL", "reverse_yaw_gyro = THRUST",
+                 f"esc_neutral = {ESC_NEUTRAL}"):
+        check(f"config: {line}", line in out)
 
 
 def wait(sim, msp, secs, sample=None):
@@ -467,7 +478,9 @@ def do_test():
     check("gimbal flips ~55 ms after the stick (40-150 ms)", t_vec is not None and 0.03 <= t_vec <= 0.15, f"{t_vec}")
     check("surfaces back reversed ~280 ms after the stick (200-400 ms)", t_surf is not None and 0.2 <= t_surf <= 0.4, f"{t_surf}")
     wrong = [t for t, r, *_ in log if t_surf and t < t_surf - 0.01 and r["surf"] > 0.05 and t > 0.03]
-    check("no forward-sign surface while stopping", not wrong, f"{len(wrong)} samples")
+    # Without the reversal there is no stopping interval to look at: a failure, not a pass
+    check("no forward-sign surface while stopping", t_surf is not None and not wrong,
+          f"{len(wrong)} samples" if t_surf is not None else "surfaces never reversed")
 
     # outputs: the stick moves every servo the same way throughout, the handover
     # included (surface gyro off then, stick still live); only the gyro reverses
@@ -477,6 +490,8 @@ def do_test():
         _, r, elev, rud, gim = mid[len(mid) // 2]
         print(f"mid-handover: elevator {elev:.0f} rudder+gimbal {rud:.0f} gimbal {gim:.0f}  (factors {r['vec']:+.2f}/{r['surf']:+.2f})")
         check("handover: the stick still moves the elevator", sgn(elev) == sgn(base_elev) != 0, f"{elev:.0f}")
+    else:
+        check("handover: the stick still moves the elevator", False, "no handover sample after 100 ms")
     time.sleep(2.0)
     r = rf_status(msp)
     end_elev, end_gim, end_rud = sim.servo(2), sim.servo(4), sim.servo(3)
@@ -542,3 +557,5 @@ def do_test():
 
 if __name__ == "__main__":
     {"config": do_config, "test": do_test}[sys.argv[1]]()
+    # Non-zero for any failed check, and for a phase that checked nothing (stopped early)
+    sys.exit(0 if results and all(ok for _, ok in results) else 1)

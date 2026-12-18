@@ -94,6 +94,13 @@ float pidGetStickSetpoint(int axis)
     return pid.data[axis].stickSetPoint;
 }
 
+// The pilot's rate command in the stick's own sense, also in ANGLE: what the stick feed
+// puts back while a reverse flight factor fades (reverseFlightStickFeed()).
+float pidGetStickFeedSetpoint(int axis)
+{
+    return pid.data[axis].stickFeedSetPoint;
+}
+
 // What the leveling/hold layers add to the stick's rate command, in the aircraft's frame:
 // the final setpoint without the stick part. Lets the thrust vector loop rebuild the
 // setpoint with its own stick sign (tv_pid.c).
@@ -110,10 +117,12 @@ float pidGetLevelingSetpoint(int axis)
 // stick must not: put back the part of the stick's feedforward the factor took away.
 // With reverse_*_stick ON the stick works in the aircraft's frame: put it back in the
 // direction the surface works (the held sign), so the stick keeps its throw in the
-// handover and the aircraft still answers it the same way.
+// handover and the aircraft still answers it the same way. In ANGLE the stick sets an
+// angle, and the leveling fades with the factor: put back the stick's rate command, so
+// the stick still moves the surfaces while the leveling can't act.
 static float reverseFlightStickFeed(uint8_t axis, float factor, float kf)
 {
-    return (1.0f - fabsf(factor)) * kf * pid.data[axis].stickSetPoint *
+    return (1.0f - fabsf(factor)) * kf * pid.data[axis].stickFeedSetPoint *
            reverseFlightGetStickSign(axis) * reverseFlightGetAxisSign(axis);
 }
 
@@ -914,7 +923,8 @@ static void updateSnapRelax(void)
     else if (!pid.snapActive && first - last <= pid.snapRelaxWindow) {
         pid.snapActive = true;
         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-            // In setpoint sign: setpointUpdate() negates yaw, so yaw's stick sign is flipped.
+            // In the stick setpoint's sign: setpointUpdate() negates yaw, so yaw's stick sign
+            // is flipped. Turned into the aircraft's frame where it is used.
             const float deflection = (axis == FD_YAW) ? -getRcDeflection(axis) : getRcDeflection(axis);
             pid.snapDirection[axis] = (deflection > 0) ? 1.0f : -1.0f;
         }
@@ -943,13 +953,16 @@ static void updateSnapRelax(void)
 // Scale for an error term: below 1 only while a snap is relaxed and the
 // error pushes against the snap direction. During the fade-out, a stick reversed
 // against the snap gets full feedback back, so the pilot can stop the rotation.
+// Error and setpoint are in the aircraft's frame: reverse flight (4D) turns the stick's
+// command with its stick sign (pidApplySetpoint()), so the direction is turned the same
+// way, at use so it follows a reversal during the snap.
 static float getSnapRelaxFactor(int axis, float error, float setpoint)
 {
     if (pid.snapRelax <= 0) {
         return 1.0f;
     }
 
-    const float direction = pid.snapDirection[axis];
+    const float direction = pid.snapDirection[axis] * reverseFlightGetStickSign(axis);
 
     if (error * direction >= 0 || setpoint * direction < 0) {
         return 1.0f;
@@ -985,8 +998,9 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
  * yaw gyro sees a steady share of the roll rate, about 0.1x in the reverse-hang logs. That
  * is no yaw error the rudder could remove, and yaw I wound up against it until the rudder
  * sat on its stop for seconds. While hanging and rolling faster than
- * PROP_HANG_YAW_ROLL_RATE, yaw I stops building. Nothing is bled off: the yaw trim it
- * already holds stays, and it builds again as soon as the roll slows.
+ * PROP_HANG_YAW_ROLL_RATE, yaw I builds slower by the prop-hang strength, as roll I does
+ * (stops at 100 %). Nothing is bled off: the yaw trim it already holds stays, and it builds
+ * at the normal rate again as soon as the roll slows.
  */
 #define PROP_HANG_VARIO_MAX     2.0f    // m/s
 #define PROP_HANG_ENTRY_TIME    0.5f    // s
@@ -1090,6 +1104,7 @@ static float pidApplySetpoint(uint8_t axis)
     // Save setpoint
     pid.data[axis].setPoint = setpoint;
     pid.data[axis].stickSetPoint = stickSetpoint;
+    pid.data[axis].stickFeedSetPoint = stick;
 
     return setpoint;
 }
