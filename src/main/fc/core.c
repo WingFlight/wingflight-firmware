@@ -688,6 +688,29 @@ bool processRx(timeUs_t currentTimeUs)
     return true;
 }
 
+// Derives the plain-rate base flags from the other flight modes. Also called
+// from failsafeUpdateState() because failsafe changes FAILSAFE_MODE/RTH_MODE
+// outside the RX task, and PID must not keep masking I under a safety mode
+// until the next RX pass.
+void updateRateModeFlags(void)
+{
+    // TRADITIONAL is the default stabilized feel in plain rate flight (I-term output zeroed);
+    // BOXRATE opts into the I-term instead. Leveling, hold, trainer, GPS and failsafe modes need
+    // the I-term to hold attitude, so they suppress both flags. PASSTHROUGH and MANUAL bypass the
+    // PID, so the base flag stays stable there rather than causing needless mode callouts.
+    const bool rateSelected = IS_RC_MODE_ACTIVE(BOXRATE);
+    if (isTraditionalModeActive(rateSelected, flightModeFlags)) {
+        ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    } else {
+        DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    }
+    if (isRateModeActive(rateSelected, flightModeFlags)) {
+        ENABLE_FLIGHT_MODE(RATE_MODE);
+    } else {
+        DISABLE_FLIGHT_MODE(RATE_MODE);
+    }
+}
+
 void processRxModes(timeUs_t currentTimeUs)
 {
     static bool armedBeeperOn = false;
@@ -858,23 +881,7 @@ void processRxModes(timeUs_t currentTimeUs)
         }
     }
 
-    {
-        // TRADITIONAL is the default stabilized feel in plain rate flight (I-term output zeroed);
-        // BOXRATE opts into the I-term instead. Leveling, hold, trainer, GPS and failsafe modes need
-        // the I-term to hold attitude, so they suppress both flags. PASSTHROUGH and MANUAL bypass the
-        // PID, so the base flag stays stable there rather than causing needless mode callouts.
-        const bool rateSelected = IS_RC_MODE_ACTIVE(BOXRATE);
-        if (isTraditionalModeActive(rateSelected, flightModeFlags)) {
-            ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-        } else {
-            DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-        }
-        if (isRateModeActive(rateSelected, flightModeFlags)) {
-            ENABLE_FLIGHT_MODE(RATE_MODE);
-        } else {
-            DISABLE_FLIGHT_MODE(RATE_MODE);
-        }
-    }
+    updateRateModeFlags();
 
     {
         // Telemetry-facing "are we actually flying" latch -- see INFLIGHT_MODE comment.

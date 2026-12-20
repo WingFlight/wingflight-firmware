@@ -348,9 +348,14 @@ static void validateAndFixConfig(void)
 
     // BOXTRADITIONAL is no longer offered: TRADITIONAL is the default flight mode and BOXRATE
     // opts into the I-term (fc/runtime_config.h). Clear any leftover switch mapping from an
-    // older config the same way, so it doesn't sit around as a dead switch.
-    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
-        removeModeActivationCondition(BOXTRADITIONAL);
+    // older config, plus any mode linked to the retired box, so neither sits around as a dead
+    // condition. Rescan after each removal because it shifts the array.
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(i);
+        if (mac->modeId == BOXTRADITIONAL || mac->linkedTo == BOXTRADITIONAL) {
+            removeModeActivationCondition(mac->modeId);
+            i = -1;
+        }
     }
 
 #if defined(USE_ESC_SENSOR)

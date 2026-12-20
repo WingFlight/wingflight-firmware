@@ -468,6 +468,10 @@ NOINLINE void failsafeUpdateState(void)
         }
     } while (reprocessState);
 
+    // Failsafe changes FAILSAFE_MODE/RTH_MODE outside the RX task; keep the
+    // derived plain-rate flags in step before PID sees the new safety state.
+    updateRateModeFlags();
+
     if (beeperMode != BEEPER_SILENCE) {
         beeper(beeperMode);
     }

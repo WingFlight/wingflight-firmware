@@ -12,8 +12,8 @@ TRAINER, GPS LOITER/RTH, GPS rescue and failsafe still keep the I-term, so the
 default is suppressed while any of them shapes the setpoint.
 
 The TRADITIONAL mode box is retired (permanent ID 65 stays reserved, and a
-leftover switch assignment is cleared when the config loads,
-`config/config.c`). A new RATE mode box (permanent ID 66, flight mode bit 15)
+leftover switch assignment or a mode linked to it is cleared when the config
+loads, `config/config.c`). A new RATE mode box (permanent ID 66, flight mode bit 15)
 opts into the I-term in plain rate flight. Trim monitor and Tune Advisor need
 that I-term, so they count only RATE mode now (`flight/trim_monitor.c`,
 `flight/tune_advisor.c`). Prop-Hang Relax has nothing to relax in Traditional
