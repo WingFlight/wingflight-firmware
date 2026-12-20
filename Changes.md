@@ -3,7 +3,7 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
-## DAMPED Base Mode, RATE on Demand, Throws
+## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
 
 **The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
 mode active the aircraft used to fly rate mode: the stick was a rate command,
@@ -102,7 +102,9 @@ and `PG_BASE_MODE_CONFIG` (1030); `PG_PID_AXIS_CONFIG` is 1028 (1027 on
 Blackbox header lines `throw`, `throw_expo`, `base_mode`, `iterm_stick_limit`,
 `gyro_authority`.
 
-**MSP.** `MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 1, U8
+**MSP, API 22.17.** The API version is bumped for the new base mode messages,
+the retired TRADITIONAL and new RATE box, and the F range.
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 1, U8
 `rate_default`, U8 `flap_channel`, S8 `flap_retracted`, U8 `flap_threshold`,
 U8 x3 `throw` and U8 x3 `throw_expo` of the current rate profile, U8 x3
 `gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID profile, then
