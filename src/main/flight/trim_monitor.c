@@ -18,12 +18,13 @@
 /*
  * Out-of-trim monitor.
  *
- * In rate flight the I-term holds whatever steady surface deflection the airframe needs,
+ * In RATE mode the I-term holds whatever steady surface deflection the airframe needs,
  * so a model that is out of trim still flies straight, and a trim press is soaked up by
- * I and seems to do nothing. MANUAL and PASSTHROUGH drop I, so the missing trim shows up
- * only there. This watches the I-term during hands-off, near-level rate flight and
- * reports, per axis, which way the saved trim should move. The radio announces it and
- * shows it on the dashboard (TELEM_SYSTEM_CONFIG, telemetry/status.h).
+ * I and seems to do nothing. Traditional (the default in plain rate flight), MANUAL and
+ * PASSTHROUGH drop the I output, so the missing trim shows up there. This watches the
+ * I-term during hands-off, near-level rate flight in RATE mode and reports, per axis,
+ * which way the saved trim should move. The radio announces it and shows it on the
+ * dashboard (TELEM_SYSTEM_CONFIG, telemetry/status.h).
  *
  * It only reports. It never changes a trim.
  */
@@ -144,7 +145,7 @@ static bool qualifyingFlight(void)
         return false;
 
     // Leveling, holds and navigation carry I for their own reasons; I is forced to zero in
-    // TRADITIONAL mode.
+    // TRADITIONAL mode (the default in plain rate flight), so trim is only measured in RATE mode.
     if (FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE | TRADITIONAL_MODE))
         return false;

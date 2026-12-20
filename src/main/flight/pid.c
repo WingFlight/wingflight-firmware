@@ -1198,8 +1198,9 @@ static void pidApplyMode1(uint8_t axis)
     if (propHangRelax > 0) {
         pid.data[axis].axisError -= pid.data[axis].axisError * MIN(propHangRelax * pid.dT / PROP_HANG_BLEED_TIME, 1.0f);
     }
-    // TRADITIONAL_MODE forces I output to zero without touching axisError's own bookkeeping, so
-    // relax/decay keep behaving as configured and I resumes smoothly if the mode is switched off.
+    // TRADITIONAL_MODE (the default in plain rate flight) forces I output to zero without
+    // touching axisError's own bookkeeping, so relax/decay keep behaving as configured and I
+    // resumes smoothly when RATE mode or a leveling/hold mode turns it off.
     pid.data[axis].I = FLIGHT_MODE(TRADITIONAL_MODE) ? 0.0f
         : pid.coef[axis].Ki * masterGain * pid.data[axis].axisError;
 
@@ -1215,7 +1216,7 @@ static void pidApplyMode1(uint8_t axis)
     // itself has settled to ~0 -- an unconditional decay quietly erodes exactly
     // that contribution, which feels indistinguishable from the correction just
     // giving up after a couple of seconds even though the true attitude error
-    // never went away. Plain acro/manual flight (and TRADITIONAL_MODE, which
+    // never went away. Plain rate/manual flight (and TRADITIONAL_MODE, which
     // only masks the I *output* above, not axisError itself) still decay
     // normally -- and so does an ATTHOLD axis that's free-tracking
     // (stick active, or still settling after release): there it's plain rate

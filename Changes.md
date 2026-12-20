@@ -3,6 +3,26 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Traditional Is the Default Mode with RATE Opt-In (MSP API 22.17)
+
+TRADITIONAL is now the default stabilized feel in plain rate flight: the
+rate PID's I-term output is zeroed so the surfaces snap back on stick release
+(`fc/core.c`, `fc/runtime_config.h`, `flight/pid.c`). ANGLE, ATT HOLD,
+TRAINER, GPS LOITER/RTH, GPS rescue and failsafe still keep the I-term, so the
+default is suppressed while any of them shapes the setpoint.
+
+The TRADITIONAL mode box is retired (permanent ID 65 stays reserved, and a
+leftover switch assignment is cleared when the config loads,
+`config/config.c`). A new RATE mode box (permanent ID 66, flight mode bit 15)
+opts into the I-term in plain rate flight. Trim monitor and Tune Advisor need
+that I-term, so they count only RATE mode now (`flight/trim_monitor.c`,
+`flight/tune_advisor.c`). Prop-Hang Relax has nothing to relax in Traditional
+because the roll I output is already zero; in RATE it holds roll I back as
+before.
+
+CRSF flight mode text reports `TRADITIONAL` or `RATE` in plain rate flight
+(`telemetry/crsf.c`). No parameter group changed.
+
 ## RPM Sensor Status
 
 New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM

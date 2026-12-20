@@ -104,6 +104,7 @@ typedef enum {
     LOITER_MODE_BIT      = 12,
     RTH_MODE_BIT         = 13,
     TRADITIONAL_MODE_BIT = 14,
+    RATE_MODE_BIT        = 15,
 } flightModeBits_e;
 
 typedef enum {
@@ -142,12 +143,31 @@ typedef enum {
     // inject a bank/pitch angle on top of the pilot's stick input, throttle stays manual.
     LOITER_MODE          = BIT(LOITER_MODE_BIT),
     RTH_MODE             = BIT(RTH_MODE_BIT),
-    // TRADITIONAL: layers on top of whatever stabilisation is already active (default rate PID
-    // or ANGLE) and forces that axis's I-term output to zero, so the servo snaps back
-    // immediately on stick release instead of holding -- a more traditional RC-gyro feel. Does not
-    // touch iterm_relax/iterm_decay bookkeeping, so I resumes smoothly if this mode is switched off.
+    // TRADITIONAL: the default stabilized feel in plain rate flight. Same P/D/F/B as normal,
+    // but the rate PID's I-term output is forced to zero, so the servo snaps back immediately
+    // on stick release instead of holding -- a more traditional RC-gyro feel. Automatically off
+    // while a leveling, hold, trainer, GPS or failsafe mode shapes the setpoint (those need I),
+    // and off when RATE_MODE is selected. Does not touch axisError's iterm_relax/iterm_decay
+    // bookkeeping, so I resumes smoothly when RATE or a mode turns it off. See core.c.
     TRADITIONAL_MODE     = BIT(TRADITIONAL_MODE_BIT),
+    // RATE: opt-in plain rate flight with the I-term output enabled, selected by BOXRATE.
+    // Ignored while a leveling, hold, trainer, GPS or failsafe mode is active (those keep I).
+    RATE_MODE            = BIT(RATE_MODE_BIT),
 } flightModeFlags_e;
+
+// Modes that shape the setpoint and need a sustained I-term (see pid.c). In plain rate flight
+// TRADITIONAL_MODE is the default unless RATE is selected; RATE_MODE is the opt-in.
+#define ITERM_SHAPING_MODES (ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE)
+
+static inline bool isTraditionalModeActive(bool rateSelected, uint16_t modeFlags)
+{
+    return !rateSelected && !(modeFlags & ITERM_SHAPING_MODES);
+}
+
+static inline bool isRateModeActive(bool rateSelected, uint16_t modeFlags)
+{
+    return rateSelected && !(modeFlags & ITERM_SHAPING_MODES);
+}
 
 extern uint16_t flightModeFlags;
 

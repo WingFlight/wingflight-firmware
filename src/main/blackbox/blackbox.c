@@ -338,7 +338,7 @@ static const blackboxSimpleFieldDefinition_t blackboxGpsHFields[] = {
 static const blackboxSimpleFieldDefinition_t blackboxSlowFields[] = {
     {"flightModeFlags",       -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)},
     // rcModeActivationMask (see loadSlowState()) is a boxBitmask_t -- wider than one uint32_t once
-    // CHECKBOX_ITEM_COUNT (currently 42) passes 32 boxes, which BOXMANUAL and several others
+    // CHECKBOX_ITEM_COUNT (currently 43) passes 32 boxes, which BOXMANUAL and several others
     // already do. This second word carries boxId 32-63 so those modes are actually recoverable
     // from the log instead of silently vanishing.
     {"flightModeFlags2",      -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)},
@@ -1143,7 +1143,7 @@ static void writeSlowFrame(void)
 static void loadSlowState(blackboxSlowState_t *slow)
 {
     // rcModeActivationMask is a boxBitmask_t, i.e. bits[(CHECKBOX_ITEM_COUNT + 31) / 32] uint32_t
-    // words -- currently 2 words (CHECKBOX_ITEM_COUNT=42), not 1. A memcpy sized to
+    // words -- currently 2 words (CHECKBOX_ITEM_COUNT=43), not 1. A memcpy sized to
     // slow->flightModeFlags alone silently dropped every boxId >= 32 (BOXMANUAL among them);
     // assign both words explicitly instead so a future memcpy-by-sizeof mistake can't reintroduce
     // that silently. The assert catches the case where CHECKBOX_ITEM_COUNT grows past 64 boxes and

@@ -346,6 +346,13 @@ static void validateAndFixConfig(void)
         removeModeActivationCondition(BOXGPSRESCUE);
     }
 
+    // BOXTRADITIONAL is no longer offered: TRADITIONAL is the default flight mode and BOXRATE
+    // opts into the I-term (fc/runtime_config.h). Clear any leftover switch mapping from an
+    // older config the same way, so it doesn't sit around as a dead switch.
+    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
+        removeModeActivationCondition(BOXTRADITIONAL);
+    }
+
 #if defined(USE_ESC_SENSOR)
     // Enable ESC_SENSOR when FBUS transport is available either from FBUS master
     // or from standalone S.Port master.

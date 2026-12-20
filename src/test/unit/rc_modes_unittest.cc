@@ -158,12 +158,12 @@ TEST_F(RcModesTest, InvalidChannelNeverActive)
     EXPECT_FALSE(isRangeActive(MAX_AUX_CHANNEL_COUNT, &full));
     EXPECT_FALSE(isRangeActive(255, &full));
 
-    addRange(BOXTRADITIONAL, 255, -125, 125);
+    addRange(BOXRATE, 255, -125, 125);
     addRange(BOXANGLE, 0, -125, 125, MODELOGIC_AND);
     addRange(BOXANGLE, 255, -125, 125, MODELOGIC_AND);
     analyze();
 
-    EXPECT_FALSE(update(BOXTRADITIONAL));
+    EXPECT_FALSE(update(BOXRATE));
     EXPECT_FALSE(update(BOXANGLE));
 }
 
@@ -408,4 +408,25 @@ TEST_F(RcModesTest, RcModeUpdateSetsMask)
 
     EXPECT_TRUE(IS_RC_MODE_ACTIVE(BOXFAILSAFE));
     EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXARM));
+}
+
+TEST(ModeDefaultsTest, TraditionalDefaultAndRateOptIn)
+{
+    // Plain rate flight: Traditional unless the RATE box opts into the I-term
+    EXPECT_TRUE(isTraditionalModeActive(false, 0));
+    EXPECT_FALSE(isRateModeActive(false, 0));
+    EXPECT_FALSE(isTraditionalModeActive(true, 0));
+    EXPECT_TRUE(isRateModeActive(true, 0));
+
+    // Leveling, hold, trainer, GPS and safety modes always keep the I-term
+    const uint16_t shaping[] = {
+        ANGLE_MODE, ATTHOLD_MODE, TRAINER_MODE, GPS_RESCUE_MODE,
+        FAILSAFE_MODE, LOITER_MODE, RTH_MODE,
+    };
+    for (uint16_t mode : shaping) {
+        EXPECT_FALSE(isTraditionalModeActive(false, mode)) << mode;
+        EXPECT_FALSE(isRateModeActive(false, mode)) << mode;
+        EXPECT_FALSE(isTraditionalModeActive(true, mode)) << mode;
+        EXPECT_FALSE(isRateModeActive(true, mode)) << mode;
+    }
 }

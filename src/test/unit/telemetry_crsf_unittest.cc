@@ -306,6 +306,19 @@ TEST(TelemetryCrsfTest, TestFlightMode)
     stubGpsEnabled = false;
     ENABLE_STATE(GPS_FIX_HOME);
     unsetArmingDisabled(ARMING_DISABLED_RX_FAILSAFE);
+
+    // Plain-rate base modes: RATE when opted in, TRADITIONAL by default. Attitude modes win.
+    flightModeFlags = 0;
+    ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    EXPECT_EQ("TRADITIONAL*", flightModeFrame());
+    flightModeFlags = 0;
+    ENABLE_FLIGHT_MODE(RATE_MODE);
+    EXPECT_EQ("RATE*", flightModeFrame());
+    flightModeFlags = 0;
+    ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    EXPECT_EQ("ANGLE*", flightModeFrame());
+
     flightModeFlags = 0;
     DISABLE_ARMING_FLAG(ARMED);
 }

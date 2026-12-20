@@ -757,12 +757,6 @@ void processRxModes(timeUs_t currentTimeUs)
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
 
-    if (IS_RC_MODE_ACTIVE(BOXTRADITIONAL)) {
-        ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    } else {
-        DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    }
-
 #ifdef USE_SERVOS
     if (IS_RC_MODE_ACTIVE(BOXAUTOTRIM)) {
         ENABLE_FLIGHT_MODE(AUTOTRIM_MODE);
@@ -861,6 +855,24 @@ void processRxModes(timeUs_t currentTimeUs)
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+        }
+    }
+
+    {
+        // TRADITIONAL is the default stabilized feel in plain rate flight (I-term output zeroed);
+        // BOXRATE opts into the I-term instead. Leveling, hold, trainer, GPS and failsafe modes need
+        // the I-term to hold attitude, so they suppress both flags. PASSTHROUGH and MANUAL bypass the
+        // PID, so the base flag stays stable there rather than causing needless mode callouts.
+        const bool rateSelected = IS_RC_MODE_ACTIVE(BOXRATE);
+        if (isTraditionalModeActive(rateSelected, flightModeFlags)) {
+            ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+        } else {
+            DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+        }
+        if (isRateModeActive(rateSelected, flightModeFlags)) {
+            ENABLE_FLIGHT_MODE(RATE_MODE);
+        } else {
+            DISABLE_FLIGHT_MODE(RATE_MODE);
         }
     }
 

@@ -20,8 +20,9 @@
 // The firmware only measures; the advice rules live in the clients so they can change without
 // a flash.
 //
-// Only plain rate flight counts: armed, airborne, the body actually rotating recently, and no
-// leveling/hold/trainer/manual/passthrough layer changing the setpoint.
+// Only plain rate flight in RATE mode counts: armed, airborne, the body actually rotating
+// recently, no Traditional/leveling/hold/trainer/manual/passthrough layer changing the
+// setpoint or zeroing the I-term.
 //
 // Feed-forward match. F sends the setpoint straight to the surfaces, so gyro / setpoint says how
 // well F fits the airframe: 1.0 = the aircraft flies the rate it is asked for, above 1 = F is hot.
@@ -552,9 +553,11 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
 
 static bool plainRateFlight(void)
 {
+    // Needs the rate loop's I-term output, so TRADITIONAL (the default in plain rate flight)
+    // is excluded; measurements happen when RATE mode is selected.
     return ARMING_FLAG(ARMED) && isAirborne() &&
         !FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE);
+                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE | TRADITIONAL_MODE);
 }
 
 void tuneAdvisorTuneChanged(void)
