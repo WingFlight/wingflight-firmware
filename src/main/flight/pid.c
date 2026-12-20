@@ -1199,8 +1199,8 @@ static void pidApplyMode1(uint8_t axis)
         pid.data[axis].axisError -= pid.data[axis].axisError * MIN(propHangRelax * pid.dT / PROP_HANG_BLEED_TIME, 1.0f);
     }
     // TRADITIONAL_MODE (the default in plain rate flight) forces I output to zero without
-    // touching axisError's own bookkeeping, so relax/decay keep behaving as configured and I
-    // resumes smoothly when RATE mode or a leveling/hold mode turns it off.
+    // touching axisError's own bookkeeping, so relax/decay keep behaving as configured and the
+    // accumulated I is still there when RATE mode or a leveling/hold mode turns the output back on.
     pid.data[axis].I = FLIGHT_MODE(TRADITIONAL_MODE) ? 0.0f
         : pid.coef[axis].Ki * masterGain * pid.data[axis].axisError;
 

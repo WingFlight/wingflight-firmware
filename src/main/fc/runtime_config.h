@@ -148,7 +148,8 @@ typedef enum {
     // on stick release instead of holding -- a more traditional RC-gyro feel. Automatically off
     // while a leveling, hold, trainer, GPS or failsafe mode shapes the setpoint (those need I),
     // and off when RATE_MODE is selected. Does not touch axisError's iterm_relax/iterm_decay
-    // bookkeeping, so I resumes smoothly when RATE or a mode turns it off. See core.c.
+    // bookkeeping, so the accumulated I is not reset when RATE or a mode turns the output back on.
+    // See core.c.
     TRADITIONAL_MODE     = BIT(TRADITIONAL_MODE_BIT),
     // RATE: opt-in plain rate flight with the I-term output enabled, selected by BOXRATE.
     // Ignored while a leveling, hold, trainer, GPS or failsafe mode is active (those keep I).
