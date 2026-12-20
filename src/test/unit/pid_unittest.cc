@@ -84,6 +84,11 @@ pidProfile_t *currentPidProfile = mockPidProfile;
 
 // Yaw setpoint has the opposite sign to the stick, as in setpointUpdate()
 float getSetpoint(int axis) { return g_mock->getDeflection(axis) * 360 * (axis == 2 ? -1 : 1); }
+// The throw path (setpoint.c): linear here (no expo), scaled to the same 360 deg/s full rate
+float mockThrow = 0.5f;
+float getThrowSetpoint(int axis) { return getSetpoint(axis); }
+float getSetpointFullRate(int) { return 360; }
+float getStickThrow(int) { return mockThrow; }
 float getDeflection(int axis) { return g_mock->getDeflection(axis); }
 float getRcDeflection(int axis) { return g_mock ? g_mock->getDeflection(axis) : 0; }
 }
@@ -111,12 +116,20 @@ using ::testing::StrictMock;
 
 class PIDTestBase : public ::testing::Test {
   public:
+    // RATE base mode unless a test says otherwise: most tests here are of the rate loop
     void SetUp() override {
         g_mock = &mock;
         pgResetAll();
+        mockThrow = 0.5f;
+        flightModeFlags = 0;
+        ENABLE_FLIGHT_MODE(RATE_MODE);
         pidInit(mockPidProfile);
     }
-    void TearDown() override { g_mock = nullptr; }
+    void TearDown() override
+    {
+        g_mock = nullptr;
+        flightModeFlags = 0;
+    }
     PIDIO getResponse(PIDIO &input)
     {
         PIDIO output;
@@ -787,7 +800,8 @@ class PIDDamperTest : public PIDTestBase {
         DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         PIDTestBase::TearDown();
     }
-    // Roll only, P and F, I and D off; weight and authority in percent
+    // Roll only, P and F, I and D off; weight 100 flies RATE, 0 DAMPED (P's share of the
+    // setpoint follows the base mode); authority in percent
     void setup(uint16_t P, uint16_t F, uint8_t weight, uint8_t authority = 100)
     {
         mockPidProfile->pid_mode = 1;
@@ -800,7 +814,10 @@ class PIDDamperTest : public PIDTestBase {
         }
         mockPidProfile->pid[0].P = P;
         mockPidProfile->pid[0].F = F;
-        pidAxisConfigsMutable(0)->p_setpoint_weight[0] = weight;
+        if (weight)
+            ENABLE_FLIGHT_MODE(RATE_MODE);
+        else
+            DISABLE_FLIGHT_MODE(RATE_MODE);
         pidAxisConfigsMutable(0)->gyro_authority[0] = authority;
         pidInit(mockPidProfile);
     }
@@ -853,35 +870,170 @@ TEST_F(PIDDamperTest, AuthorityCapsFeedbackNotStick)
     EXPECT_NEAR(roll(0.5f, 2000, 10).back(), stick - 0.10f, 1e-5f);
 }
 
-TEST_F(PIDDamperTest, ProfileSwitchFadesWeight)
+TEST_F(PIDDamperTest, ModeSwitchFadesWithoutStep)
 {
+    // RATE with P on the rate error and no feedforward, then DAMPED: the stick moves the surface
+    // through the throw instead. The change fades over 150 ms, no step.
     setup(200, 0, 100);
     const float full = roll(0.5f, 0, 10).back();
     EXPECT_GT(full, 0);
 
-    // New profile weight 0: P's share of the stick fades out over 150 ms, no step
-    pidAxisConfigsMutable(0)->p_setpoint_weight[0] = 0;
-    pidChangeProfile(mockPidProfile);
+    DISABLE_FLIGHT_MODE(RATE_MODE);
     const std::vector<float> out = roll(0.5f, 0, 200);
-    EXPECT_NEAR(out[0], full, fabsf(full) * 0.02f);
-    EXPECT_NEAR(out[74], full * 0.5f, fabsf(full) * 0.02f);
-    EXPECT_FLOAT_EQ(out.back(), 0);
+    const float damped = mockThrow * 0.5f;
+    EXPECT_NEAR(out[0], full, fabsf(full - damped) * 0.02f);
+    EXPECT_NEAR(out.back(), damped, 1e-6f);
+    for (size_t i = 1; i < out.size(); i++) {
+        EXPECT_LT(fabsf(out[i] - out[i - 1]), fabsf(full - damped) * 0.02f);
+    }
 }
 
 TEST_F(PIDDamperTest, LevelingAndHoldGetFullWeight)
 {
     setup(200, 0, 100);
     const float full = roll(0.5f, 0, 10).back();
+    const float damped = mockThrow * 0.5f;
 
+    // ANGLE closes the loop on DAMPED too: rate path, F of RATE (0 here), P on the error
     setup(200, 0, 0);
     ENABLE_FLIGHT_MODE(ANGLE_MODE);
     EXPECT_NEAR(roll(0.5f, 0, 200).back(), full, fabsf(full) * 1e-3f);
     DISABLE_FLIGHT_MODE(ANGLE_MODE);
-    EXPECT_FLOAT_EQ(roll(0.5f, 0, 200).back(), 0);
+    EXPECT_NEAR(roll(0.5f, 0, 200).back(), damped, 1e-6f);
 
-    // ATT HOLD only while holding, not while the stick still tracks freely
+    // ATT HOLD only while holding, not while the stick still tracks freely. Holding on DAMPED
+    // keeps the throw path and adds P on the error.
     ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
-    EXPECT_FLOAT_EQ(roll(0.5f, 0, 200).back(), 0);
+    EXPECT_NEAR(roll(0.5f, 0, 200).back(), damped, 1e-6f);
     mockAttHoldHolding = true;
-    EXPECT_NEAR(roll(0.5f, 0, 200).back(), full, fabsf(full) * 1e-3f);
+    EXPECT_NEAR(roll(0.5f, 0, 200).back(), damped + full, fabsf(full) * 1e-3f);
+}
+
+// DAMPED: the stick's travel is the throw, whatever P, F, master gain or TPA are
+TEST_F(PIDDamperTest, DampedThrowIndependentOfGains)
+{
+    setup(0, 0, 0);
+    const float base = roll(0.5f, 0, 10).back();
+    EXPECT_NEAR(base, mockThrow * 0.5f, 1e-6f);
+
+    for (uint16_t P : { 0, 100, 400 }) {
+        for (uint16_t F : { 0, 75, 200 }) {
+            for (uint16_t gain : { 0, 50, 200 }) {
+                mockPidProfile->master_gain[0] = gain;
+                setup(P, F, 0);
+                EXPECT_NEAR(roll(0.5f, 0, 10).back(), base, 1e-6f) << "P " << P << " F " << F << " gain " << gain;
+            }
+        }
+    }
+    mockPidProfile->master_gain[0] = 100;
+}
+
+// RATE: F is the feedforward match, the throw at the full-stick rate times F %
+TEST_F(PIDDamperTest, RateFeedforwardFromThrow)
+{
+    setup(0, 100, 100);
+    EXPECT_NEAR(roll(1.0f, 0, 10).back(), mockThrow, 1e-6f);
+    setup(0, 50, 100);
+    EXPECT_NEAR(roll(1.0f, 0, 10).back(), mockThrow * 0.5f, 1e-6f);
+
+    // The throw scales it, the rate doesn't add to it
+    mockThrow = 0.8f;
+    setup(0, 100, 100);
+    EXPECT_NEAR(roll(1.0f, 0, 10).back(), 0.8f, 1e-6f);
+}
+
+// With the feedforward at 100 % and the same stick shape, switching DAMPED <-> RATE doesn't move
+// the surface at all with the aircraft following the stick
+TEST_F(PIDDamperTest, FullFeedforwardSwitchesWithoutStep)
+{
+    setup(0, 100, 0);
+    const float damped = roll(0.7f, 0, 10).back();
+    ENABLE_FLIGHT_MODE(RATE_MODE);
+    for (float v : roll(0.7f, 0, 200)) {
+        EXPECT_NEAR(v, damped, 1e-6f);
+    }
+}
+
+class PIDBaseModeITest : public PIDTestBase {
+  public:
+    void TearDown() override
+    {
+        gyro.gyroADCf[0] = 0;
+        mockAttHoldHolding = false;
+        PIDTestBase::TearDown();
+    }
+    void setupRollI(bool rate)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 0;
+            mockPidProfile->pid[axis].I = 100;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        if (rate)
+            ENABLE_FLIGHT_MODE(RATE_MODE);
+        else
+            DISABLE_FLIGHT_MODE(RATE_MODE);
+        pidInit(mockPidProfile);
+    }
+    pidAxisData_t run(float gyroRate, int ms)
+    {
+        gyro.gyroADCf[0] = gyroRate;
+        PIDIO input;
+        for (int i = 0; i < ms; i++) {
+            for (int axis = 0; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        getResponse(input);
+        return pidGetAxisData()[0];
+    }
+};
+
+// A trim change (flaps, a radio trim) shows as a steady rotation: RATE integrates it, DAMPED not
+TEST_F(PIDBaseModeITest, DampedHasNoI)
+{
+    setupRollI(true);
+    EXPECT_GT(fabsf(run(-20, 1000).axisError), 1);
+
+    setupRollI(false);
+    const pidAxisData_t damped = run(-20, 1000);
+    EXPECT_FLOAT_EQ(damped.axisError, 0);
+    EXPECT_FLOAT_EQ(damped.I, 0);
+}
+
+// Leaving RATE fades I out over 150 ms and then clears it, so it can't come back as a bump
+TEST_F(PIDBaseModeITest, LeavingRateFadesIOutAndClearsIt)
+{
+    setupRollI(true);
+    const float held = run(-20, 1000).I;
+    EXPECT_NE(held, 0);
+
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    const float half = run(0, 75).I;
+    // Half faded, a little less with the I decay that keeps running
+    EXPECT_GT(fabsf(half), fabsf(held) * 0.3f);
+    EXPECT_LT(fabsf(half), fabsf(held) * 0.55f);
+    const pidAxisData_t out = run(0, 100);
+    EXPECT_FLOAT_EQ(out.I, 0);
+    EXPECT_FLOAT_EQ(out.axisError, 0);
+
+    // Back to RATE: starts from zero
+    ENABLE_FLIGHT_MODE(RATE_MODE);
+    EXPECT_FLOAT_EQ(run(0, 10).axisError, 0);
+}
+
+// An ATT HOLD axis holding on DAMPED has I, and loses it again when the stick takes over
+TEST_F(PIDBaseModeITest, HoldOnDampedHasIWhileHolding)
+{
+    setupRollI(false);
+    ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
+    mockAttHoldHolding = true;
+    run(0, 200);    // I fades in first
+    EXPECT_GT(fabsf(run(-20, 1000).axisError), 1);
+
+    mockAttHoldHolding = false;
+    EXPECT_FLOAT_EQ(run(0, 300).axisError, 0);
 }

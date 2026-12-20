@@ -52,15 +52,17 @@
 #define DYNAMIC_DEADBAND_LIMIT             0.40f
 #define DYNAMIC_CEILING_LIMIT              0.40f
 
-// Least surface travel MANUAL gives at full stick, whatever F, rates or in-flight
-// adjustments are set to. Matches the old F-gain floor (50) at the default 250 deg/s.
-#define MANUAL_MIN_THROW                   0.30f
+// Least full-stick rate the throw path scales to, deg/s (see getSetpointFullRate())
+#define SETPOINT_FULL_RATE_MIN             10.0f
 
 
 typedef struct
 {
     float setpoint[3];
+    float throwSetpoint[3];
     float deflection[3];
+
+    const throwConfig_t *throwConfig;
 
     float limited[3];
     float responseAccel[3];
@@ -164,37 +166,45 @@ float getDeflection(int axis)
     return sp.deflection[axis];
 }
 
-// For MANUAL mode: identical to the stabilised rate loop's setpoint - same rates/expo curve,
-// same rcRates scaling - just applied directly as surface deflection instead of driving a
-// gyro-corrected PID, since there's no gyro loop to stabilise around. Built from sp.deflection
-// (smoothing/yaw-range/response-accel applied, but before the feed-forward "boost" kick) rather
-// than sp.setpoint, since that boost only exists to sharpen the gyro-PID's rate target and has
-// no meaning here - reusing the boosted, already-curved sp.setpoint let fast stick moves push
-// past this axis's max rate and saturate early, losing the rate curve and feeling like
-// passthrough.
-//
-// Scaled through pidGetFeedforward() -- the exact same Kf*rate computation stabilised flight's
-// F-term uses -- rather than a fixed rcRates-independent ceiling (the previous approach). MANUAL
-// is meant to be "stabilised flight minus the gyro correction", and F is precisely stabilised
-// flight's non-corrective, no-gyro-feedback contribution: reusing it means MANUAL tracks however
-// F has actually been tuned for this airframe (so a well-tuned F puts MANUAL's fixed output in
-// the neighbourhood of stabilised flight's typical in-flight settled output, with the gap between
-// them being exactly the stabilisation MANUAL omits), rather than an arbitrary fraction unrelated
-// to the aircraft's real tuned response. Judged in flight, not on the bench -- a static airframe
-// never rotates far enough for stabilised mode's P-term to relax toward that same settled state,
-// so the two won't visibly match sitting on a bench either way.
-//
-// The authority that matters for a bail-out is the throw at full stick, Kf * maxRate, and a low
-// F or a low rate profile (including an in-flight rc_rate adjustment) shrinks it towards nothing.
-// So the stick shape comes from the rates/expo curve normalised to full stick, and the full-stick
-// throw is floored at MANUAL_MIN_THROW. Above the floor this is exactly Kf * rate, as before.
+// Full-stick rate of the rates curve, deg/s. Floored so the throw path keeps a scale with
+// rc_rate at 0.
+float getSetpointFullRate(int axis)
+{
+    return fmaxf(applyRatesCurve(axis, 1.0f), SETPOINT_FULL_RATE_MIN);
+}
+
+// Full-stick throw of the stick path, 0..1 of the PASSTHROUGH throw
+float getStickThrow(int axis)
+{
+    return constrain(sp.throwConfig->stick_throw[axis], STICK_THROW_MIN, STICK_THROW_MAX) * 0.01f;
+}
+
+// Stick shape of the throw path, -1..1: cubic expo, independent of the rates curve
+static float applyThrowExpo(int axis, float stick)
+{
+    const float expo = MIN(sp.throwConfig->throw_expo[axis], THROW_EXPO_MAX) * 0.01f;
+    const float x = fminf(fabsf(stick), 1.0f);
+
+    return copysignf(x * (1.0f - expo) + x * x * x * expo, stick);
+}
+
+// The stick in DAMPED: the throw shape scaled to the full-stick rate, so it is a rate-like
+// setpoint that ATT HOLD, the acro trainer and B can take as they take the rate setpoint, and
+// the F-term turns it back into the throw with Kf = throw / full rate (see pidApplyMode1()).
+// No gain, F or rate changes the surface travel it gives.
+float getThrowSetpoint(int axis)
+{
+    return sp.throwSetpoint[axis];
+}
+
+// MANUAL: the stick path of DAMPED without the gyro, stick_throw % of the PASSTHROUGH throw at
+// full stick, shaped by throw_expo. Built from sp.deflection (smoothing, yaw range and response
+// limit applied, before the setpoint boost kick). Not attenuated by TPA/SPA: MANUAL is the
+// bail-out mode. Until the throws, this was Kf times the rates curve, so F and the rates changed
+// MANUAL's travel.
 float getManualDeflection(int axis)
 {
-    const float maxRate = applyRatesCurve(axis, 1.0f);
-    const float shape = (maxRate > 0) ? applyRatesCurve(axis, sp.deflection[axis]) / maxRate : sp.deflection[axis];
-    const float fullThrow = fmaxf(pidGetFeedforward(axis, maxRate), MANUAL_MIN_THROW);
-
-    return constrainf(shape * fullThrow, -1.0f, 1.0f);
+    return constrainf(getStickThrow(axis) * applyThrowExpo(axis, sp.deflection[axis]), -1.0f, 1.0f);
 }
 
 static float setpointResponseAccel(int axis, float value)
@@ -229,6 +239,8 @@ void setpointUpdateTiming(float frameTimeUs)
 
 INIT_CODE void setpointInitProfile(void)
 {
+    sp.throwConfig = throwConfigs(getCurrentControlRateProfileIndex());
+
     for (int i = 0; i < 3; i++) {
         if (currentControlRateProfile->response_time[i]) {
             const float cutoff = 500.0f / currentControlRateProfile->response_time[i];
@@ -316,6 +328,9 @@ void setpointUpdate(void)
 
         SP[axis] += difFilterApply(&sp.boostFilter[axis], SP[axis]) * sp.boostGain[axis];
         DEBUG_AXIS(SETPOINT, axis, 4, SP[axis]);
+
+        sp.throwSetpoint[axis] = getSetpointFullRate(axis) * applyThrowExpo(axis, SP[axis]);
+        DEBUG_AXIS(SETPOINT, axis, 6, sp.throwSetpoint[axis]);
     }
 
     SP[FD_ROLL] = applyRatesCurve(FD_ROLL, SP[FD_ROLL]);

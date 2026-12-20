@@ -225,10 +225,11 @@ void resetPropHangConfig(propHangConfig_t *config);
 #define GYRO_AUTHORITY_MIN  5
 
 // Per-axis stick feel, one per PID profile. Separate storage, like snapRelaxConfig_t.
+// P's share of the setpoint is not a setting: it follows the base mode (DAMPED 0, RATE 1, see
+// pidApplyMode1()).
 typedef struct {
     uint8_t  iterm_stick_limit[PID_AXIS_COUNT];   // Stick deflection, percent, beyond which I stops building. 0 = off
-    uint8_t  p_setpoint_weight[PID_AXIS_COUNT];   // Share of the setpoint in P's error, percent. 100 = rate error, 0 = gyro only (damper)
-    uint8_t  gyro_authority[PID_AXIS_COUNT];      // Cap on P + D at weight 0, percent of full travel. 100 = no cap
+    uint8_t  gyro_authority[PID_AXIS_COUNT];      // Cap on P + D in DAMPED, percent of full travel. 100 = no cap
 } pidAxisConfig_t;
 
 PG_DECLARE_ARRAY(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs);

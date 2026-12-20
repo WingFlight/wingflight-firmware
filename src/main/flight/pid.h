@@ -43,17 +43,14 @@
 #define MASTER_GAIN_MIN             0
 #define MASTER_GAIN_MAX             200
 
-// Floor on roll/pitch/yaw F gain. F sets most of the surface deflection for a commanded rate; P
-// and I are small corrections on top (I is capped by error_limit). With the default P and I, F = 0
-// lets full stick reach only about 100 of a commanded 250 deg/s on roll and pitch, late, once I
-// has wound up. Light airframes with very large surfaces need far less F than that: at 50 the
-// feedforward alone overshoots and P and I fight it back, which shows as a wobble when the stick
-// returns to centre, so F can go down to 0 (no feedforward; the stick then works through P and I
-// alone). MANUAL (MANUAL_MODE) has its own full-stick floor (MANUAL_MIN_THROW in setpoint.c) and
-// does not rely on F. In 4D reverse flight the stick keeps its throw through the handover only
-// through F (reverseFlightStickFeed() in pid.c), so with F at 0 the surfaces don't answer the
-// stick while the gyro factor is faded out.
+// Roll/pitch/yaw F gain: the feedforward match in RATE, percent. RATE's feedforward is taken from
+// the throw: Kf = F % x stick_throw / full-stick rate, so at 100 the feedforward alone gives the
+// throw at the full-stick rate, and P and I only correct towards the commanded rate. Below 100
+// leaves more to P and I (light airframes with very large surfaces, where a full feedforward
+// overshoots and shows as a wobble when the stick returns to centre); 0 switches it off. DAMPED
+// and MANUAL don't use F: their stick path is the throw alone.
 #define PID_F_GAIN_MIN              0
+#define PID_F_GAIN_MAX              200
 
 // Floor on the combined throttle x GPS speed attenuation of P, D, F and B, so no TPA/SPA
 // curve can take the surfaces' stick authority away.
@@ -161,8 +158,9 @@ typedef struct pid_s {
     pt1Filter_t propHangVarioFilter;            // Vario for the hang test, smoothed over about a second
 
     float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see pidAxisConfig_t
-    float pSetpointWeight[PID_AXIS_COUNT];      // 0..1, the profile's share of the setpoint in P's error
-    float pWeight[PID_AXIS_COUNT];              // 0..1, the share in use, faded towards its target
+    float rateBlend[PID_AXIS_COUNT];            // 0..1, DAMPED (0) to RATE (1) stick path and F, faded
+    float pWeight[PID_AXIS_COUNT];              // 0..1, P's share of the setpoint in use, faded
+    float iWeight[PID_AXIS_COUNT];              // 0..1, share of I in use, faded
     float gyroAuthority[PID_AXIS_COUNT];        // 0..1 of full travel, cap on P + D at weight 0
 
     float itermDecayRate[PID_AXIS_COUNT];

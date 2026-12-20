@@ -63,6 +63,7 @@
 #include "flight/failsafe.h"
 #include "flight/gps_rescue.h"
 #include "flight/gps_nav.h"
+#include "flight/base_mode.h"
 #include "flight/wiggle.h"
 
 #if defined(USE_DYN_NOTCH_FILTER)
@@ -757,11 +758,8 @@ void processRxModes(timeUs_t currentTimeUs)
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
 
-    if (IS_RC_MODE_ACTIVE(BOXTRADITIONAL)) {
-        ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    } else {
-        DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    }
+    // DAMPED or RATE, with the flap interlock
+    baseModeUpdate();
 
 #ifdef USE_SERVOS
     if (IS_RC_MODE_ACTIVE(BOXAUTOTRIM)) {

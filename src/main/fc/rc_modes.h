@@ -85,8 +85,10 @@ typedef enum {
                          // main loop's ANGLE/ATTHOLD chain, so the vectored nozzle
                          // can hold while control surfaces stay in plain rate/acro. Only
                          // meaningful while BOXTHRUSTVECTOR is also active.
-    BOXTRADITIONAL,     // TRADITIONAL: forces I-term output to zero while layered on top of
-                         // whatever stabilisation is already active (see TRADITIONAL_MODE)
+    BOXTRADITIONAL,     // reserved (TRADITIONAL retired: DAMPED, the default base mode, has no
+                         // I-term) -- kept to avoid renumbering later ids
+    BOXRATE,            // RATE: fly the rate base mode instead of DAMPED (the other way round with
+                         // rate_default on); blocked while the flaps are deployed. See flight/base_mode.c
 
     CHECKBOX_ITEM_COUNT,
 

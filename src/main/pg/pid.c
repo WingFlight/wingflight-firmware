@@ -220,8 +220,7 @@ void resetPidAxisConfig(pidAxisConfig_t *config)
 {
     RESET_CONFIG(pidAxisConfig_t, config,
         .iterm_stick_limit = { 0, 0, 0 },
-        .p_setpoint_weight = { 100, 100, 100 },
-        .gyro_authority = { 100, 100, 100 },
+        .gyro_authority = { 40, 40, 40 },
     );
 }
 

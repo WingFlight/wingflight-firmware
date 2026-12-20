@@ -96,6 +96,7 @@ bool isUsingSticksForArming(void) { return false; }
 bool wiggleEnabled(int) { return false; }
 bool wiggleActive(void) { return false; }
 void wiggleTrigger(int, int) {}
+void baseModeUpdate(void) {}
 
 void beeper(beeperMode_e mode) { beeps.push_back(mode); }
 void beeperWarningBeeps(uint8_t count) { warningBeeps.push_back(count); }

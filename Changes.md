@@ -3,6 +3,98 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED Base Mode, RATE on Demand, Throws
+
+**The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
+mode active the aircraft used to fly rate mode: the stick was a rate command,
+so a radio trim was a slow roll, a deployed flap's pitching moment was taken up
+by I (and given back as a bump on retracting), and F, P and the master gain
+changed how far the surfaces moved. Now the base mode is **DAMPED**, and
+**RATE** is a switch (`flight/base_mode.c`, `pidApplyMode1()` in
+`flight/pid.c`, `flight/setpoint.c`).
+
+- **DAMPED** (default): the stick moves the surface through the **throw**:
+  `throw` % of the PASSTHROUGH throw at full stick, shaped by `throw_expo`
+  (cubic). The gyro only damps rotation: P on the gyro only and D, capped by
+  `gyro_authority` (default 40 % travel). No I: trims, flaps and flap
+  compensation are offsets nothing integrates away. P, D, F, the master gain,
+  gain curves and the rates never change the stick's travel; TPA and GPS speed
+  attenuation still scale the whole surface command as before (1 with the
+  defaults). The throw path is fed to the F-term as a rate-like setpoint
+  (`getThrowSetpoint()`) with `Kf = throw / full-stick rate`.
+- **MANUAL** is DAMPED without the gyro: `throw` and `throw_expo`, not
+  attenuated. It no longer depends on F or the rates; `MANUAL_MIN_THROW` is
+  gone. Turning the gain knob to 0 in DAMPED gives exactly MANUAL.
+- **RATE** (new mode `RATE`, permanent box id 66): the stick is a rate command
+  as before, P/I/D/F/B. **F is now the feedforward match in percent**
+  (`PID_F_GAIN_MAX` 200): `Kf = F % x throw / full-stick rate`, so at 100 the
+  feedforward alone gives the throw at the full-stick rate, and P and I only
+  correct towards the commanded rate. Stored F values are kept and read as
+  percent (the default 65 gives 65 %); values above 200 are clamped on load.
+- `rate_default ON` makes RATE the base mode and the RATE switch select
+  DAMPED, for pilots who want the old behaviour.
+- **Flap interlock.** RATE is only flown while the flaps are retracted. The
+  flap channel is the input of the flap compensation mixer rule(s) the setup
+  wizard makes (`flap_channel 0`, auto), or a channel number, or 255 for none.
+  Deployed means more than `flap_threshold` (10 %) away from `flap_retracted`
+  (-100 %, the switch low). While the flaps block RATE the FC flies DAMPED,
+  and arming with them down is allowed. Besides the one confirmation beep every
+  flight mode change gives, blocking RATE while armed beeps three times.
+- **Leveling and holds.** ANGLE and the modes leveling with it (failsafe, GPS
+  rescue, LOITER, RTH) close the loop on roll and pitch on either base mode, as
+  before. ATT HOLD and TRAINER layer on the base mode: on DAMPED an axis tracks
+  through the throw and gets P on the error and I only while holding (ATT HOLD)
+  or limiting (TRAINER). Neither is interlocked with the flaps.
+- **Fades.** The stick path and F (DAMPED <-> RATE), P's share of the setpoint
+  and I fade over 150 ms, so no mode change steps a surface. Once I has faded
+  out it is cleared, so RATE or a hold engaged later starts from zero. Debug
+  `ITERM_RELAX` value 7 is P's share in use (x1000), debug `SETPOINT` value 6
+  the throw setpoint.
+- **TRADITIONAL is retired.** It zeroed the I output on top of the rate loop;
+  DAMPED is that feel with the stick on the throws instead of on the gains.
+  Permanent box id 65 and flight mode bit 14 stay reserved, and a leftover
+  TRADITIONAL switch assignment is cleared when the config loads
+  (`config/config.c`).
+- The tune advisor and the trim monitor only measure in RATE. The CRSF flight
+  mode text is `DAMPED` or `RATE` instead of `NORMAL`.
+
+Ported from `feature/4d` (without reverse flight): the damper (P on the gyro
+only with `gyro_authority`), `iterm_stick_limit`, F down to 0, the prop-hang
+vario smoothing and yaw I relax, and the ATT HOLD lost-target handling. The
+damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
+
+| Setting | Scope | Range | Default |
+|---|---|---|---|
+| `throw` | rate profile, roll,pitch,yaw | 10-100 % | 47,38,28 |
+| `throw_expo` | rate profile, roll,pitch,yaw | 0-100 % | 30,30,30 |
+| `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
+| `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
+| `rate_default` | global | OFF/ON | OFF |
+| `flap_channel` | global | 0 auto, 1-24, 255 none | 0 |
+| `flap_retracted` | global | -100..100 % | -100 |
+| `flap_threshold` | global | 1-100 % | 10 |
+| `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
+
+The default throws match the full-stick feedforward of the default rates and F,
+so a setup at defaults keeps the throw it had in MANUAL. A setup with its own rates or F gets the default throws: set
+them once, e.g. with full stick in MANUAL.
+
+**Storage.** New parameter groups `PG_THROW_CONFIG` (1029, per rate profile)
+and `PG_BASE_MODE_CONFIG` (1030); `PG_PID_AXIS_CONFIG` is 1028 (1027 on
+`feature/4d`, taken by `PG_SERVO_NAMES` here). Nothing existing is reset.
+Blackbox header lines `throw`, `throw_expo`, `base_mode`, `iterm_stick_limit`,
+`gyro_authority`.
+
+**MSP.** `MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 1, U8
+`rate_default`, U8 `flap_channel`, S8 `flap_retracted`, U8 `flap_threshold`,
+U8 x3 `throw` and U8 x3 `throw_expo` of the current rate profile, U8 x3
+`gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID profile, then
+U8 status flags (bit 0 RATE flown, 1 RATE selected, 2 RATE blocked by the
+flaps, 3 flaps deployed, 4 flap channel known) and S8 flap position (%).
+`MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
+version byte and status (16 bytes). `MSP_SET_PID_TUNING` clamps F to 0-200.
+The thrust vector loop is unchanged.
+
 ## RPM Sensor Status
 
 New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
@@ -210,71 +302,12 @@ Configurator and Lua versions misread the servo lists:
   `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
   instead of eight: the rate, which came after rpos, is gone.
 
-## Per-Axis Stick Feel: I-Term Stick Limit and Damper
-
-Three per-profile settings, each `<roll>,<pitch>,<yaw>`, in their own storage
-(`PG_PID_AXIS_CONFIG`, 1027), so adding them resets nothing else. CLI only for
-now (no MSP or Configurator field). Blackbox header lines of the same names.
-
-| Setting | Range | Default | Effect |
-|---|---|---|---|
-| `iterm_stick_limit` | 0-100 % stick | 0 (off) | I stops building while the stick is held out |
-| `p_setpoint_weight` | 0-100 % | 100 | share of the setpoint in P's error; 0 = P on the gyro only (damper) |
-| `gyro_authority` | 5-100 % travel | 100 (no cap) | cap on P + D at weight 0 |
-
-**I-term stick limit.** Beyond half the limit I's accumulation fades out, and
-beyond the limit it is held. What I already holds (the trim) stays, and I-term
-decay runs as normal. During a commanded roll the rate error comes from F not
-matching the airspeed or the prop wash, not from a trim the surfaces need. Logs
-showed roll I winding to its limit in every full-stick roll; at the stop it
-cancelled the opposite aileron P puts in, so the aileron only went back to
-neutral and the aircraft rolled on (up to 190 deg after the stick was
-centred). Not while ANGLE or a mode leveling with it shapes roll and pitch.
-
-**Damper (`p_setpoint_weight`).** P = Kp x (weight x setpoint - gyro). At 100 P
-acts on the rate error as before, and P's share of the setpoint adds to the
-stick's throw, so raising P also raises the throw. At 0 P only damps the
-rotation, like a traditional RC gyro: the stick reaches the surface through F
-alone (the same throw as MANUAL), and P and D only even out gusts and stop the
-rotation. `gyro_authority` caps how much travel they get; the cap lifts with
-the weight. Pair it with `iterm_stick_limit` or TRADITIONAL, otherwise I fills
-in the missing rate during rolls. With 4D the stick's throw now stays the same
-through the handover: the stick feed puts back F's share of the stick only, so
-with P on the rate error the stick lost P's share while the gyro factor faded.
-In reverse only the damping reverses, as with every gyro correction.
-
-ANGLE and the modes leveling with it, the acro trainer while limiting, and an
-ATT HOLD axis that is holding get full weight. The weight in use fades over
-150 ms to its target, so neither a mode change nor a profile switch (4D
-switches profiles on every reversal) steps the surface. Debug mode
-`ITERM_RELAX` on the `debug_axis`: value 6 is the I accumulation factor, value
-7 the weight in use (both x1000).
-
-## F Gain Can Be 0
-
-The roll, pitch and yaw F gain floor (`PID_F_GAIN_MIN` in
-`src/main/flight/pid.h`) is now 0 instead of 50, so feedforward can be switched
-off. Light airframes with very large surfaces need far less feedforward: at 50
-the F-term alone overshoots and P and I fight it back, which shows as a wobble
-when the stick returns to centre. With F at 0 the stick works through P and I
-alone. MANUAL no longer depends on F; its full-stick throw has its own minimum
-(`MANUAL_MIN_THROW`, 30 % travel, in `src/main/flight/setpoint.c`).
-
-In 4D reverse flight the stick keeps its throw through the handover only through
-F (`reverseFlightStickFeed()` in `src/main/flight/pid.c`). With F at or near 0
-the surfaces barely answer the stick while the gyro factor is faded out.
-
-This applies to the CLI (`roll_f_gain`, `pitch_f_gain`, `yaw_f_gain`),
-in-flight adjustments and `MSP_SET_PID_TUNING`. Stored profiles keep their
-values; nothing is reset. The Configurator allows F down to 0 on the Profiles
-tab.
-
 ## ATT HOLD Gives Up a Lost Target
 
 The quaternion hold (`flight/hold_engine.c`, shared by ATT HOLD and the thrust
 vector hold) used to keep its target however far the aircraft turned away. In a
-continuous rotation it can't stop, such as torque roll in a reverse-thrust hang
-where the ailerons get no airflow, the error grew to 180 degrees. There the
+continuous rotation it can't stop, such as torque roll in a hang where the
+ailerons get no airflow, the error grew to 180 degrees. There the
 shortest way back flips to the other side, and the correction jumped from full
 one way to full the other way in one loop: a full-throw surface snap once per
 turn. Now, once the target is more than 90 degrees away, the frozen axes go back

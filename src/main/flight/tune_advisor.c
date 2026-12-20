@@ -550,9 +550,10 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     }
 }
 
+// RATE base mode only: in DAMPED the stick is a throw, not a rate command
 static bool plainRateFlight(void)
 {
-    return ARMING_FLAG(ARMED) && isAirborne() &&
+    return ARMING_FLAG(ARMED) && isAirborne() && FLIGHT_MODE(RATE_MODE) &&
         !FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
                      LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE);
 }

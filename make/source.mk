@@ -111,6 +111,7 @@ COMMON_SRC = \
             flight/mixer.c \
             flight/logic_condition.c \
             flight/pid.c \
+            flight/base_mode.c \
             flight/speed_atten.c \
             flight/tune_advisor.c \
             flight/tv_pid.c \

@@ -25,6 +25,9 @@
 #include "pg/adjustments.h"
 
 float getSetpoint(int axis);
+float getThrowSetpoint(int axis);
+float getSetpointFullRate(int axis);
+float getStickThrow(int axis);
 float getDeflection(int axis);
 float getManualDeflection(int axis);
 

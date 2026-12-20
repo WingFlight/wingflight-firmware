@@ -915,7 +915,12 @@ static uint16_t getValueOffset(const clivalue_t *value)
             return value->offset + sizeof(pidProfile_t) * getPidProfileIndexToUse();
         }
     case PROFILE_RATE_VALUE:
-        return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        switch (value->pgn) {
+        case PG_THROW_CONFIG:
+            return value->offset + sizeof(throwConfig_t) * getRateProfileIndexToUse();
+        default:
+            return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        }
     case PROFILE_TV_VALUE:
         return value->offset + sizeof(tvPidProfile_t) * getTvProfileIndexToUse();
     }
