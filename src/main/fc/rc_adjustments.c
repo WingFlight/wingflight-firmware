@@ -562,8 +562,10 @@ void processRcAdjustments(void)
                     }
                 }
 
-                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
+                // Range first, config bounds last: a range saved for wider bounds (an F range
+                // from before the 0-200 % ceiling) must not take a value past what is stored
                 adjval = constrain(adjval, adjRange->adjMin, adjRange->adjMax);
+                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
 
                 if (adjval != adjState->adjValue) {
                     setAdjustmentValue(adjRange, adjConfig, adjval);

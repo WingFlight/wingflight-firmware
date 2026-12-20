@@ -169,6 +169,7 @@ void quatHoldSetState(quatHold_t *hold, bool state)
             hold->Lost[i] = false;
             hold->FadeTime[i] = 0.0f;
             hold->FadeRate[i] = 0.0f;
+            hold->FadeCapture[i] = false;
         }
         hold->RecaptureCount = 0;
         hold->LastRecaptureAxis = -1;
@@ -305,8 +306,12 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
                     hold->SettleTime[i] = 0.0f;
                     hold->StallTime[i] = 0.0f;
                     hold->BleedTime[i] = HOLD_STALL_BLEED_S;
-                    hold->FadeRate[i] = hold->Rate[i];
+                    // What this axis was commanding last loop, including what is left of an
+                    // earlier fade. Made relative to the incoming setpoint in the axis's own call
+                    // below (FadeCapture), where that setpoint is known.
+                    hold->FadeRate[i] = hold->Rate[i] + hold->FadeRate[i] * (hold->FadeTime[i] / HOLD_LOST_FADE_S);
                     hold->FadeTime[i] = HOLD_LOST_FADE_S;
+                    hold->FadeCapture[i] = true;
                     if (lostAxis < 0 || fabsf(hold->ErrorDeg[i]) > fabsf(hold->ErrorDeg[lostAxis])) {
                         lostAxis = i;
                     }
@@ -425,12 +430,22 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         // can't accumulate floating-point drift loop after loop.
     }
 
+    // A lost target's command fades into the incoming setpoint (see HOLD_LOST_ERROR_DEG): a blend
+    // from what the hold was commanding, not an addition, so a hold fed a setpoint that already
+    // carries another hold's fade (TV HOLD after ATT HOLD, tv_pid.c) does not add a second one
+    if (hold->FadeCapture[axis]) {
+        hold->FadeRate[axis] -= pidSetpoint;
+        hold->FadeCapture[axis] = false;
+    }
+    const float fade = hold->FadeRate[axis] * (hold->FadeTime[axis] / HOLD_LOST_FADE_S);
+
     if (hold->Tracking[axis]) {
-        // The correction a lost target was commanding, fading out (see HOLD_LOST_ERROR_DEG)
-        return pidSetpoint + hold->FadeRate[axis] * (hold->FadeTime[axis] / HOLD_LOST_FADE_S);
+        return pidSetpoint + fade;
     }
 
-    return hold->Rate[axis];
+    // Frozen again before the fade ended (the rotation stopped quickly): the new target's
+    // correction, with the rest of the fade still on top, so the old command doesn't drop out
+    return hold->Rate[axis] + fade;
 }
 
 #endif

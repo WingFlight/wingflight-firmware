@@ -203,3 +203,57 @@ TEST_F(HoldEngineTest, TrackingAxisErrorDoesNotLoseTheOthers)
     EXPECT_TRUE(quatHoldIsHolding(&hold, FD_YAW));
     EXPECT_EQ(0, hold.RecaptureCount);
 }
+
+// The rotation stops right after the target is lost, well inside the fade: the axis freezes on the
+// new attitude, and the old correction keeps fading out instead of dropping to the new one at once.
+TEST_F(HoldEngineTest, RefreezeKeepsTheLostFade)
+{
+    int i = 1;
+    float last = step();
+    for (; i < 2000 && !hold.Lost[FD_ROLL]; i++) {
+        setRoll(i * DT * 150, 150);
+        last = step();
+    }
+    ASSERT_TRUE(hold.Lost[FD_ROLL]);
+    ASSERT_LT(last, -100.0f);
+
+    const float stopped = rollDeg;
+    float maxStep = 0;
+    bool refrozeInFade = false;
+    for (int k = 0; k < 600; k++) {
+        setRoll(stopped, 0);
+        const float sp = step();
+        maxStep = fmaxf(maxStep, fabsf(sp - last));
+        last = sp;
+        refrozeInFade |= quatHoldIsHolding(&hold, FD_ROLL) && hold.FadeTime[FD_ROLL] > 0;
+    }
+
+    EXPECT_TRUE(refrozeInFade);
+    EXPECT_LT(maxStep, 5.0f);
+    EXPECT_NEAR(0, last, 1.0f);
+}
+
+// TV HOLD runs on the main loop's setpoint, which already carries ATT HOLD's fade. Both losing the
+// same target, the second hold must fade from its own last command into that setpoint, not add
+// its correction on top: the TV command never doubles.
+TEST_F(HoldEngineTest, SecondHoldDoesNotAddItsFadeToTheFirst)
+{
+    quatHold_t tv = {};
+    quatHoldInit(&tv, 4.0f, 0.05f, 300);
+    quatHoldSetState(&tv, true);
+
+    bool lost = false;
+    float maxDiff = 0;
+    for (int i = 1; i < 1500; i++) {
+        setRoll(i * DT * 150, 150);
+        const float main = step();
+        const float second = quatHoldApply(&tv, FD_ROLL, main);
+        quatHoldApply(&tv, FD_PITCH, 0);
+        quatHoldApply(&tv, FD_YAW, 0);
+        lost |= tv.Lost[FD_ROLL];
+        maxDiff = fmaxf(maxDiff, fabsf(second - main));
+    }
+
+    EXPECT_TRUE(lost);
+    EXPECT_LT(maxDiff, 1.0f);
+}

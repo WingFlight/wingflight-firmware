@@ -49,7 +49,8 @@ typedef struct {
     float       ErrorDeg[3];   // per-axis: attitude error last loop, degrees (before the pre-airborne scaling)
     bool        Lost[3];       // per-axis: target lost while turning away, tracking until the rotation stops
     float       FadeTime[3];   // per-axis: seconds left of fading out a lost target's correction
-    float       FadeRate[3];   // per-axis: the correction rate a lost target was commanding, deg/s
+    float       FadeRate[3];   // per-axis: the lost target's command less the incoming setpoint at the loss, deg/s
+    bool        FadeCapture[3]; // per-axis: FadeRate still to be taken relative to the incoming setpoint
     uint16_t    RecaptureCount; // stall and lost-target re-captures since the mode engaged, all axes
     int8_t      LastRecaptureAxis; // axis of the most recent stall re-capture, -1 if none yet
     float       Gain;          // deg/s of correction rate per degree of attitude error

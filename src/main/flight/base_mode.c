@@ -42,6 +42,7 @@
 
 #include "common/maths.h"
 
+#include "fc/rc.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
@@ -99,12 +100,31 @@ int baseModeFlapInput(void)
     return -1;
 }
 
-// Flap channel position, percent -100..100, or 0 without a flap channel
+// RC channel index (0-based) of a mixer RC channel input
+static int inputChannelIndex(int input)
+{
+    return (input <= MIXER_IN_RC_CHANNEL_18) ? input - MIXER_IN_RC_CHANNEL_ROLL : 18 + input - MIXER_IN_RC_CHANNEL_19;
+}
+
+// Flap channel position, percent -100..100, or 0 without a flap channel. Worked out from this RX
+// frame's channel command the way mixerUpdateInputs() does (rcCommand / 500 within the input's
+// limits), not read back from the mixer, which still holds the previous frame: baseModeUpdate()
+// runs right after updateRcCommands(), before the mixer applies the new frame, so RATE is taken
+// away in the same frame the flaps start to move.
 float baseModeFlapPosition(void)
 {
     const int input = baseModeFlapInput();
 
-    return (input >= 0) ? mixerGetInput(input) * 100.0f : 0;
+    if (input < 0)
+        return 0;
+
+    const mixerInput_t *limits = mixerInputs(input);
+    const float value = rcCommand[inputChannelIndex(input)] / 500.0f;
+
+    if (!isfinitef(value))
+        return 0;
+
+    return constrainf(value, limits->min / 1000.0f, limits->max / 1000.0f) * 100.0f;
 }
 
 bool baseModeFlapsDeployed(void)
@@ -134,15 +154,19 @@ void baseModeUpdate(void)
     const bool selected = baseModeRateSelected();
     const bool blocked = selected && baseModeFlapsDeployed();
 
-    // Tell the pilot once when the flaps take RATE away (three beeps), not on every update
-    if (blocked && !rateBlocked && ARMING_FLAG(ARMED)) {
-        beeperConfirmationBeeps(3);
-    }
+    const bool newlyBlocked = blocked && !rateBlocked;
     rateBlocked = blocked;
 
     if (selected && !blocked) {
         ENABLE_FLIGHT_MODE(RATE_MODE);
     } else {
         DISABLE_FLIGHT_MODE(RATE_MODE);
+    }
+
+    // Tell the pilot once when the flaps take RATE away (three beeps), not on every update. After
+    // the flag update: clearing RATE_MODE requests the one mode-change beep, and a confirmation
+    // beep request replaces the one before it.
+    if (newlyBlocked && ARMING_FLAG(ARMED)) {
+        beeperConfirmationBeeps(3);
     }
 }

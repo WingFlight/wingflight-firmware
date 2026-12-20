@@ -33,15 +33,21 @@ extern "C" {
 #include "pg/mixer.h"
 #include "pg/pg.h"
 
+#include "rx/rx.h"
+
 bool mockRateSwitch = false;
 bool IS_RC_MODE_ACTIVE(boxId_e boxId) { return boxId == BOXRATE && mockRateSwitch; }
 
-float mockInput[MIXER_INPUT_COUNT];
-float mixerGetInput(uint8_t index) { return mockInput[index]; }
+float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
-int confirmationBeeps = 0;
-void beeperConfirmationBeeps(uint8_t count) { confirmationBeeps += count; }
+// A confirmation beep request replaces the one before it (io/beeper.c): only the last one is heard
+int beepRequests = 0;
+int lastBeeps = 0;
+void beeperConfirmationBeeps(uint8_t count) { beepRequests++; lastBeeps = count; }
 }
+
+// AUX1 (CH5) command for a flap position, -1..1
+static void setFlap(float position) { rcCommand[4] = position * 500; }
 
 class BaseModeTest : public ::testing::Test {
   public:
@@ -51,11 +57,12 @@ class BaseModeTest : public ::testing::Test {
         for (int i = 0; i < MIXER_RULE_COUNT; i++) {
             *mixerRulesMutable(i) = {};
         }
-        for (int i = 0; i < MIXER_INPUT_COUNT; i++) {
-            mockInput[i] = 0;
+        for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
+            rcCommand[i] = 0;
         }
         mockRateSwitch = false;
-        confirmationBeeps = 0;
+        beepRequests = 0;
+        lastBeeps = 0;
         flightModeFlags = 0;
         armingFlags = 0;
     }
@@ -124,17 +131,17 @@ TEST_F(BaseModeTest, FlapsBlockRate)
     mockRateSwitch = true;
 
     // Retracted is the switch low (-100 %) by default, threshold 10 %
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = -1.0f;
+    setFlap(-1.0f);
     EXPECT_TRUE(rateFlown());
     EXPECT_FALSE(baseModeRateBlocked());
 
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = -0.85f;
+    setFlap(-0.85f);
     EXPECT_FALSE(rateFlown());
     EXPECT_TRUE(baseModeRateBlocked());
     EXPECT_TRUE(baseModeRateSelected());
 
     // Back up: RATE again
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = -0.95f;
+    setFlap(-0.95f);
     EXPECT_TRUE(rateFlown());
     EXPECT_FALSE(baseModeRateBlocked());
 }
@@ -144,16 +151,16 @@ TEST_F(BaseModeTest, RetractedPositionIsASetting)
     addFlapRule();
     mockRateSwitch = true;
     baseModeConfigMutable()->flap_retracted = 100;
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = 1.0f;
+    setFlap(1.0f);
     EXPECT_TRUE(rateFlown());
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = -1.0f;
+    setFlap(-1.0f);
     EXPECT_FALSE(rateFlown());
 }
 
 TEST_F(BaseModeTest, FlapsDontMatterInDamped)
 {
     addFlapRule();
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = 1.0f;
+    setFlap(1.0f);
     EXPECT_FALSE(rateFlown());
     EXPECT_FALSE(baseModeRateBlocked());
     EXPECT_TRUE(baseModeFlapsDeployed());
@@ -163,22 +170,37 @@ TEST_F(BaseModeTest, BeepsOnceWhenFlapsBlockRateArmed)
 {
     addFlapRule();
     mockRateSwitch = true;
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = 1.0f;
+    setFlap(1.0f);
 
-    // Disarmed: no extra beeps
+    // Disarmed: only the mode-change beep, no flap warning
     rateFlown();
-    EXPECT_EQ(confirmationBeeps, 0);
+    EXPECT_NE(lastBeeps, 3);
 
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = -1.0f;
+    setFlap(-1.0f);
     rateFlown();
     ENABLE_ARMING_FLAG(ARMED);
-    confirmationBeeps = 0;
+    beepRequests = 0;
 
-    // One beep for leaving RATE (every flight mode change beeps once, runtime_config.c), three
-    // more for the flaps blocking it, once
-    mockInput[MIXER_IN_RC_CHANNEL_AUX1] = 1.0f;
+    // Leaving RATE requests the one mode-change beep (runtime_config.c), and the flap warning
+    // after it, so the three beeps are what is heard
+    setFlap(1.0f);
+    rateFlown();
+    EXPECT_EQ(lastBeeps, 3);
+    const int requests = beepRequests;
+
+    // Once: staying blocked requests nothing more
     rateFlown();
     rateFlown();
-    rateFlown();
-    EXPECT_EQ(confirmationBeeps, 4);
+    EXPECT_EQ(beepRequests, requests);
+}
+
+// The interlock reads this frame's channel command within the input's limits
+TEST_F(BaseModeTest, FlapPositionFromChannelCommand)
+{
+    addFlapRule();
+    setFlap(0.4f);
+    EXPECT_FLOAT_EQ(baseModeFlapPosition(), 40.0f);
+
+    mixerInputsMutable(MIXER_IN_RC_CHANNEL_AUX1)->max = 200;
+    EXPECT_FLOAT_EQ(baseModeFlapPosition(), 20.0f);
 }

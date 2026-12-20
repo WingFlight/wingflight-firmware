@@ -954,6 +954,27 @@ TEST_F(PIDDamperTest, FullFeedforwardSwitchesWithoutStep)
     }
 }
 
+// B is RATE's: no derivative kick on a stick step in DAMPED, where the surface moves by the
+// throw alone; RATE keeps it
+TEST_F(PIDDamperTest, BoostOnlyInRate)
+{
+    setup(0, 0, 0);
+    mockPidProfile->pid[0].B = 100;
+    mockPidProfile->bterm_cutoff[0] = 30;
+    pidInit(mockPidProfile);
+    roll(0, 0, 10);
+    for (float v : roll(0.5f, 0, 50)) {
+        EXPECT_NEAR(v, mockThrow * 0.5f, 1e-6f);
+    }
+
+    setup(0, 0, 100);
+    mockPidProfile->pid[0].B = 100;
+    mockPidProfile->bterm_cutoff[0] = 30;
+    pidInit(mockPidProfile);
+    roll(0, 0, 10);
+    EXPECT_GT(fabsf(roll(0.5f, 0, 50)[0]), 1e-3f);
+}
+
 class PIDBaseModeITest : public PIDTestBase {
   public:
     void TearDown() override

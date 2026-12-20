@@ -146,12 +146,8 @@ float pidGetOutput(int axis)
     return pid.data[axis].pidSum;
 }
 
-// Exposes the same feedforward computation pidApplyMode1's F-term uses (pid.coef[axis].Kf is
-// otherwise file-static) -- lets a caller ask "what would stabilized flight command for this
-// axis at this rate, with no gyro correction at all" without duplicating Kf's derivation or
-// scale. See setpoint.c's getManualDeflection(), which uses this as MANUAL mode's whole output.
-// Deliberately NOT attenuated by throttle/GPS speed: MANUAL is a bail-out mode, and its
-// full-stick floor (MANUAL_MIN_THROW) must hold whatever the TPA/SPA curves do.
+// The F-term's surface command for a rate on this axis, without TPA/SPA attenuation and without
+// any gyro correction (pidAxisKf() in the base mode flown now). leveling.c's bench check uses it.
 float pidGetFeedforward(int axis, float rate)
 {
     return pidAxisKf(axis) * rate;
@@ -705,9 +701,12 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
     pidInitFilters(pidProfile);
     pidChangeProfile(pidProfile);
 
-    // Start in the base mode flown now, without a fade
-    for (int i = 0; i < PID_AXIS_COUNT; i++)
-        pid.rateBlend[i] = pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
+    // Start in the base mode flown now, without a fade: the same targets updateBaseModeWeights()
+    // fades towards
+    for (int i = 0; i < PID_AXIS_COUNT; i++) {
+        pid.rateBlend[i] = pidRateAxis(i) ? 1.0f : 0.0f;
+        pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
+    }
 }
 
 void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
@@ -1453,11 +1452,18 @@ static void pidApplyMode1(uint8_t axis)
 
   //// Feedforward Boost (FF Derivative)
 
+    // B is RATE's: it boosts the rate command's feedforward, so it differentiates the setpoint as
+    // RATE sees it (the throw path swapped back for the rate path, which leaves leveling and hold
+    // shaping in) and fades with rateBlend. Off in DAMPED, where the stick reaches the surface
+    // through the throw alone; not differentiating the blend itself, so a mode change adds no kick.
+    const float blend = pid.rateBlend[axis];
+    const float rateSetpoint = setpoint + (1.0f - blend) * (getSetpoint(axis) - getThrowSetpoint(axis));
+
     // Calculate B-term with bandwidth limit
-    const float bTerm = difFilterApply(&pid.btermFilter[axis], setpoint);
+    const float bTerm = difFilterApply(&pid.btermFilter[axis], rateSetpoint);
 
     // Calculate B-component
-    pid.data[axis].B = pid.coef[axis].Kb * atten * bTerm;
+    pid.data[axis].B = pid.coef[axis].Kb * atten * blend * bTerm;
 
 
   //// PID Sum

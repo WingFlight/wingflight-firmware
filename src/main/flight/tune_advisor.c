@@ -67,6 +67,7 @@
 #include "flight/pid.h"
 
 #include "pg/pid.h"
+#include "pg/rates.h"
 #endif
 
 #include "tune_advisor.h"
@@ -533,12 +534,15 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     h = hashBytes(h, pid->iterm_relax, sizeof(pid->iterm_relax));
     h = hashBytes(h, &pid->pid_mode, sizeof(pid->pid_mode));
     h = hashBytes(h, pid->gyro_cutoff, sizeof(pid->gyro_cutoff));
+    h = hashBytes(h, pidAxisConfigs(tune->pidProfile), sizeof(pidAxisConfig_t));
     tune->pidHash = h;
 
     h = 2166136261u;
     h = hashBytes(h, rate->rcRates, sizeof(rate->rcRates));
     h = hashBytes(h, rate->rcExpo, sizeof(rate->rcExpo));
     h = hashBytes(h, rate->sRates, sizeof(rate->sRates));
+    // RATE's feedforward is F % of the throw at the full-stick rate
+    h = hashBytes(h, throwConfigs(tune->rateProfile), sizeof(throwConfig_t));
     tune->rateHash = h;
 
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {

@@ -329,7 +329,9 @@ void setpointUpdate(void)
         SP[axis] += difFilterApply(&sp.boostFilter[axis], SP[axis]) * sp.boostGain[axis];
         DEBUG_AXIS(SETPOINT, axis, 4, SP[axis]);
 
-        sp.throwSetpoint[axis] = getSetpointFullRate(axis) * applyThrowExpo(axis, SP[axis]);
+        // The throw path takes the stick before the boost, as MANUAL does (getManualDeflection()):
+        // the boost is RATE's stick feel, and DAMPED moves the surface by exactly the throw
+        sp.throwSetpoint[axis] = getSetpointFullRate(axis) * applyThrowExpo(axis, sp.deflection[axis]);
         DEBUG_AXIS(SETPOINT, axis, 6, sp.throwSetpoint[axis]);
     }
 

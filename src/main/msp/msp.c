@@ -3704,6 +3704,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetLevelConfig(levelConfigsMutable(getCurrentPidProfileIndex()));
         resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
+        resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
         tuneAdvisorTuneChanged();
         break;
 
@@ -4965,7 +4966,9 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
         // Exact length, so a GET-format payload is refused. Throws and expo are clamped where
         // they are used, the axis settings on load (pidLoadProfile()).
-        if (dataSize != 16) {
+        // Refused while armed: these decide the base mode flown, the flap interlock and MANUAL's
+        // travel, which are set on the ground, not changed in flight.
+        if (dataSize != 16 || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -4983,6 +4986,7 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         for (int i = 0; i < 3; i++)
             axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
         pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
     }
 

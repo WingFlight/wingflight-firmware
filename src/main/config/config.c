@@ -353,6 +353,15 @@ static void validateAndFixConfig(void)
         removeModeActivationCondition(BOXTRADITIONAL);
     }
 
+    // A condition linked to a retired mode would follow a mode that never turns on, and the box
+    // lookups for it (CLI aux, MSP) find nothing: clear it too
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
+        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL) {
+            memset(mac, 0, sizeof(*mac));
+        }
+    }
+
 #if defined(USE_ESC_SENSOR)
     // Enable ESC_SENSOR when FBUS transport is available either from FBUS master
     // or from standalone S.Port master.
