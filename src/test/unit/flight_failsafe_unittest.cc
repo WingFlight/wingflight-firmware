@@ -398,6 +398,25 @@ TEST_F(FailsafeTest, ThrottleLowOnTheGroundJustDisarms)
     EXPECT_EQ(1, disarmCount);
 }
 
+TEST_F(FailsafeTest, FailsafeClearsTraditionalAndRestoresItOnRecovery)
+{
+    ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    armInFlight();
+    EXPECT_TRUE(FLIGHT_MODE(TRADITIONAL_MODE));
+
+    fly(FAILURE_MS + 100, false);
+    EXPECT_TRUE(FLIGHT_MODE(FAILSAFE_MODE));
+    EXPECT_FALSE(FLIGHT_MODE(TRADITIONAL_MODE));
+    EXPECT_FALSE(FLIGHT_MODE(RATE_MODE));
+
+    DISABLE_ARMING_FLAG(ARMED); // disarm() is a stub here
+    fly(RECOVERY_MS + 100, true);
+    fly(RECOVERY_MS + 100, true);
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
+    EXPECT_FALSE(FLIGHT_MODE(FAILSAFE_MODE));
+    EXPECT_TRUE(FLIGHT_MODE(TRADITIONAL_MODE));
+}
+
 TEST_F(FailsafeTest, KillSwitchDisarmsAtOnce)
 {
     failsafeConfigMutable()->failsafe_switch_mode = FAILSAFE_SWITCH_MODE_KILL;

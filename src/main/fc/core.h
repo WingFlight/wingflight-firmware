@@ -49,7 +49,6 @@ void tryArm(void);
 
 bool processRx(timeUs_t currentTimeUs);
 void processRxModes(timeUs_t currentTimeUs);
-void updateRateModeFlags(void);
 void updateArmingStatus(void);
 bool isRearmGraceActive(void);
 

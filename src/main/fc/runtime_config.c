@@ -114,6 +114,28 @@ uint16_t disableFlightMode(flightModeFlags_e mask)
     return flightModeFlags;
 }
 
+// Derives the plain-rate base flags from the other flight modes. Also called
+// from failsafeUpdateState() because failsafe changes FAILSAFE_MODE/RTH_MODE
+// outside the RX task, and PID must not keep masking I under a safety mode
+// until the next RX pass.
+void updateRateModeFlags(bool rateSelected)
+{
+    // TRADITIONAL is the default stabilized feel in plain rate flight (I-term output zeroed);
+    // BOXRATE opts into the I-term instead. Leveling, hold, trainer, GPS and failsafe modes need
+    // the I-term to hold attitude, so they suppress both flags. PASSTHROUGH and MANUAL bypass the
+    // PID, so the base flag stays stable there rather than causing needless mode callouts.
+    if (isTraditionalModeActive(rateSelected, flightModeFlags)) {
+        ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    } else {
+        DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
+    }
+    if (isRateModeActive(rateSelected, flightModeFlags)) {
+        ENABLE_FLIGHT_MODE(RATE_MODE);
+    } else {
+        DISABLE_FLIGHT_MODE(RATE_MODE);
+    }
+}
+
 bool sensors(uint32_t mask)
 {
     return enabledSensors & mask;
