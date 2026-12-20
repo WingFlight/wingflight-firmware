@@ -95,7 +95,7 @@
 // gives up first: the frozen axes go back to tracking (rate mode) and stay there until the
 // aircraft has actually stopped turning (no HOLD_SETTLE_MAX_S cap, which would re-freeze mid-turn
 // and lose it again a moment later). The correction it was commanding fades out over
-// HOLD_LOST_FADE_S instead of dropping in one step.
+// HOLD_LOST_FADE_S instead of dropping in one step, or at once when the pilot takes that axis.
 #define HOLD_LOST_ERROR_DEG  90.0f
 #define HOLD_LOST_FADE_S     0.3f
 
@@ -228,10 +228,15 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
                 hold->FadeTime[i] = fmaxf(0.0f, hold->FadeTime[i] - dT);
             }
 
-            if (hold->Free[i] || fabsf(getDeflection(i)) > hold->Deadband) {
+            const bool stickOut = fabsf(getDeflection(i)) > hold->Deadband;
+            if (hold->Free[i] || stickOut) {
                 hold->Tracking[i] = true;
                 hold->SettleTime[i] = 0.0f;
                 hold->Lost[i] = false;
+                // The pilot has this axis: a lost target's fading correction would oppose them
+                if (stickOut) {
+                    hold->FadeTime[i] = 0.0f;
+                }
             } else if (hold->Tracking[i]) {
                 hold->SettleTime[i] += dT;
 
@@ -280,9 +285,18 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         }
 
         // Target lost (see HOLD_LOST_ERROR_DEG): the error is a single rotation of
-        // 2 * acos(w), so this is error > HOLD_LOST_ERROR_DEG. Caught long before 180 degrees,
-        // since the aircraft turns far less than that in one loop.
-        if (qError.w < cos_approx(DEGREES_TO_RADIANS(HOLD_LOST_ERROR_DEG / 2.0f))) {
+        // 2 * asin(|vector part|), so this is error > HOLD_LOST_ERROR_DEG. Caught long before
+        // 180 degrees, since the aircraft turns far less than that in one loop. Frozen axes only:
+        // an axis the pilot has just taken still has its old error in qTarget this loop (it is
+        // closed below), and that must not count against the axes still holding.
+        float frozenErrorSq = 0.0f;
+        const float qErrorAxis[3] = { qError.x, qError.y, qError.z };
+        for (int i = 0; i < 3; i++) {
+            if (!hold->Tracking[i]) {
+                frozenErrorSq += sq(qErrorAxis[i]);
+            }
+        }
+        if (frozenErrorSq > sq(sin_approx(DEGREES_TO_RADIANS(HOLD_LOST_ERROR_DEG / 2.0f)))) {
             int lostAxis = -1;
             for (int i = 0; i < 3; i++) {
                 if (!hold->Tracking[i]) {
