@@ -135,7 +135,7 @@ class ManualDeflectionTest : public ::testing::Test {
     void setThrow(uint8_t stickThrow, uint8_t expo)
     {
         throwConfigs_SystemArray[0].stick_throw[0] = stickThrow;
-        throwConfigs_SystemArray[0].throw_expo[0] = expo;
+        controlRateProfile.rcExpo[0] = expo;
     }
     // Hold the stick at `stick` until the setpoint settles
     void hold(float stick, float rate, float kf)

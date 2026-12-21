@@ -540,7 +540,6 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     h = 2166136261u;
     h = hashBytes(h, rate->rcRates, sizeof(rate->rcRates));
     h = hashBytes(h, rate->rcExpo, sizeof(rate->rcExpo));
-    h = hashBytes(h, rate->sRates, sizeof(rate->sRates));
     // RATE's feedforward is F % of the throw at the full-stick rate
     h = hashBytes(h, throwConfigs(tune->rateProfile), sizeof(throwConfig_t));
     tune->rateHash = h;
