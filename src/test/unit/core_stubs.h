@@ -35,14 +35,13 @@ extern "C" {
 #include "fc/rc_controls.h"
 #include "flight/airborne.h"
 #include "flight/atthold.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/position.h"
 #include "flight/servos.h"
 #include "flight/setpoint.h"
-#include "flight/trim_monitor.h"
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "io/beeper.h"
@@ -108,14 +107,13 @@ void writeEEPROMDelayed(int) {}
 
 // Wingflight-only callees of core.c
 void attHoldSetState(bool) {}
-void autoTrimUpdate(void) {}
+void trimCaptureUpdate(timeUs_t) {}
 float getAltitude(void) { return 0; }
 float getThrottle(void) { return 0; }
 bool gpsIsEnabled(void) { return false; }
 bool gyroOverflowDetected(void) { return false; }
 bool mixerStabilizationBypassed(void) { return false; }
 float pidGetDT(void) { return 0.001f; }
-void trimMonitorUpdate(float) {}
 void tvHoldSetState(bool) {}
 void tvPidController(timeUs_t) {}
 void tvPidReset(void) {}

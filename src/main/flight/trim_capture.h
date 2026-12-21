@@ -15,16 +15,24 @@
  * along with this software. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#pragma once
 
-#include "types.h"
-#include "platform.h"
+#include <stdbool.h>
 
-#ifdef USE_SERVOS
+#include "common/time.h"
 
-#include "pg/pg_ids.h"
-#include "pg/servo_trim.h"
+// Reported in telemetry (TELEM_STATUS_TRIM_CAPTURE_SHIFT): the radio Lua decodes these values.
+typedef enum {
+    TRIM_CAPTURE_IDLE = 0,
+    TRIM_CAPTURE_CAPTURING = 1,
+    TRIM_CAPTURE_CAPTURED = 2,
+} trimCaptureState_e;
 
-// Zero-filled by default: no trim.
-PG_REGISTER_ARRAY(servoTrim_t, MAX_SUPPORTED_SERVOS, servoTrims, PG_SERVO_TRIMS, 1);
+// In-flight trim capture, run once per RX frame after updateRcCommands()/baseModeUpdate().
+void trimCaptureUpdate(timeUs_t currentTimeUs);
 
-#endif
+trimCaptureState_e trimCaptureGetState(void);
+
+// Captured trim offset for an axis in RC channel microseconds, relative to rc_center.
+// Zero until a capture has succeeded; RAM only, cleared by a restart.
+float trimCaptureGetChannelOffsetUs(int axis);

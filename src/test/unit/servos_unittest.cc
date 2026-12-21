@@ -34,13 +34,11 @@ extern "C" {
 #include "pg/bus_servo.h"
 #include "pg/mixer.h"
 #include "pg/servo_curve.h"
-#include "pg/servo_trim.h"
 #include "pg/servos.h"
 
 servoParam_t servoParams_SystemArray[MAX_SUPPORTED_SERVOS];
 servoConfig_t servoConfig_System;
 servoCurve_t servoCurves_SystemArray[MAX_SUPPORTED_SERVOS];
-servoTrim_t servoTrims_SystemArray[MAX_SUPPORTED_SERVOS];
 mixerRule_t mixerRules_SystemArray[MIXER_RULE_COUNT];
 mixerInput_t mixerInputs_SystemArray[MIXER_INPUT_COUNT];
 
@@ -77,7 +75,6 @@ protected:
     {
         memset(&servoConfig_System, 0, sizeof(servoConfig_System));
         memset(servoCurves_SystemArray, 0, sizeof(servoCurves_SystemArray));
-        memset(servoTrims_SystemArray, 0, sizeof(servoTrims_SystemArray));
         memset(mixerRules_SystemArray, 0, sizeof(mixerRules_SystemArray));
         memset(mixerInputs_SystemArray, 0, sizeof(mixerInputs_SystemArray));
         memset(mixerOutput, 0, sizeof(mixerOutput));
@@ -192,14 +189,13 @@ TEST_F(ServosTest, EveryServoHasTheSameSignalRange)
     EXPECT_EQ(1900, getServoOutput(5));
 }
 
-TEST_F(ServosTest, ReverseTrimAndSpeedApplyToBusOnlyServos)
+TEST_F(ServosTest, ReverseAndSpeedApplyToBusOnlyServos)
 {
     start(2, 12);
     servoParamsMutable(7)->flags = SERVO_FLAG_REVERSED;
-    setServoSavedTrim(7, 40);
     setMixer(7, 0.5f);
     servoUpdate();
-    EXPECT_FLOAT_EQ(1500.0f - 250.0f + 40.0f, getServoOutputFloat(7));
+    EXPECT_FLOAT_EQ(1500.0f - 250.0f, getServoOutputFloat(7));
 
     // 1200 * dt / speed per loop: speed 600 at 1kHz is 0.002 of full travel
     servoParamsMutable(8)->speed = 600;

@@ -98,6 +98,7 @@
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
 #include "flight/tune_advisor.h"
+#include "flight/base_mode.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -116,6 +117,7 @@
 #include "msp/msp_protocol_v2_common.h"
 #include "msp/msp_serial.h"
 
+#include "pg/base_mode.h"
 #include "pg/beeper.h"
 #include "pg/board.h"
 #include "pg/dyn_notch.h"
@@ -1103,25 +1105,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         }
         break;
 
-    case MSP_SERVO_TRIM:
-        // U8 count, then one S16 per servo of the live, runtime-only trim in us from
-        // continuous SERVO_TRIM_* adjustments (never saved), then one S16 per servo of
-        // the saved trim (servoTrims PG, from stepped SERVO_TRIM_* and AUTO TRIM). The
-        // saved block is appended so a client that only reads the runtime block still
-        // works.
-        {
-            const uint8_t count = getServoCount();
-
-            sbufWriteU8(dst, count);
-            for (int i = 0; i < count; i++) {
-                sbufWriteU16(dst, (int16_t)lrintf(getServoRuntimeTrim(i)));
-            }
-            for (int i = 0; i < count; i++) {
-                sbufWriteU16(dst, (int16_t)getServoSavedTrim(i));
-            }
-        }
-        break;
-
     case MSP_SERVO_CURVES:
         sbufWriteU8(dst, getServoCount());
 
@@ -1488,6 +1471,32 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         break;
     }
 #endif
+
+    case MSP2_WING_BASE_MODE_CONFIG: {
+        const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
+        const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
+        const float flapPosition = baseModeFlapPosition();
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, baseModeConfig()->rate_default);
+        sbufWriteU8(dst, baseModeConfig()->flap_channel);
+        sbufWriteU8(dst, (uint8_t)baseModeConfig()->flap_retracted);
+        sbufWriteU8(dst, baseModeConfig()->flap_threshold);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, throws->stick_throw[i]);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, throws->throw_expo[i]);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, axisConfig->gyro_authority[i]);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
+        sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
+                         (baseModeRateSelected() ? BIT(1) : 0) |
+                         (baseModeRateBlocked() ? BIT(2) : 0) |
+                         (baseModeFlapsDeployed() ? BIT(3) : 0) |
+                         (baseModeFlapInput() >= 0 ? BIT(4) : 0));
+        sbufWriteU8(dst, (uint8_t)(int8_t)constrain(lrintf(flapPosition), -100, 100));
+        break;
+    }
 
 #ifdef USE_SRXL2_ESC
     case MSP2_WING_SRXL2_ESC_CONFIG:
@@ -3338,7 +3347,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             currentPidProfile->pid[i].P = sbufReadU16(src);
             currentPidProfile->pid[i].I = sbufReadU16(src);
             currentPidProfile->pid[i].D = sbufReadU16(src);
-            currentPidProfile->pid[i].F = constrain(sbufReadU16(src), PID_F_GAIN_MIN, PID_GAIN_MAX);
+            currentPidProfile->pid[i].F = constrain(sbufReadU16(src), PID_F_GAIN_MIN, PID_F_GAIN_MAX);
         }
         if (sbufBytesRemaining(src) >= 6) {
             for (int i = 0; i < PID_AXIS_COUNT; i++) {
@@ -3617,21 +3626,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
     }
 
-    case MSP2_WING_SET_SERVO_TRIM: {
-        // U8 servo, S16 saved trim in us. Limited to SERVO_TRIM_LIMIT_PERCENT of the
-        // servo's scale, like every other way of setting it. Never changes the center.
-        if (dataSize != 3) {
-            return MSP_RESULT_ERROR;
-        }
-        const uint8_t servo = sbufReadU8(src);
-        const int16_t trim = sbufReadU16(src);
-        if (servo >= MAX_SUPPORTED_SERVOS) {
-            return MSP_RESULT_ERROR;
-        }
-        setServoSavedTrim(servo, trim);
-        break;
-    }
-
 #ifdef USE_SERVOS
     case MSP2_WING_SET_SERVO_NAME: {
         // U8 servo, then up to SERVO_NAME_LENGTH bytes of name (none clears it)
@@ -3676,6 +3670,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetLevelConfig(levelConfigsMutable(getCurrentPidProfileIndex()));
         resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
+        resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
         tuneAdvisorTuneChanged();
         break;
 
@@ -4932,6 +4927,34 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         fbusSensorInitForwarding();
         break;
 #endif
+
+    case MSP2_WING_SET_BASE_MODE_CONFIG: {
+        // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
+        // Exact length, so a GET-format payload is refused. Throws and expo are clamped where
+        // they are used, the axis settings on load (pidLoadProfile()).
+        // Refused while armed: these decide the base mode flown, the flap interlock and MANUAL's
+        // travel, which are set on the ground, not changed in flight.
+        if (dataSize != 16 || ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+        throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
+        pidAxisConfig_t *axisConfig = pidAxisConfigsMutable(getCurrentPidProfileIndex());
+        baseModeConfigMutable()->rate_default = sbufReadU8(src) ? 1 : 0;
+        baseModeConfigMutable()->flap_channel = sbufReadU8(src);
+        baseModeConfigMutable()->flap_retracted = constrain((int8_t)sbufReadU8(src), -100, 100);
+        baseModeConfigMutable()->flap_threshold = constrain(sbufReadU8(src), FLAP_THRESHOLD_MIN, FLAP_THRESHOLD_MAX);
+        for (int i = 0; i < 3; i++)
+            throws->stick_throw[i] = constrain(sbufReadU8(src), STICK_THROW_MIN, STICK_THROW_MAX);
+        for (int i = 0; i < 3; i++)
+            throws->throw_expo[i] = MIN(sbufReadU8(src), THROW_EXPO_MAX);
+        for (int i = 0; i < 3; i++)
+            axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
+        for (int i = 0; i < 3; i++)
+            axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
+        pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
+        break;
+    }
 
 #ifdef USE_SRXL2_ESC
     case MSP2_WING_SET_SRXL2_ESC_CONFIG: {

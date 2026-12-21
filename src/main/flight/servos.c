@@ -45,7 +45,6 @@
 
 #include "pg/servos.h"
 #include "pg/servo_curve.h"
-#include "pg/servo_trim.h"
 #include "pg/bus_servo.h"
 
 #include "rx/rx.h"
@@ -75,190 +74,20 @@ static timeMs_t servoOverrideExpiryMs[MAX_SUPPORTED_SERVOS];
 static bool     servoOverrideTimed[MAX_SUPPORTED_SERVOS];
 
 // Servo probe (MSP2_WING_SET_SERVO_PROBE): holds a servo at mid + offset us,
-// bypassing the mixer, scale, reverse, speed, trim, curves and the min/max travel
+// bypassing the mixer, scale, reverse, speed, curves and the min/max travel
 // limits, so a setup tool can find the mechanical end stops without widening the
 // stored limits. Only the signal range applies. Always has a timeout.
 static int16_t  servoProbeOffset[MAX_SUPPORTED_SERVOS];
 static timeMs_t servoProbeExpiryMs[MAX_SUPPORTED_SERVOS];
 static bool     servoProbeActive[MAX_SUPPORTED_SERVOS];
 
-static FAST_DATA_ZERO_INIT float        servoRuntimeAxisTrim[3]; // runtime-only (continuous mode) axis trim in µs, never saved
-static FAST_DATA_ZERO_INIT float        servoRuntimeTrim[MAX_SUPPORTED_SERVOS]; // the above, resolved per servo
-
 static FAST_DATA_ZERO_INIT timerChannel_t servoChannel[MAX_SUPPORTED_SERVOS];
 
-
-/*
- * Which way a stabilized axis's trim moves a servo: 0 if no mixer rule feeds that
- * servo from the axis (or the servo's output isn't in use), otherwise +1 or -1.
- *
- * mixerUpdateRules() scales the raw stabilized value by the axis input's rate
- * (mixer.input[src] * mixerInputs(src)->rate) before any rule sees it, so a
- * negative rate -- the per-axis "Invert" setting -- flips every rule fed by
- * this axis the same way a negative weight would. Three independent things can
- * flip a servo's direction relative to the stabilized axis: that Invert/rate
- * sign, a negative mixer rule weight (e.g. paired aileron servos driven from
- * the same input with opposite-signed weights instead of a flag), and the
- * per-servo SERVO_FLAG_REVERSED flag (servoUpdate() negates pos before applying
- * rpos/rneg/mid). All three must be folded into the trim direction so it stays
- * coordinated with other servos sharing the same axis, regardless of which
- * mechanism reverses which servo.
- */
 // Whether a servo is sent anywhere: on a PWM output, a bus channel, or both.
 bool isServoOutputInUse(uint8_t servo)
 {
     return servo < servoCount;
 }
-
-static int axisTrimDirection(int axis, int servo)
-{
-    // A servo whose output isn't used would only hold the axis back at its trim limit.
-    if (!isServoOutputInUse(servo))
-        return 0;
-
-    static const uint8_t axisInput[3] = {
-        MIXER_IN_STABILIZED_ROLL, MIXER_IN_STABILIZED_PITCH, MIXER_IN_STABILIZED_YAW,
-    };
-
-    const bool rateReversed = mixerInputs(axisInput[axis])->rate < 0;
-
-    for (int r = 0; r < MIXER_RULE_COUNT; r++) {
-        const mixerRule_t *rule = mixerRules(r);
-        if (rule->oper && rule->output == mixerServoOutputIndex(servo) &&
-            rule->input == axisInput[axis]) {
-            const bool flagReversed = servoParams(servo)->flags & SERVO_FLAG_REVERSED;
-            const bool weightReversed = (rule->weight != 0 ? rule->weight : rule->weightNeg) < 0;
-            return (rateReversed != (flagReversed != weightReversed)) ? -1 : 1;
-        }
-    }
-    return 0;
-}
-// Largest trim, saved and runtime together, as a share of the servo's scale.
-static int servoTrimLimit(uint8_t servo)
-{
-    const servoParam_t *param = servoParams(servo);
-    return MAX(param->rneg, param->rpos) * SERVO_TRIM_LIMIT_PERCENT / 100;
-}
-
-/*
- * Saved trim (servoTrims PG), added at the output on top of the center. Trimming
- * never changes servoParams()->mid, so the center and the min/max end stops set on
- * the bench stay where they were put, and the trim can be cleared or moved into the
- * center on purpose from the configurator. Stepped SERVO_TRIM_* adjustments and AUTO
- * TRIM write it; it is saved like any other live-adjusted value (on disarm).
- */
-int getServoSavedTrim(uint8_t servo)
-{
-    return servoTrims(servo)->trim;
-}
-
-void setServoSavedTrim(uint8_t servo, int value)
-{
-    const int limit = servoTrimLimit(servo);
-    servoTrimsMutable(servo)->trim = constrain(value, -limit, limit);
-}
-
-/*
- * The stepped SERVO_TRIM_* value of an axis: the saved trim of the first servo the
- * axis moves, in the axis's direction. It is absolute (0 = no trim), so it reads
- * the same before and after a save or a reboot.
- */
-static int getServoAxisSavedTrim(int axis)
-{
-    for (int s = 0; s < MAX_SUPPORTED_SERVOS; s++) {
-        const int dir = axisTrimDirection(axis, s);
-        if (dir)
-            return dir * getServoSavedTrim(s);
-    }
-    return 0;
-}
-
-/*
- * Move the saved trim of every servo fed by the axis by the change in the axis
- * value, each in its own direction, so servos sharing the axis stay coordinated.
- * The change is cut to what every one of them can still take, so the axis stops
- * as a whole when the first servo reaches its trim limit, instead of the others
- * carrying on and pulling a shared surface (e.g. two ailerons) out of line.
- */
-static void setServoAxisSavedTrim(int axis, int value)
-{
-    int delta = value - getServoAxisSavedTrim(axis);
-
-    for (int s = 0; s < MAX_SUPPORTED_SERVOS && delta; s++) {
-        const int dir = axisTrimDirection(axis, s);
-        if (dir) {
-            const int limit = servoTrimLimit(s);
-            const int trim = getServoSavedTrim(s);
-            // Room left for this servo's trim to move in its own direction (never
-            // negative, so a trim already past its limit can still come back).
-            const int up = MAX(0, limit - trim);
-            const int down = MAX(0, limit + trim);
-            delta = (dir > 0) ? constrain(delta, -down, up) : constrain(delta, -up, down);
-        }
-    }
-
-    if (delta == 0)
-        return;
-
-    for (int s = 0; s < MAX_SUPPORTED_SERVOS; s++) {
-        const int dir = axisTrimDirection(axis, s);
-        if (dir)
-            setServoSavedTrim(s, getServoSavedTrim(s) + dir * delta);
-    }
-}
-
-/*
- * Runtime-only axis trim, for the continuous ("Absolute") adjustment mode where a
- * pot/channel position IS the trim. It is added at the servo output on top of the
- * saved trim and is never saved, so:
- *  - the pot can't apply itself again on top of its own saved result after every
- *    reboot (or save), walking the trim away;
- *  - a bad channel reading (e.g. a channel that isn't valid yet at boot) can move a
- *    surface by at most SERVO_TRIM_LIMIT_PERCENT of the servo's scale, and leaves
- *    nothing behind once the reading is fixed.
- * It starts from zero at boot and follows the pot. The per-servo values are worked
- * out from the mixer rules as they are when the pot moves.
- */
-int getServoAxisRuntimeTrim(int axis)
-{
-    return lrintf(servoRuntimeAxisTrim[axis]);
-}
-
-void setServoAxisRuntimeTrim(int axis, int value)
-{
-    servoRuntimeAxisTrim[axis] = value;
-
-    for (int s = 0; s < MAX_SUPPORTED_SERVOS; s++) {
-        float sum = 0;
-        for (int a = 0; a < 3; a++) {
-            sum += axisTrimDirection(a, s) * servoRuntimeAxisTrim[a];
-        }
-        servoRuntimeTrim[s] = sum;
-    }
-}
-
-// The runtime trim alone, limited to its share of the servo's scale.
-float getServoRuntimeTrim(uint8_t servo)
-{
-    const float limit = servoTrimLimit(servo);
-    return constrainf(servoRuntimeTrim[servo], -limit, limit);
-}
-
-// What is actually added to the output: saved and runtime trim, limited together.
-float getServoTrim(uint8_t servo)
-{
-    const float limit = servoTrimLimit(servo);
-    return constrainf(getServoSavedTrim(servo) + servoRuntimeTrim[servo], -limit, limit);
-}
-
-int get_ADJUSTMENT_SERVO_TRIM_ROLL(void)    { return getServoAxisSavedTrim(0); }
-void set_ADJUSTMENT_SERVO_TRIM_ROLL(int v)  { setServoAxisSavedTrim(0, v); }
-
-int get_ADJUSTMENT_SERVO_TRIM_PITCH(void)   { return getServoAxisSavedTrim(1); }
-void set_ADJUSTMENT_SERVO_TRIM_PITCH(int v) { setServoAxisSavedTrim(1, v); }
-
-int get_ADJUSTMENT_SERVO_TRIM_YAW(void)     { return getServoAxisSavedTrim(2); }
-void set_ADJUSTMENT_SERVO_TRIM_YAW(int v)   { setServoAxisSavedTrim(2, v); }
 
 uint8_t getServoCount(void)
 {
@@ -647,8 +476,7 @@ void servoUpdate(void)
 
         float scale = (pos > 0) ? servo->rpos : servo->rneg;
 
-        // The trim (saved + runtime) shifts the whole output but stays inside the servo's travel limits.
-        pos = limitTravel(i, scale * pos + getServoTrim(i), servoTravelMin(i), servoTravelMax(i));
+        pos = limitTravel(i, scale * pos, servoTravelMin(i), servoTravelMax(i));
         pos = servo->mid + pos;
 
         servoSetOutput(i, pos);

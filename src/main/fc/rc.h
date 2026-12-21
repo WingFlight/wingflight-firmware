@@ -58,6 +58,18 @@ void updateRcCommands(void);
 
 float getRcDeflection(int axis);
 
+// Deflection of a channel offset in us from rc_center, with the same deadband and range as
+// getRcDeflection(). Zero for a non-stick channel or an invalid axis.
+float rcOffsetDeflection(int axis, float offsetUs);
+
+// Channel trim offset captured by flight/trim_capture.c, in deflection units (same sign as
+// getRcDeflection()).
+float getRcTrimDeflection(int axis);
+
+// Stick deflection with the captured trim offset removed: what the control law (setpoint,
+// snap/iterm stick checks, gain curve) uses, so a radio trim is not read as a stick command.
+float getRcControlDeflection(int axis);
+
 float getThrottle(void);
 
 static inline float getThrottleCommand(void) { return getThrottle() * 1000; }

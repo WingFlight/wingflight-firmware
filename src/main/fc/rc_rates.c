@@ -210,5 +210,6 @@ INIT_CODE void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_
         dstControlRateProfileIndex != srcControlRateProfileIndex)
     {
         memcpy(controlRateProfilesMutable(dstControlRateProfileIndex), controlRateProfiles(srcControlRateProfileIndex), sizeof(controlRateConfig_t));
+        memcpy(throwConfigsMutable(dstControlRateProfileIndex), throwConfigs(srcControlRateProfileIndex), sizeof(throwConfig_t));
     }
 }

@@ -151,7 +151,6 @@ cli_unittest_SRC := \
 		$(USER_DIR)/pg/rx.c \
 		$(USER_DIR)/pg/serial.c \
 		$(USER_DIR)/pg/servo_name.c \
-		$(USER_DIR)/pg/servo_trim.c \
 		$(USER_DIR)/pg/servos.c \
 		$(USER_DIR)/pg/system.c \
 		$(USER_DIR)/pg/pg.c
@@ -420,6 +419,10 @@ airborne_unittest_SRC := \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/airborne.c
 
+hold_engine_unittest_SRC := \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/hold_engine.c
+
 servos_unittest_SRC := \
         $(USER_DIR)/common/curve.c \
         $(USER_DIR)/common/maths.c \
@@ -463,12 +466,6 @@ crsf_sniffer_unittest_SRC := \
 crsf_sniffer_unittest_DEFINES := \
         USE_CRSF_SENSORS= \
         USE_CRSF_SNIFFER=
-
-trim_monitor_unittest_SRC := \
-        $(USER_DIR)/flight/trim_monitor.c
-
-trim_monitor_unittest_DEFINES := \
-        USE_SERVOS=
 
 tune_advisor_unittest_DEFINES := \
         USE_TUNE_ADVISOR=
@@ -576,6 +573,15 @@ rc_modes_unittest_SRC := \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/common/bitarray.c \
 		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+base_mode_unittest_SRC := \
+		$(USER_DIR)/flight/base_mode.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/base_mode.c \
+		$(USER_DIR)/pg/mixer.c \
 		$(USER_DIR)/pg/pg.c \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c

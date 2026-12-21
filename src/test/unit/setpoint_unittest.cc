@@ -24,6 +24,10 @@ float applyRatesCurve(const int, float rcCommandf) { return rcCommandf * fullSti
 static float feedforwardGain = 0.0f;
 float pidGetFeedforward(int, float rate) { return feedforwardGain * rate; }
 
+// Throws of rate profile 0
+throwConfig_t throwConfigs_SystemArray[CONTROL_RATE_PROFILE_COUNT];
+uint8_t getCurrentControlRateProfileIndex(void) { return 0; }
+
 // Flight detection is tested in airborne_unittest.
 void airborneInit(void) {}
 void airborneUpdate(const float *) {}
@@ -40,6 +44,8 @@ class MockInterface {
 
 extern "C" {
 float getRcDeflection(int axis) { return g_mock->getRcDeflection(axis); }
+float getRcControlDeflection(int axis) { return g_mock->getRcDeflection(axis); }
+float getRcTrimDeflection(int axis) { (void)axis; return 0.0f; }
 }
 
 // Mocked variables
@@ -117,6 +123,7 @@ class ManualDeflectionTest : public ::testing::Test {
     {
         g_mock = &mock;
         controlRateProfile = {};
+        setThrow(50, 0);
         setpointInit();
     }
     void TearDown() override
@@ -125,8 +132,13 @@ class ManualDeflectionTest : public ::testing::Test {
         fullStickRate = 1.0f;
         feedforwardGain = 0.0f;
     }
-    // MANUAL roll output with the stick held at `stick` until the setpoint settles
-    float manualAt(float stick, float rate, float kf)
+    void setThrow(uint8_t stickThrow, uint8_t expo)
+    {
+        throwConfigs_SystemArray[0].stick_throw[0] = stickThrow;
+        throwConfigs_SystemArray[0].throw_expo[0] = expo;
+    }
+    // Hold the stick at `stick` until the setpoint settles
+    void hold(float stick, float rate, float kf)
     {
         fullStickRate = rate;
         feedforwardGain = kf;
@@ -136,32 +148,67 @@ class ManualDeflectionTest : public ::testing::Test {
             setpointUpdate();
         }
         EXPECT_NEAR(getDeflection(0), stick, 1e-3f);
+    }
+    // MANUAL roll output with the stick held at `stick`
+    float manualAt(float stick, float rate, float kf)
+    {
+        hold(stick, rate, kf);
         return getManualDeflection(0);
     }
     StrictMock<MockInterface> mock;
 };
 
-TEST_F(ManualDeflectionTest, FollowsFeedforwardAboveFloor)
+TEST_F(ManualDeflectionTest, FollowsThrow)
 {
-    // F 80 (Kf 0.002) at 250 deg/s: 0.5 travel at full stick, linear below it
+    // Throw 50 %, no expo: 0.5 travel at full stick, linear below it
     EXPECT_NEAR(manualAt(1.0f, 250, 0.002f), 0.5f, 1e-3f);
     EXPECT_NEAR(manualAt(0.5f, 250, 0.002f), 0.25f, 1e-3f);
 }
 
-TEST_F(ManualDeflectionTest, FullStickThrowIsFloored)
+TEST_F(ManualDeflectionTest, IndependentOfRatesAndF)
 {
-    // F 50 at rc_rate 1 (5 deg/s) would give 0.006 travel
-    EXPECT_NEAR(manualAt(1.0f, 5, 0.00125f), 0.30f, 1e-3f);
-    EXPECT_NEAR(manualAt(0.5f, 5, 0.00125f), 0.15f, 1e-3f);
+    // Neither the rates nor F change MANUAL's travel any more
+    for (float rate : { 0.0f, 5.0f, 250.0f, 800.0f }) {
+        for (float kf : { 0.0f, 0.00125f, 0.005f }) {
+            EXPECT_NEAR(manualAt(1.0f, rate, kf), 0.5f, 1e-3f);
+        }
+    }
 }
 
-TEST_F(ManualDeflectionTest, ZeroGainOrRateStillMoves)
+TEST_F(ManualDeflectionTest, ExpoShapesBelowFullStick)
 {
-    EXPECT_NEAR(manualAt(1.0f, 250, 0), 0.30f, 1e-3f);
-    EXPECT_NEAR(manualAt(1.0f, 0, 0.002f), 0.30f, 1e-3f);
+    setThrow(80, 100);
+    EXPECT_NEAR(manualAt(1.0f, 250, 0), 0.8f, 1e-3f);
+    EXPECT_NEAR(manualAt(0.5f, 250, 0), 0.8f * 0.125f, 1e-3f);
+    setThrow(80, 50);
+    EXPECT_NEAR(manualAt(0.5f, 250, 0), 0.8f * (0.25f + 0.0625f), 1e-3f);
+}
+
+TEST_F(ManualDeflectionTest, ThrowIsClamped)
+{
+    setThrow(0, 0);
+    EXPECT_NEAR(manualAt(1.0f, 250, 0), STICK_THROW_MIN * 0.01f, 1e-3f);
+    setThrow(250, 0);
+    EXPECT_NEAR(manualAt(1.0f, 250, 0), 1.0f, 1e-3f);
 }
 
 TEST_F(ManualDeflectionTest, KeepsStickSign)
 {
-    EXPECT_NEAR(manualAt(-1.0f, 5, 0.00125f), -0.30f, 1e-3f);
+    EXPECT_NEAR(manualAt(-1.0f, 5, 0.00125f), -0.5f, 1e-3f);
+}
+
+// DAMPED's stick setpoint: the throw shape at the full-stick rate, so Kf = throw / full rate
+// turns it back into the throw
+TEST_F(ManualDeflectionTest, ThrowSetpointIsShapeAtFullRate)
+{
+    setThrow(50, 100);
+    hold(0.5f, 300, 0);
+    EXPECT_NEAR(getThrowSetpoint(0), 300 * 0.125f, 1e-2f);
+    EXPECT_NEAR(getSetpointFullRate(0), 300, 1e-3f);
+    EXPECT_NEAR(getStickThrow(0), 0.5f, 1e-6f);
+
+    // rc_rate 0: the full rate is floored, so the throw path keeps a scale
+    hold(1.0f, 0, 0);
+    EXPECT_GT(getSetpointFullRate(0), 0);
+    EXPECT_NEAR(getThrowSetpoint(0) * getStickThrow(0) / getSetpointFullRate(0), 0.5f, 1e-3f);
 }

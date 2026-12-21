@@ -75,8 +75,9 @@ typedef enum {
     BOXUSER4,
     BOXAUTOHOVER,       // reserved (AUTO HOVER removed) -- kept to avoid renumbering later ids
     BOXMANUAL,          // MANUAL (was named GYRO OFF): same rates/expo curve as stabilised flight, but no gyro correction
-    BOXAUTOTRIM,        // AUTO TRIM: while armed, captures actual servo output over a fixed window
-                         // and writes it as the new center (see flight/autotrim.c)
+    BOXTRIMCAPTURE,     // TRIM CAPTURE: in MANUAL or DAMPED, hold on to capture the radio trim as a
+                         // RAM-only offset that RATE applies as a surface offset, not a stick command
+                         // (see flight/trim_capture.c)
     BOXTHRUSTVECTOR,    // THRUST VECTOR: live on/off for the independent TV mixer output
                          // -- gates the mix only, not a flight mode
                          // (see subTaskPidController() in fc/core.c)
@@ -85,8 +86,10 @@ typedef enum {
                          // main loop's ANGLE/ATTHOLD chain, so the vectored nozzle
                          // can hold while control surfaces stay in plain rate/acro. Only
                          // meaningful while BOXTHRUSTVECTOR is also active.
-    BOXTRADITIONAL,     // TRADITIONAL: forces I-term output to zero while layered on top of
-                         // whatever stabilisation is already active (see TRADITIONAL_MODE)
+    BOXTRADITIONAL,     // reserved (TRADITIONAL retired: DAMPED, the default base mode, has no
+                         // I-term) -- kept to avoid renumbering later ids
+    BOXRATE,            // RATE: fly the rate base mode instead of DAMPED (the other way round with
+                         // rate_default on); blocked while the flaps are deployed. See flight/base_mode.c
 
     CHECKBOX_ITEM_COUNT,
 

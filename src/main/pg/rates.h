@@ -49,3 +49,18 @@ typedef struct controlRateConfig_s {
 } controlRateConfig_t;
 
 PG_DECLARE_ARRAY(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRateProfiles);
+
+#define STICK_THROW_MIN         10
+#define STICK_THROW_MAX         100
+#define THROW_EXPO_MAX          100
+
+// Throws, one per rate profile, in their own storage so adding them resets no rates. The stick
+// path of DAMPED and MANUAL: full stick moves the surface stick_throw % of the PASSTHROUGH throw,
+// shaped by throw_expo, whatever the gains (see getThrowSetpoint()). RATE takes its feedforward
+// from the same throw (see pidApplyMode1()).
+typedef struct {
+    uint8_t stick_throw[3];     // percent of the PASSTHROUGH throw at full stick, roll/pitch/yaw
+    uint8_t throw_expo[3];      // percent, cubic expo on the stick path
+} throwConfig_t;
+
+PG_DECLARE_ARRAY(throwConfig_t, CONTROL_RATE_PROFILE_COUNT, throwConfigs);

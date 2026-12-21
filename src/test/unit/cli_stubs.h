@@ -153,8 +153,6 @@ uint8_t getCurrentTvProfileIndex(void) { return 0; }
 void changeTvProfile(uint8_t) {}
 bool logicConditionGetValue(int) { return false; }
 void mixerCaptureRuleSign(uint8_t) {}
-int getServoSavedTrim(uint8_t) { return 0; }
-void setServoSavedTrim(uint8_t, int) {}
 int servoTravelMax(uint8_t) { return 2000; }
 int servoTravelMin(uint8_t) { return 1000; }
 

@@ -3,6 +3,164 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
+
+**The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
+mode active the aircraft used to fly rate mode: the stick was a rate command,
+so a radio trim was a slow roll, a deployed flap's pitching moment was taken up
+by I (and given back as a bump on retracting), and F, P and the master gain
+changed how far the surfaces moved. Now the base mode is **DAMPED**, and
+**RATE** is a switch (`flight/base_mode.c`, `pidApplyMode1()` in
+`flight/pid.c`, `flight/setpoint.c`).
+
+- **DAMPED** (default): the stick moves the surface through the **throw**:
+  `throw` % of the PASSTHROUGH throw at full stick, shaped by `throw_expo`
+  (cubic). The gyro only damps rotation: P on the gyro only and D, capped by
+  `gyro_authority` (default 40 % travel). No I: trims, flaps and flap
+  compensation are offsets nothing integrates away. P, D, F, the master gain,
+  gain curves and the rates never change the stick's travel; TPA and GPS speed
+  attenuation still scale the whole surface command as before (1 with the
+  defaults). The throw path is fed to the F-term as a rate-like setpoint
+  (`getThrowSetpoint()`) with `Kf = throw / full-stick rate`. B and
+  `setpoint_boost_gain` are RATE's stick feel and don't act in DAMPED: the
+  throw path takes the stick before the boost, and B differentiates the
+  setpoint as RATE sees it and fades in with RATE.
+- **MANUAL** is DAMPED without the gyro: `throw` and `throw_expo`, not
+  attenuated. It no longer depends on F or the rates; `MANUAL_MIN_THROW` is
+  gone. Turning the gain knob to 0 in DAMPED gives MANUAL's travel, scaled
+  by TPA and GPS speed attenuation (1 with the defaults), which MANUAL as the
+  bail-out mode skips.
+- **RATE** (new mode `RATE`, permanent box id 66): the stick is a rate command
+  as before, P/I/D/F/B. **F is now the feedforward match in percent**
+  (`PID_F_GAIN_MAX` 200): `Kf = F % x throw / full-stick rate`, so at 100 the
+  feedforward alone gives the throw at the full-stick rate, and P and I only
+  correct towards the commanded rate. Stored F values are kept and read as
+  percent (the default 65 gives 65 %); values above 200 are clamped on load.
+- `rate_default ON` makes RATE the base mode and the RATE switch select
+  DAMPED, for pilots who want the old behaviour.
+- **Flap interlock.** RATE is only flown while the flaps are retracted. The
+  flap channel is the input of the flap compensation mixer rule(s) the setup
+  wizard makes (`flap_channel 0`, auto), or a channel number, or 255 for none.
+  Deployed means more than `flap_threshold` (10 %) away from `flap_retracted`
+  (-100 %, the switch low). While the flaps block RATE the FC flies DAMPED,
+  and arming with them down is allowed. Blocking RATE while armed beeps three
+  times (in place of the one beep a mode change gives). The check runs right
+  after the RX frame's channel commands are worked out (`fc/tasks.c`), on the
+  flap channel's command within its mixer input limits, so RATE goes in the
+  same frame the flaps are commanded to move.
+- **Leveling and holds.** ANGLE and the modes leveling with it (failsafe, GPS
+  rescue, LOITER, RTH) close the loop on roll and pitch on either base mode, as
+  before. ATT HOLD and TRAINER layer on the base mode: on DAMPED an axis tracks
+  through the throw and gets P on the error and I only while holding (ATT HOLD)
+  or limiting (TRAINER). Neither is interlocked with the flaps.
+- **Fades.** The stick path and F (DAMPED <-> RATE), P's share of the setpoint
+  and I fade over 150 ms, so no mode change steps a surface. Once I has faded
+  out it is cleared, so RATE or a hold engaged later starts from zero. Debug
+  `ITERM_RELAX` value 7 is P's share in use (x1000), debug `SETPOINT` value 6
+  the throw setpoint.
+- **TRADITIONAL is retired.** It zeroed the I output on top of the rate loop;
+  DAMPED is that feel with the stick on the throws instead of on the gains.
+  Permanent box id 65 and flight mode bit 14 stay reserved, and a leftover
+  TRADITIONAL switch assignment is cleared when the config loads
+  (`config/config.c`).
+  A condition linked to a retired mode (TRADITIONAL, GPS RESCUE) is cleared
+  too, and `aux` in the CLI no longer dereferences a missing box.
+- The tune advisor and the trim monitor only measure in RATE. The tune
+  advisor's tune identity includes the throws and `iterm_stick_limit`, so
+  changing them starts new statistics. The CRSF flight mode text is `DAMPED`
+  or `RATE` instead of `NORMAL`.
+- An F adjustment range saved for the old 0-1000 range can't push F past 200:
+  adjustments now apply the adjustment range first and the setting's bounds
+  last (for every adjustment function).
+
+Ported from `feature/4d` (without reverse flight): the damper (P on the gyro
+only with `gyro_authority`), `iterm_stick_limit`, F down to 0, the prop-hang
+vario smoothing and yaw I relax, and the ATT HOLD lost-target handling. The
+damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
+
+| Setting | Scope | Range | Default |
+|---|---|---|---|
+| `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
+| `throw_expo` | rate profile, roll,pitch,yaw | 0-100 % | 30,30,30 |
+| `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
+| `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
+| `rate_default` | global | OFF/ON | OFF |
+| `flap_channel` | global | 0 auto, 1-24, 255 none | 0 |
+| `flap_retracted` | global | -100..100 % | -100 |
+| `flap_threshold` | global | 1-100 % | 10 |
+| `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
+
+The default throws are the full-stick MANUAL travel of the default rates and F
+(0.000025 x 65 x 250/200/150 deg/s, yaw raised to the old 30 % floor), so a
+setup at defaults keeps the travel it had in MANUAL. A setup with its own
+rates or F gets the default throws: set them once, e.g. with full stick in
+MANUAL.
+
+**Storage.** New parameter groups `PG_THROW_CONFIG` (1029, per rate profile)
+and `PG_BASE_MODE_CONFIG` (1030); `PG_PID_AXIS_CONFIG` is 1028 (1027 on
+`feature/4d`, taken by `PG_SERVO_NAMES` here). Nothing existing is reset.
+Blackbox header lines `throw`, `throw_expo`, `base_mode`, `iterm_stick_limit`,
+`gyro_authority`.
+
+**MSP, API 22.17.** The API version is bumped for the new base mode messages,
+the retired TRADITIONAL and new RATE box, and the F range.
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 1, U8
+`rate_default`, U8 `flap_channel`, S8 `flap_retracted`, U8 `flap_threshold`,
+U8 x3 `throw` and U8 x3 `throw_expo` of the current rate profile, U8 x3
+`gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID profile, then
+U8 status flags (bit 0 RATE flown, 1 RATE selected, 2 RATE blocked by the
+flaps, 3 flaps deployed, 4 flap channel known) and S8 flap position (%).
+`MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
+version byte and status (16 bytes), and is refused while armed: these settings
+decide the base mode, the flap interlock and MANUAL's travel. It writes the
+current rate and PID profile, so a client keeps the profile it read selected
+until it has written. `MSP_SET_PID_TUNING` clamps F to 0-200.
+`MSP_SET_RESET_CURR_PID` also resets `gyro_authority` and `iterm_stick_limit`.
+The thrust vector loop is unchanged.
+
+## In-Flight Trim Take-Over and Servo Trim Removal
+
+With DAMPED and MANUAL as the primary modes, the separate servo trim system
+was redundant: in DAMPED and MANUAL the radio's own trims already move the
+surfaces. The per-servo trim storage and everything built on it were removed,
+and **TRIM CAPTURE** (box permanent ID 60 unchanged, formerly AUTO TRIM) now
+takes over the radio trim offsets in flight, in the style of AegisV2
+(`flight/trim_capture.c`, `fc/rc.c`, `flight/setpoint.c`, `flight/pid.c`).
+
+- **TRIM CAPTURE** (MANUAL or DAMPED, armed, airborne, receiver signal, no
+  failsafe): with the switch off for 0.2 s then on for 1.0 s, and the roll,
+  pitch and yaw channels still within 10 us for 1.0 s (restarting on movement,
+  5 s timeout), the mean channel offset from `rc_center` is stored per axis.
+  A capture beyond 0.30 of full stick travel on any axis is refused. Offsets
+  are RAM only -- cleared by a restart and not written to EEPROM -- and a new
+  capture replaces them. Status telemetry bits 22-23 report 0 idle, 1
+  capturing, 2 captured (shown for 3 s after a capture).
+- **Control law sees a centred stick.** `getRcControlDeflection()` subtracts
+  the captured offset for setpoint, airborne, snap relax, I-term stick limit,
+  gain curve position and the tune advisor, so in RATE a radio trim is not a
+  rotation command. The offset is added back as a surface offset
+  (`getTrimSurfaceOffset()`, `stick_throw * throw_expo(trim)`) to the PID
+  output in `pidApplyMode0()`/`pidApplyMode1()` (TPA/SPA scaled in mode 1),
+  and as a second throw term in `getManualDeflection()`; PASSTHROUGH keeps
+  the raw RC channels. In DAMPED and MANUAL the radio trim still moves the
+  surfaces as before.
+- **Removed:** the saved and runtime per-servo trim (`servoTrims` PG
+  `PG_SERVO_TRIMS`, 1024, left reserved), the trim monitor
+  (`flight/trim_monitor.c`), the Servo Trim Roll/Pitch/Yaw adjustments
+  (IDs 89-91 left reserved; leftover assignments cleared on load), the
+  `servo trim` CLI command, and `MSP_SERVO_TRIM` (233) /
+  `MSP2_WING_SET_SERVO_TRIM` (0x5F1D) (both left reserved). The telemetry
+  System Config out-of-trim bits 23-28 are spare. Accelerometer trim and
+  mounting trim are unchanged.
+- **Compatibility:** MSP API and firmware versions are not bumped. The
+  Configurator, Ethos Lua suite and docs are updated in step; the removed
+  MSP commands answer unsupported and their IDs are not reused. Saved servo
+  trims from older firmware are no longer read, and `servo trim` lines in
+  older CLI backups are rejected as unknown commands. The box name changes
+  from `AUTO TRIM` to `TRIM CAPTURE` at the same permanent ID 60; the flight
+  mode bit (11), the CRSF mode text (`TRIM CAPTURE`) and the System Status
+  trim capture state field (bits 22-23) keep their positions.
+
 ## RPM Sensor Status
 
 New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
@@ -209,6 +367,24 @@ Configurator and Lua versions misread the servo lists:
 - `MSP_SERVO_CONFIGURATIONS`, `MSP_SET_SERVO_CONFIGURATION`,
   `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
   instead of eight: the rate, which came after rpos, is gone.
+
+## ATT HOLD Gives Up a Lost Target
+
+The quaternion hold (`flight/hold_engine.c`, shared by ATT HOLD and the thrust
+vector hold) used to keep its target however far the aircraft turned away. In a
+continuous rotation it can't stop, such as torque roll in a hang where the
+ailerons get no airflow, the error grew to 180 degrees. There the
+shortest way back flips to the other side, and the correction jumped from full
+one way to full the other way in one loop: a full-throw surface snap once per
+turn. Now, once the target is more than 90 degrees away, the frozen axes go back
+to tracking (rate mode). The correction they were commanding fades out over
+0.3 s, as a blend from that command into the incoming setpoint, so the thrust
+vector hold, fed the main loop's setpoint that already carries ATT HOLD's
+fade, doesn't add a second one. An axis that freezes again within the fade
+keeps the rest of it. They stay in tracking until the aircraft has actually stopped turning,
+without the usual 0.4 s settle cap, and then hold the attitude it stopped at.
+The stall re-capture count also counts these. Debug ATTHOLD value 6 has bit 3
+set while an axis's target is lost.
 
 ## SRXL2 Dual Motor
 

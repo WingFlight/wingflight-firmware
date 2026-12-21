@@ -15,21 +15,18 @@
  * along with this software. If not, see <https://www.gnu.org/licenses/>.
  */
 
-
-#pragma once
-
-#include "types.h"
 #include "platform.h"
 
-#include "pg/pg.h"
-#include "pg/servos.h"
+#include "config/config_reset.h"
 
-// Saved servo trim in us, one per servo. It is added at the servo output on top of
-// the center (servoParams()->mid) and never changes it, so the center and the
-// min/max end stops set on the bench stay where they were put. Stepped SERVO_TRIM_*
-// adjustments and AUTO TRIM write it (see flight/servos.c).
-typedef struct {
-    int16_t trim;
-} servoTrim_t;
+#include "pg/base_mode.h"
 
-PG_DECLARE_ARRAY(servoTrim_t, MAX_SUPPORTED_SERVOS, servoTrims);
+
+PG_REGISTER_WITH_RESET_TEMPLATE(baseModeConfig_t, baseModeConfig, PG_BASE_MODE_CONFIG, 0);
+
+PG_RESET_TEMPLATE(baseModeConfig_t, baseModeConfig,
+    .rate_default = 0,
+    .flap_channel = FLAP_CHANNEL_AUTO,
+    .flap_retracted = -100,
+    .flap_threshold = 10,
+);

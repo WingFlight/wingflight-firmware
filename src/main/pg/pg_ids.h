@@ -181,10 +181,13 @@
 #define PG_LEVEL_CONFIG              1021
 #define PG_SNAP_RELAX_CONFIG         1022
 #define PG_PROP_HANG_CONFIG          1023
-#define PG_SERVO_TRIMS               1024
+// 1024 was PG_SERVO_TRIMS (removed with the servo trim system) -- do not reuse
 #define PG_FBUS_MUX_FPGA_CONFIG      1025
 // 1026 is taken by PG_REVERSE_FLIGHT_CONFIG on an open branch (feature/4d)
 #define PG_SERVO_NAMES               1027
+#define PG_PID_AXIS_CONFIG           1028   // 1027 on feature/4d, taken by PG_SERVO_NAMES here
+#define PG_THROW_CONFIG              1029
+#define PG_BASE_MODE_CONFIG          1030
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

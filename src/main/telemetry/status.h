@@ -59,8 +59,8 @@
                                                         // servo probe or forced mode (setup state)
 #define TELEM_STATUS_ASSIST_HOLDING         (1u << 21)  // ATTHOLD/TV hold holding, or acro trainer limiting
 
-#define TELEM_STATUS_AUTOTRIM_SHIFT         22          // autoTrimState_e
-#define TELEM_STATUS_AUTOTRIM_MASK          0x3u
+#define TELEM_STATUS_TRIM_CAPTURE_SHIFT     22          // trimCaptureState_e
+#define TELEM_STATUS_TRIM_CAPTURE_MASK      0x3u
 
 #define TELEM_STATUS_BLACKBOX_LOGGING       (1u << 24)  // Blackbox is writing a log
 
@@ -69,7 +69,7 @@
 
 // Bits 29-30 spare, bit 31 reserved.
 
-/** TELEM_SYSTEM_CONFIG: slow-changing configuration, hardware and trim state **/
+/** TELEM_SYSTEM_CONFIG: slow-changing configuration and hardware state **/
 
 #define TELEM_CONFIG_PID_PROFILE_SHIFT      0           // 1-based profile number
 #define TELEM_CONFIG_RATES_PROFILE_SHIFT    3
@@ -89,12 +89,7 @@
 #define TELEM_CONFIG_BLACKBOX_FULL          (1u << 21)
 #define TELEM_CONFIG_RPM_SOURCE_ACTIVE      (1u << 22)  // motor RPM telemetry is arriving
 
-// Out of trim, per axis: trimMonitorState_e (0 = in trim, 1 = trim right / nose up,
-// 2 = trim left / nose down). Changes over seconds, so it rides in this word.
-#define TELEM_CONFIG_TRIM_ROLL_SHIFT        23
-#define TELEM_CONFIG_TRIM_PITCH_SHIFT       25
-#define TELEM_CONFIG_TRIM_YAW_SHIFT         27
-#define TELEM_CONFIG_TRIM_MASK              0x3u
+// Bits 23-28 spare (were the removed out-of-trim monitor axes).
 
 // LOITER/RTH is on a switch, or the failsafe is GPS rescue, but the GPS provider can't navigate
 // (NMEA, FBUS or CRSF; see gpsProviderSupportsNav()). From the settings, not the live fix, so it

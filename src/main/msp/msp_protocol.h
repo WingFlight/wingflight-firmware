@@ -55,7 +55,7 @@
 #define MSP_PROTOCOL_VERSION                 0
 
 #define API_VERSION_MAJOR                    22
-#define API_VERSION_MINOR                    16
+#define API_VERSION_MINOR                    17
 #define API_VERSION_LENGTH                   2
 
 #define FLIGHT_CONTROLLER_IDENTIFIER_LENGTH  4
@@ -287,7 +287,8 @@
 #define MSP_MULTIPLE_MSP                     230
 #define MSP_SERVO_CURVES                     231
 #define MSP_SET_SERVO_CURVE                  232
-#define MSP_SERVO_TRIM                       233
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP_SERVO_TRIM                    233
 #define MSP_MODE_RANGES_EXTRA                238
 #define MSP_ACC_TRIM                         240
 #define MSP_SET_ACC_TRIM                     239
@@ -347,9 +348,8 @@
 // Holds a PWM servo at mid + offset, ignoring its travel limits, so a setup tool can find
 // the mechanical end stops without widening the stored limits (flight/servos.c).
 #define MSP2_WING_SET_SERVO_PROBE             0x5F1C
-// Sets one servo's saved trim in us (added at the output on top of the center, never
-// changing it). Read back with MSP_SERVO_TRIM, which appends the saved trims.
-#define MSP2_WING_SET_SERVO_TRIM              0x5F1D
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP2_WING_SET_SERVO_TRIM           0x5F1D
 // FBUS mux FPGA (STM32F7X2M builds only): channel modes, the FPGA's state and which UART
 // it uses. 0x5F1E-0x5F21 are taken by the FBUS OTA commands on a sibling branch.
 #define MSP2_WING_FBUS_MUX_CONFIG             0x5F22
@@ -407,4 +407,13 @@
 // because the decoder had not taken the previous frame), U8 length, then the frame from
 // its address byte to its CRC. Frames in a reply are removed from the capture.
 #define MSP2_WING_CRSF_SNIFFER                0x5F3D
+// Base modes and throws (flight/base_mode.c, pg/base_mode.h, throwConfig_t, pidAxisConfig_t).
+// Reply: U8 payload version (1), U8 rate_default, U8 flap_channel (0 auto, 255 none),
+// S8 flap_retracted (%), U8 flap_threshold (%), U8 x3 throw (%) and U8 x3 throw_expo (%) of the
+// current rate profile, U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current
+// PID profile, then status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected, 2 RATE
+// blocked by the flaps, 3 flaps deployed, 4 flap channel known), S8 flap position (%).
+// Set: the same settings without the version byte and status, 16 bytes.
+#define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
+#define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
 #define MSP_V2_FRAME                         255
