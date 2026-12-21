@@ -29,7 +29,6 @@ extern "C" {
 
 #include "flight/base_mode.h"
 
-#include "pg/base_mode.h"
 #include "pg/pg.h"
 
 bool mockRateSwitch = false;
@@ -59,13 +58,5 @@ TEST_F(BaseModeTest, DampedUnlessRateSwitch)
     mockRateSwitch = true;
     EXPECT_TRUE(rateFlown());
     mockRateSwitch = false;
-    EXPECT_FALSE(rateFlown());
-}
-
-TEST_F(BaseModeTest, RateDefaultInvertsTheSwitch)
-{
-    baseModeConfigMutable()->rate_default = 1;
-    EXPECT_TRUE(rateFlown());
-    mockRateSwitch = true;
     EXPECT_FALSE(rateFlown());
 }

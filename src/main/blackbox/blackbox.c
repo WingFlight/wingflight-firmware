@@ -72,7 +72,6 @@
 #include "io/gps.h"
 #include "io/serial.h"
 
-#include "pg/base_mode.h"
 #include "pg/blackbox.h"
 #include "pg/gps_nav.h"
 #include "pg/motor.h"
@@ -1720,7 +1719,6 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_ARRAY("rc_rates", "%d", 3,                    currentControlRateProfile->rcRates);
         BLACKBOX_PRINT_HEADER_ARRAY("rc_expo", "%d", 3,                     currentControlRateProfile->rcExpo);
         BLACKBOX_PRINT_HEADER_ARRAY("throw", "%d", 3,                       throwConfigs(getCurrentControlRateProfileIndex())->stick_throw);
-        BLACKBOX_PRINT_HEADER_LINE("base_mode", "%d",                      baseModeConfig()->rate_default);
         BLACKBOX_PRINT_HEADER_ARRAY("response_time", "%d", 3,               currentControlRateProfile->response_time);
         BLACKBOX_PRINT_HEADER_ARRAY("accel_limit", "%d", 3,                 currentControlRateProfile->accel_limit);
 

@@ -187,7 +187,7 @@
 #define PG_SERVO_NAMES               1027
 #define PG_PID_AXIS_CONFIG           1028   // 1027 on feature/4d, taken by PG_SERVO_NAMES here
 #define PG_THROW_CONFIG              1029
-#define PG_BASE_MODE_CONFIG          1030
+// 1030 was PG_BASE_MODE_CONFIG (rate_default removed; RATE is the RATE switch) -- do not reuse
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

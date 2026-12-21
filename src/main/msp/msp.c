@@ -117,7 +117,6 @@
 #include "msp/msp_protocol_v2_common.h"
 #include "msp/msp_serial.h"
 
-#include "pg/base_mode.h"
 #include "pg/beeper.h"
 #include "pg/board.h"
 #include "pg/dyn_notch.h"
@@ -1475,8 +1474,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 3); // payload version -- 3 drops throw_expo (shared axis expo)
-        sbufWriteU8(dst, baseModeConfig()->rate_default);
+        sbufWriteU8(dst, 4); // payload version -- 4 drops rate_default (RATE is the RATE switch)
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
@@ -4922,12 +4920,11 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         // they are used, the axis settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
         // on the ground, not changed in flight.
-        if (dataSize != 10 || ARMING_FLAG(ARMED)) {
+        if (dataSize != 9 || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
         pidAxisConfig_t *axisConfig = pidAxisConfigsMutable(getCurrentPidProfileIndex());
-        baseModeConfigMutable()->rate_default = sbufReadU8(src) ? 1 : 0;
         for (int i = 0; i < 3; i++)
             throws->stick_throw[i] = constrain(sbufReadU8(src), STICK_THROW_MIN, STICK_THROW_MAX);
         for (int i = 0; i < 3; i++)
