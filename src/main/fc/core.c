@@ -756,8 +756,8 @@ void processRxModes(timeUs_t currentTimeUs)
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
 
-    // DAMPED or RATE (baseModeUpdate()) is decided in RX_STATE_UPDATE, after updateRcCommands(),
-    // so the flap interlock sees this frame's flap channel (fc/tasks.c)
+    // DAMPED or RATE (baseModeUpdate()) is decided in RX_STATE_UPDATE, after updateRcCommands()
+    // (fc/tasks.c)
 
 #ifdef USE_SERVOS
     if (IS_RC_MODE_ACTIVE(BOXTRIMCAPTURE)) {

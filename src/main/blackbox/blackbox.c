@@ -1722,11 +1722,7 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_ARRAY("rates", "%d", 3,                       currentControlRateProfile->sRates);
         BLACKBOX_PRINT_HEADER_ARRAY("throw", "%d", 3,                       throwConfigs(getCurrentControlRateProfileIndex())->stick_throw);
         BLACKBOX_PRINT_HEADER_ARRAY("throw_expo", "%d", 3,                  throwConfigs(getCurrentControlRateProfileIndex())->throw_expo);
-        // rate_default, flap channel (0 auto, 255 none), flaps retracted, flap threshold
-        BLACKBOX_PRINT_HEADER_LINE("base_mode", "%d,%d,%d,%d",             baseModeConfig()->rate_default,
-                                                                            baseModeConfig()->flap_channel,
-                                                                            baseModeConfig()->flap_retracted,
-                                                                            baseModeConfig()->flap_threshold);
+        BLACKBOX_PRINT_HEADER_LINE("base_mode", "%d",                      baseModeConfig()->rate_default);
         BLACKBOX_PRINT_HEADER_ARRAY("response_time", "%d", 3,               currentControlRateProfile->response_time);
         BLACKBOX_PRINT_HEADER_ARRAY("accel_limit", "%d", 3,                 currentControlRateProfile->accel_limit);
 

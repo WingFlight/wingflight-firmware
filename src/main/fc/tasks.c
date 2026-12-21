@@ -204,7 +204,7 @@ static void taskUpdateRxMain(timeUs_t currentTimeUs)
     case RX_STATE_UPDATE:
         // updateRcCommands sets rcCommand, which is needed by updateAltHoldState and updateSonarAltHoldState
         updateRcCommands();
-        // DAMPED or RATE with the flap interlock, on this frame's flap channel command
+        // DAMPED or RATE base mode
         baseModeUpdate();
         updateArmingStatus();
 #ifdef USE_SERVOS

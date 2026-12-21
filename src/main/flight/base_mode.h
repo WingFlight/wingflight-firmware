@@ -22,8 +22,3 @@
 void baseModeUpdate(void);
 
 bool baseModeRateSelected(void);
-bool baseModeRateBlocked(void);
-
-int baseModeFlapInput(void);
-float baseModeFlapPosition(void);
-bool baseModeFlapsDeployed(void);
