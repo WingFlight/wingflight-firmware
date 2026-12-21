@@ -38,11 +38,14 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   percent (the default 65 gives 65 %); values above 200 are clamped on load.
 - `rate_default ON` makes RATE the base mode and the RATE switch select
   DAMPED, for pilots who want the old behaviour.
-- **Flaps.** There is no flap interlock or flap-channel setting. In DAMPED
-  deployed flaps are plain mixer offsets. In RATE the I-term takes a deployed
-  flap's pitching moment and trim change for a disturbance and holds against it,
-  so fly RATE with the flaps retracted or use DAMPED; mixer flap compensation
-  still cancels the airframe's pitch change.
+- **Flaps.** There is no flap interlock or flap-channel setting: lowering
+  flaps does not switch modes or beep. In DAMPED deployed flaps are plain mixer
+  offsets. In RATE a flap's pitching moment is a persistent rate error; I
+  absorbs part of an uncompensated moment, but it is bounded (`error_limit`)
+  and decays (default 0.60 s time constant), so it settles rather than winds up
+  and bleeds out as a small bump on retraction. Mixer flap compensation cancels
+  the pitch change in both modes; tune it so the airframe does not pitch with
+  flaps down, or fly flaps in DAMPED.
 - **Leveling and holds.** ANGLE and the modes leveling with it (failsafe, GPS
   rescue, LOITER, RTH) close the loop on roll and pitch on either base mode, as
   before. ATT HOLD and TRAINER layer on the base mode: on DAMPED an axis tracks
