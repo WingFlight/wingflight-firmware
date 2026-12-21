@@ -34,6 +34,7 @@ extern "C" {
 
 bool mockRateSwitch = false;
 bool IS_RC_MODE_ACTIVE(boxId_e boxId) { return boxId == BOXRATE && mockRateSwitch; }
+void beeperConfirmationBeeps(uint8_t) {}
 }
 
 class BaseModeTest : public ::testing::Test {
