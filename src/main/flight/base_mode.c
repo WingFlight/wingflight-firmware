@@ -26,8 +26,7 @@
  *  - RATE (on demand): the stick is a rate command, P/I/D/F/B as before, with F taken from the
  *    throw.
  *
- * RATE is selected with the RATE switch, or with rate_default on and the switch off.
- * pidApplyMode1() fades between the two.
+ * RATE is selected with the RATE switch. pidApplyMode1() fades between the two.
  */
 
 #include <stdbool.h>
@@ -38,16 +37,12 @@
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
-#include "pg/base_mode.h"
-
 #include "base_mode.h"
 
 
 bool baseModeRateSelected(void)
 {
-    const bool rateSwitch = IS_RC_MODE_ACTIVE(BOXRATE);
-
-    return baseModeConfig()->rate_default ? !rateSwitch : rateSwitch;
+    return IS_RC_MODE_ACTIVE(BOXRATE);
 }
 
 void baseModeUpdate(void)

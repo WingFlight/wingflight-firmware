@@ -25,9 +25,9 @@ The rates page is now one stick-shaping curve (`fc/rc_rates.c`, `flight/setpoint
 - **MSP:** `MSP_RC_TUNING` drops the three Shape bytes (one per axis): per
   axis U8 rc_rate (Rate %), U8 expo, U8 response time, U16 accel limit, then
   the boost and yaw dynamic fields. `MSP2_WING_BASE_MODE_CONFIG` payload
-  version 3 drops throw_expo: reply 12 bytes (version, rate_default, throw
-  x3, gyro_authority x3, iterm_stick_limit x3, status), set 10 bytes. The
-  API version is not bumped manually; the Configurator, Ethos and EdgeTX
+  version 4 drops `throw_expo` and `rate_default`: reply 11 bytes (version,
+  throw x3, gyro_authority x3, iterm_stick_limit x3, status), set 9 bytes.
+  The API version is not bumped manually; the Configurator, Ethos and EdgeTX
   clients and the docs are updated in step.
 
 ## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
@@ -63,8 +63,10 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   feedforward alone gives the throw at the full-stick rate, and P and I only
   correct towards the commanded rate. Stored F values are kept and read as
   percent (the default 65 gives 65 %); values above 200 are clamped on load.
-- `rate_default ON` makes RATE the base mode and the RATE switch select
-  DAMPED, for pilots who want the old behaviour.
+- `rate_default` is removed: RATE is selected only by the RATE switch, and
+  DAMPED is always the base mode when it is off. The Configurator and Lua
+  clients now enter the RATE full-stick rate in °/s and convert to the stored
+  Rate % (`°/s / 5`), since the stored value is a `uint8` percent.
 - **Flaps.** There is no flap interlock or flap-channel setting: lowering
   flaps does not switch modes or beep. In DAMPED deployed flaps are plain mixer
   offsets. In RATE a flap's pitching moment is a persistent rate error; I
@@ -108,7 +110,6 @@ damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
 | `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
 | `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
 | `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
-| `rate_default` | global | OFF/ON | OFF |
 | `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
 
 The default throws are the full-stick MANUAL travel of the default rates and F
@@ -117,21 +118,23 @@ setup at defaults keeps the travel it had in MANUAL. A setup with its own
 rates or F gets the default throws: set them once, e.g. with full stick in
 MANUAL.
 
-**Storage.** New parameter groups `PG_THROW_CONFIG` (1029, per rate profile)
-and `PG_BASE_MODE_CONFIG` (1030); `PG_PID_AXIS_CONFIG` is 1028 (1027 on
-`feature/4d`, taken by `PG_SERVO_NAMES` here). The rate simplification above
-bumps `PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting
-those settings. Blackbox header lines `throw`, `base_mode`, `iterm_stick_limit`,
-`gyro_authority`.
+**Storage.** New parameter group `PG_THROW_CONFIG` (1029, per rate profile);
+`PG_PID_AXIS_CONFIG` is 1028 (1027 on `feature/4d`, taken by
+`PG_SERVO_NAMES` here). `PG_BASE_MODE_CONFIG` (1030) was removed with
+`rate_default` and its ID is reserved. The rate simplification above bumps
+`PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting those
+settings. Blackbox header lines `throw`, `iterm_stick_limit`,
+`gyro_authority`; the DAMPED-era `base_mode` line (the old `rate_default`) is
+gone.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 3, U8
-`rate_default`, U8 x3 `throw` of the current rate profile, U8 x3
-`gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID
-profile, then U8 status flags (bit 0 RATE flown, 1 RATE selected).
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 4, U8 x3
+`throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
+`iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
+RATE flown, 1 RATE selected).
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (10 bytes), and is refused while armed: these settings
+version byte and status (9 bytes), and is refused while armed: these settings
 decide the base mode and MANUAL's travel. It writes the current rate and PID
 profile, so a client keeps the profile it read selected until it has written.
 `MSP_SET_PID_TUNING` clamps F to 0-200.
@@ -174,7 +177,9 @@ takes over the radio trim offsets in flight, in the style of AegisV2
   mounting trim are unchanged.
 - **Compatibility:** MSP API and firmware versions are not bumped. The
   Configurator, Ethos Lua suite and docs are updated in step; the removed
-  MSP commands answer unsupported and their IDs are not reused. Saved servo
+  MSP commands answer unsupported and their IDs are not reused. `rate_default`
+  was removed from CLI, MSP and Blackbox after API 22.17; its parameter group
+  ID 1030 is reserved. Saved servo
   trims from older firmware are no longer read, and `servo trim` lines in
   older CLI backups are rejected as unknown commands. The box name changes
   from `AUTO TRIM` to `TRIM CAPTURE` at the same permanent ID 60; the flight

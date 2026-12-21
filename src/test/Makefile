@@ -580,7 +580,6 @@ rc_modes_unittest_SRC := \
 base_mode_unittest_SRC := \
 		$(USER_DIR)/flight/base_mode.c \
 		$(USER_DIR)/fc/runtime_config.c \
-		$(USER_DIR)/pg/base_mode.c \
 		$(USER_DIR)/pg/mixer.c \
 		$(USER_DIR)/pg/pg.c \
 		$(USER_DIR)/common/crc.c \
