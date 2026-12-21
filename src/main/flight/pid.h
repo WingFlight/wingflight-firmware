@@ -36,12 +36,13 @@
 #define PID_GAIN_MAX                1000
 
 // Master gain limits, percent (100 = unscaled), for the main and thrust-vector loops. The
-// ceiling is back to the original 200: the 1000 ceiling (v8->v9) only made up for a
-// control-link setup that was wrong, and a pot mapped across 25-1000 sat at 512% when centred.
-// The floor is 0, so a gain pot can take the stabilizer to nothing. Master gain scales P, I
-// and D only, so the sticks still move the surfaces through F at 0%.
+// ceiling was 200 (the 1000 ceiling before it, v8->v9, only made up for a control-link setup
+// that was wrong); it is 300 for headroom on models that need more gain. Widening the ceiling
+// changes no stored value, so the PG versions are not bumped. The floor is 0, so a gain pot
+// can take the stabilizer to nothing. Master gain scales P, I and D only, so the sticks still
+// move the surfaces through F at 0%.
 #define MASTER_GAIN_MIN             0
-#define MASTER_GAIN_MAX             200
+#define MASTER_GAIN_MAX             300
 
 // Roll/pitch/yaw F gain: the feedforward match in RATE, percent. RATE's feedforward is taken from
 // the throw: Kf = F % x stick_throw / full-stick rate, so at 100 the feedforward alone gives the

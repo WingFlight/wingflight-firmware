@@ -3,6 +3,18 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Master Gain up to 300 %
+
+`MASTER_GAIN_MAX` (`flight/pid.h`) is 300 (was 200), for the main and
+thrust-vector loops: the `master_gain` and `tv_master_gain` settings,
+`MSP_SET_PID_PROFILE` / `MSP_SET_TV_PID_PROFILE`, and the Master Gain and TV
+Master Gain adjustment functions (84-86, 92-94) all clamp to 0-300. Stored
+values and adjustment ranges are unchanged, so an existing gain knob keeps
+the range it was saved with; the Configurator's Setup Wizard now maps a new
+gain knob across 0-180 % (centre 90 %, was 0-150 %). No PG version or MSP
+layout changes; the Configurator, Ethos and EdgeTX clients raise their
+limits in step.
+
 ## Simplified Rates: Rate %, One Expo, No Shape (MSP API 22.17)
 
 The rates page is now one stick-shaping curve (`fc/rc_rates.c`, `flight/setpoint.c`):
