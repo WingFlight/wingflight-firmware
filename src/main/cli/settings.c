@@ -1054,12 +1054,8 @@ const clivalue_t valueTable[] = {
     { "profile_name",               VAR_UINT8  | PROFILE_VALUE | MODE_STRING, .config.string = { 1, MAX_PROFILE_NAME_LENGTH, STRING_FLAGS_NONE }, PG_PID_PROFILE, offsetof(pidProfile_t, profileName) },
 #endif
 
-    // Base mode (flight/base_mode.c): RATE by default instead of DAMPED, and the flap interlock
-    // (flap_channel 0 = the flap compensation rule's input, 255 = none)
+    // Base mode (flight/base_mode.c): RATE by default instead of DAMPED
     { "rate_default",               VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_BASE_MODE_CONFIG, offsetof(baseModeConfig_t, rate_default) },
-    { "flap_channel",               VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 255 }, PG_BASE_MODE_CONFIG, offsetof(baseModeConfig_t, flap_channel) },
-    { "flap_retracted",             VAR_INT8   | MASTER_VALUE, .config.minmax = { -100, 100 }, PG_BASE_MODE_CONFIG, offsetof(baseModeConfig_t, flap_retracted) },
-    { "flap_threshold",             VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { FLAP_THRESHOLD_MIN, FLAP_THRESHOLD_MAX }, PG_BASE_MODE_CONFIG, offsetof(baseModeConfig_t, flap_threshold) },
 
     { "pid_mode",                   VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 9 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid_mode) },
 

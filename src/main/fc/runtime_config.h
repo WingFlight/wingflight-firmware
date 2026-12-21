@@ -144,8 +144,8 @@ typedef enum {
     LOITER_MODE          = BIT(LOITER_MODE_BIT),
     RTH_MODE             = BIT(RTH_MODE_BIT),
     // RATE: the base mode is RATE (stick = rate command, P/I/D/F/B) instead of DAMPED (stick =
-    // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch, rate_default and
-    // the flap interlock, not directly by a box: off while the flaps block RATE.
+    // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch and rate_default,
+    // not directly by a box.
     RATE_MODE            = BIT(RATE_MODE_BIT),
 } flightModeFlags_e;
 

@@ -38,21 +38,19 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   percent (the default 65 gives 65 %); values above 200 are clamped on load.
 - `rate_default ON` makes RATE the base mode and the RATE switch select
   DAMPED, for pilots who want the old behaviour.
-- **Flap interlock.** RATE is only flown while the flaps are retracted. The
-  flap channel is the input of the flap compensation mixer rule(s) the setup
-  wizard makes (`flap_channel 0`, auto), or a channel number, or 255 for none.
-  Deployed means more than `flap_threshold` (10 %) away from `flap_retracted`
-  (-100 %, the switch low). While the flaps block RATE the FC flies DAMPED,
-  and arming with them down is allowed. Blocking RATE while armed beeps three
-  times (in place of the one beep a mode change gives). The check runs right
-  after the RX frame's channel commands are worked out (`fc/tasks.c`), on the
-  flap channel's command within its mixer input limits, so RATE goes in the
-  same frame the flaps are commanded to move.
+- **Flaps.** There is no flap interlock or flap-channel setting: lowering
+  flaps does not switch modes or beep. In DAMPED deployed flaps are plain mixer
+  offsets. In RATE a flap's pitching moment is a persistent rate error; I
+  absorbs part of an uncompensated moment, but it is bounded (`error_limit`)
+  and decays (default 0.60 s time constant), so it settles rather than winds up
+  and bleeds out as a small bump on retraction. Mixer flap compensation cancels
+  the pitch change in both modes; tune it so the airframe does not pitch with
+  flaps down, or fly flaps in DAMPED.
 - **Leveling and holds.** ANGLE and the modes leveling with it (failsafe, GPS
   rescue, LOITER, RTH) close the loop on roll and pitch on either base mode, as
   before. ATT HOLD and TRAINER layer on the base mode: on DAMPED an axis tracks
   through the throw and gets P on the error and I only while holding (ATT HOLD)
-  or limiting (TRAINER). Neither is interlocked with the flaps.
+  or limiting (TRAINER).
 - **Fades.** The stick path and F (DAMPED <-> RATE), P's share of the setpoint
   and I fade over 150 ms, so no mode change steps a surface. Once I has faded
   out it is cleared, so RATE or a hold engaged later starts from zero. Debug
@@ -85,9 +83,6 @@ damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
 | `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
 | `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
 | `rate_default` | global | OFF/ON | OFF |
-| `flap_channel` | global | 0 auto, 1-24, 255 none | 0 |
-| `flap_retracted` | global | -100..100 % | -100 |
-| `flap_threshold` | global | 1-100 % | 10 |
 | `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
 
 The default throws are the full-stick MANUAL travel of the default rates and F
@@ -104,17 +99,15 @@ Blackbox header lines `throw`, `throw_expo`, `base_mode`, `iterm_stick_limit`,
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 1, U8
-`rate_default`, U8 `flap_channel`, S8 `flap_retracted`, U8 `flap_threshold`,
-U8 x3 `throw` and U8 x3 `throw_expo` of the current rate profile, U8 x3
-`gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID profile, then
-U8 status flags (bit 0 RATE flown, 1 RATE selected, 2 RATE blocked by the
-flaps, 3 flaps deployed, 4 flap channel known) and S8 flap position (%).
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 2, U8
+`rate_default`, U8 x3 `throw` and U8 x3 `throw_expo` of the current rate
+profile, U8 x3 `gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID
+profile, then U8 status flags (bit 0 RATE flown, 1 RATE selected).
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (16 bytes), and is refused while armed: these settings
-decide the base mode, the flap interlock and MANUAL's travel. It writes the
-current rate and PID profile, so a client keeps the profile it read selected
-until it has written. `MSP_SET_PID_TUNING` clamps F to 0-200.
+version byte and status (13 bytes), and is refused while armed: these settings
+decide the base mode and MANUAL's travel. It writes the current rate and PID
+profile, so a client keeps the profile it read selected until it has written.
+`MSP_SET_PID_TUNING` clamps F to 0-200.
 `MSP_SET_RESET_CURR_PID` also resets `gyro_authority` and `iterm_stick_limit`.
 The thrust vector loop is unchanged.
 

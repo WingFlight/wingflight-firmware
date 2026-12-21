@@ -89,7 +89,7 @@ typedef enum {
     BOXTRADITIONAL,     // reserved (TRADITIONAL retired: DAMPED, the default base mode, has no
                          // I-term) -- kept to avoid renumbering later ids
     BOXRATE,            // RATE: fly the rate base mode instead of DAMPED (the other way round with
-                         // rate_default on); blocked while the flaps are deployed. See flight/base_mode.c
+                         // rate_default on). See flight/base_mode.c
 
     CHECKBOX_ITEM_COUNT,
 

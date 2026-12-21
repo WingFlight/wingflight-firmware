@@ -1475,12 +1475,8 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        const float flapPosition = baseModeFlapPosition();
-        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, 2); // payload version
         sbufWriteU8(dst, baseModeConfig()->rate_default);
-        sbufWriteU8(dst, baseModeConfig()->flap_channel);
-        sbufWriteU8(dst, (uint8_t)baseModeConfig()->flap_retracted);
-        sbufWriteU8(dst, baseModeConfig()->flap_threshold);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
@@ -1490,11 +1486,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
         sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
-                         (baseModeRateSelected() ? BIT(1) : 0) |
-                         (baseModeRateBlocked() ? BIT(2) : 0) |
-                         (baseModeFlapsDeployed() ? BIT(3) : 0) |
-                         (baseModeFlapInput() >= 0 ? BIT(4) : 0));
-        sbufWriteU8(dst, (uint8_t)(int8_t)constrain(lrintf(flapPosition), -100, 100));
+                         (baseModeRateSelected() ? BIT(1) : 0));
         break;
     }
 
@@ -4932,17 +4924,14 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
         // Exact length, so a GET-format payload is refused. Throws and expo are clamped where
         // they are used, the axis settings on load (pidLoadProfile()).
-        // Refused while armed: these decide the base mode flown, the flap interlock and MANUAL's
-        // travel, which are set on the ground, not changed in flight.
-        if (dataSize != 16 || ARMING_FLAG(ARMED)) {
+        // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
+        // on the ground, not changed in flight.
+        if (dataSize != 13 || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
         pidAxisConfig_t *axisConfig = pidAxisConfigsMutable(getCurrentPidProfileIndex());
         baseModeConfigMutable()->rate_default = sbufReadU8(src) ? 1 : 0;
-        baseModeConfigMutable()->flap_channel = sbufReadU8(src);
-        baseModeConfigMutable()->flap_retracted = constrain((int8_t)sbufReadU8(src), -100, 100);
-        baseModeConfigMutable()->flap_threshold = constrain(sbufReadU8(src), FLAP_THRESHOLD_MIN, FLAP_THRESHOLD_MAX);
         for (int i = 0; i < 3; i++)
             throws->stick_throw[i] = constrain(sbufReadU8(src), STICK_THROW_MIN, STICK_THROW_MAX);
         for (int i = 0; i < 3; i++)

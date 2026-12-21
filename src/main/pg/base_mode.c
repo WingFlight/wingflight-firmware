@@ -22,11 +22,8 @@
 #include "pg/base_mode.h"
 
 
-PG_REGISTER_WITH_RESET_TEMPLATE(baseModeConfig_t, baseModeConfig, PG_BASE_MODE_CONFIG, 0);
+PG_REGISTER_WITH_RESET_TEMPLATE(baseModeConfig_t, baseModeConfig, PG_BASE_MODE_CONFIG, 1);
 
 PG_RESET_TEMPLATE(baseModeConfig_t, baseModeConfig,
     .rate_default = 0,
-    .flap_channel = FLAP_CHANNEL_AUTO,
-    .flap_retracted = -100,
-    .flap_threshold = 10,
 );
