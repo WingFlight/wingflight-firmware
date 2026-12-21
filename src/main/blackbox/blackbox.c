@@ -1719,9 +1719,7 @@ static bool blackboxWriteSysinfo(void)
 
         BLACKBOX_PRINT_HEADER_ARRAY("rc_rates", "%d", 3,                    currentControlRateProfile->rcRates);
         BLACKBOX_PRINT_HEADER_ARRAY("rc_expo", "%d", 3,                     currentControlRateProfile->rcExpo);
-        BLACKBOX_PRINT_HEADER_ARRAY("rates", "%d", 3,                       currentControlRateProfile->sRates);
         BLACKBOX_PRINT_HEADER_ARRAY("throw", "%d", 3,                       throwConfigs(getCurrentControlRateProfileIndex())->stick_throw);
-        BLACKBOX_PRINT_HEADER_ARRAY("throw_expo", "%d", 3,                  throwConfigs(getCurrentControlRateProfileIndex())->throw_expo);
         BLACKBOX_PRINT_HEADER_LINE("base_mode", "%d",                      baseModeConfig()->rate_default);
         BLACKBOX_PRINT_HEADER_ARRAY("response_time", "%d", 3,               currentControlRateProfile->response_time);
         BLACKBOX_PRINT_HEADER_ARRAY("accel_limit", "%d", 3,                 currentControlRateProfile->accel_limit);

@@ -29,9 +29,8 @@
 typedef struct controlRateConfig_s {
     char profileName[MAX_RATE_PROFILE_NAME_LENGTH + 1];
 
-    uint8_t rcRates[3];
-    uint8_t rcExpo[3];
-    uint8_t sRates[3];
+    uint8_t rcRates[3];                     // rate % (1..200): 100 % = 500 deg/s at full stick
+    uint8_t rcExpo[3];                      // expo %, shared by the rate curve and the throws
 
     uint8_t levelExpo[2];                   // roll/pitch level mode expo
 
@@ -52,15 +51,13 @@ PG_DECLARE_ARRAY(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRatePro
 
 #define STICK_THROW_MIN         10
 #define STICK_THROW_MAX         100
-#define THROW_EXPO_MAX          100
 
 // Throws, one per rate profile, in their own storage so adding them resets no rates. The stick
 // path of DAMPED and MANUAL: full stick moves the surface stick_throw % of the PASSTHROUGH throw,
-// shaped by throw_expo, whatever the gains (see getThrowSetpoint()). RATE takes its feedforward
-// from the same throw (see pidApplyMode1()).
+// shaped by the shared axis expo in controlRateConfig_t (rcExpo), whatever the gains (see
+// getThrowSetpoint()). RATE takes its feedforward from the same throw (see pidApplyMode1()).
 typedef struct {
     uint8_t stick_throw[3];     // percent of the PASSTHROUGH throw at full stick, roll/pitch/yaw
-    uint8_t throw_expo[3];      // percent, cubic expo on the stick path
 } throwConfig_t;
 
 PG_DECLARE_ARRAY(throwConfig_t, CONTROL_RATE_PROFILE_COUNT, throwConfigs);

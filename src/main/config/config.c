@@ -200,7 +200,6 @@ static void validateAndFixRatesSettings(void)
     for (unsigned profileIndex = 0; profileIndex < CONTROL_RATE_PROFILE_COUNT; profileIndex++) {
         for (unsigned axis = FD_ROLL; axis <= FD_YAW; axis++) {
             controlRateProfilesMutable(profileIndex)->rcRates[axis] = constrain(controlRateProfilesMutable(profileIndex)->rcRates[axis], 0, CONTROL_RATE_CONFIG_RC_RATES_MAX);
-            controlRateProfilesMutable(profileIndex)->sRates[axis] = constrain(controlRateProfilesMutable(profileIndex)->sRates[axis], 0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX);
             controlRateProfilesMutable(profileIndex)->rcExpo[axis] = constrain(controlRateProfilesMutable(profileIndex)->rcExpo[axis], 0, CONTROL_RATE_CONFIG_RC_EXPO_MAX);
         }
     }
@@ -362,13 +361,16 @@ static void validateAndFixConfig(void)
         }
     }
 
-    // Servo trim adjustments were removed (in-flight trim is taken over with TRIM CAPTURE):
-    // clear any leftover assignment from an older config so it does not sit as a dead slot.
+    // Servo trim and Shape (srate) adjustments were removed: clear any leftover assignment
+    // from an older config so it does not sit as a dead slot.
     for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
         adjustmentRange_t *range = adjustmentRangesMutable(i);
         if (range->function == ADJUSTMENT_SERVO_TRIM_ROLL ||
             range->function == ADJUSTMENT_SERVO_TRIM_PITCH ||
-            range->function == ADJUSTMENT_SERVO_TRIM_YAW) {
+            range->function == ADJUSTMENT_SERVO_TRIM_YAW ||
+            range->function == ADJUSTMENT_PITCH_SRATE ||
+            range->function == ADJUSTMENT_ROLL_SRATE ||
+            range->function == ADJUSTMENT_YAW_SRATE) {
             range->function = ADJUSTMENT_NONE;
         }
     }

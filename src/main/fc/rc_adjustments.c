@@ -159,9 +159,7 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     // see rc_adjustments.h. adjConfig->cfgName == NULL is already checked in
     // processRcAdjustments() below, so this hole is handled safely.
 
-    ADJ_ENTRY(PITCH_SRATE,                  0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
-    ADJ_ENTRY(ROLL_SRATE,                   0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
-    ADJ_ENTRY(YAW_SRATE,                    0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
+    // ADJUSTMENT_*_SRATE (5-7) intentionally have no entries -- reserved, see rc_adjustments.h.
     ADJ_ENTRY(PITCH_RC_RATE,                1, CONTROL_RATE_CONFIG_RC_RATES_MAX),
     ADJ_ENTRY(ROLL_RC_RATE,                 1, CONTROL_RATE_CONFIG_RC_RATES_MAX),
     ADJ_ENTRY(YAW_RC_RATE,                  1, CONTROL_RATE_CONFIG_RC_RATES_MAX),

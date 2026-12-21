@@ -345,15 +345,6 @@ static void showRateProfilePage(void)
     i2c_OLED_set_line(dev, rowIndex++);
     i2c_OLED_send_string(dev, lineBuffer);
 
-    tfp_sprintf(lineBuffer, "Super  %3d %3d %3d",
-        controlRateConfig->sRates[FD_ROLL],
-        controlRateConfig->sRates[FD_PITCH],
-        controlRateConfig->sRates[FD_YAW]
-    );
-    padLineBuffer();
-    i2c_OLED_set_line(dev, rowIndex++);
-    i2c_OLED_send_string(dev, lineBuffer);
-
     tfp_sprintf(lineBuffer, "Expo   %3d %3d %3d",
         controlRateConfig->rcExpo[FD_ROLL],
         controlRateConfig->rcExpo[FD_PITCH],

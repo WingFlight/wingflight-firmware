@@ -3,6 +3,33 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Simplified Rates: Rate %, One Expo, No Shape (MSP API 22.17)
+
+The rates page is now one stick-shaping curve (`fc/rc_rates.c`, `flight/setpoint.c`):
+
+- `roll/pitch/yaw_rc_rate` is **Rate %**: 1-200 %, 100 % = 500 deg/s at
+  full stick (200 % = 1000 deg/s). It is the same stored value as before
+  (500 deg/s per unit in the old display), now shown as a percentage; the
+  maximum velocity is Rate % x 5 deg/s.
+- `roll/pitch/yaw_expo` is the one cubic expo, 0-100 %, shared by the RATE
+  curve and the DAMPED/MANUAL throw path: `x(1-e) + x^3 e`.
+- **Shape is removed**: the `roll/pitch/yaw_srate` CLI settings, the `rates`
+  Blackbox header line, the Shape column and the Shape adjustment functions
+  are gone. Adjustment IDs 5-7 are reserved and leftover assignments are
+  cleared on load (`fc/rc_adjustments.h`, `config/config.c`).
+- `throw_expo` is removed; the throws use the shared axis expo. The
+  `throw_expo` CLI setting and Blackbox `throw_expo` header line are gone.
+- **Storage:** `PG_CONTROL_RATE_PROFILES` version 9 (Shape removed) resets
+  rate profiles; `PG_THROW_CONFIG` version 1 (throw_expo removed) resets
+  throws.
+- **MSP:** `MSP_RC_TUNING` drops the three Shape bytes (one per axis): per
+  axis U8 rc_rate (Rate %), U8 expo, U8 response time, U16 accel limit, then
+  the boost and yaw dynamic fields. `MSP2_WING_BASE_MODE_CONFIG` payload
+  version 3 drops throw_expo: reply 12 bytes (version, rate_default, throw
+  x3, gyro_authority x3, iterm_stick_limit x3, status), set 10 bytes. The
+  API version is not bumped manually; the Configurator, Ethos and EdgeTX
+  clients and the docs are updated in step.
+
 ## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
 
 **The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
@@ -14,8 +41,8 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
 `flight/pid.c`, `flight/setpoint.c`).
 
 - **DAMPED** (default): the stick moves the surface through the **throw**:
-  `throw` % of the PASSTHROUGH throw at full stick, shaped by `throw_expo`
-  (cubic). The gyro only damps rotation: P on the gyro only and D, capped by
+  `throw` % of the PASSTHROUGH throw at full stick, shaped by the shared axis
+  `expo` (cubic). The gyro only damps rotation: P on the gyro only and D, capped by
   `gyro_authority` (default 40 % travel). No I: trims, flaps and flap
   compensation are offsets nothing integrates away. P, D, F, the master gain,
   gain curves and the rates never change the stick's travel; TPA and GPS speed
@@ -25,7 +52,7 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   `setpoint_boost_gain` are RATE's stick feel and don't act in DAMPED: the
   throw path takes the stick before the boost, and B differentiates the
   setpoint as RATE sees it and fades in with RATE.
-- **MANUAL** is DAMPED without the gyro: `throw` and `throw_expo`, not
+- **MANUAL** is DAMPED without the gyro: `throw` and the shared `expo`, not
   attenuated. It no longer depends on F or the rates; `MANUAL_MIN_THROW` is
   gone. Turning the gain knob to 0 in DAMPED gives MANUAL's travel, scaled
   by TPA and GPS speed attenuation (1 with the defaults), which MANUAL as the
@@ -79,7 +106,6 @@ damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
 | Setting | Scope | Range | Default |
 |---|---|---|---|
 | `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
-| `throw_expo` | rate profile, roll,pitch,yaw | 0-100 % | 30,30,30 |
 | `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
 | `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
 | `rate_default` | global | OFF/ON | OFF |
@@ -93,18 +119,19 @@ MANUAL.
 
 **Storage.** New parameter groups `PG_THROW_CONFIG` (1029, per rate profile)
 and `PG_BASE_MODE_CONFIG` (1030); `PG_PID_AXIS_CONFIG` is 1028 (1027 on
-`feature/4d`, taken by `PG_SERVO_NAMES` here). Nothing existing is reset.
-Blackbox header lines `throw`, `throw_expo`, `base_mode`, `iterm_stick_limit`,
+`feature/4d`, taken by `PG_SERVO_NAMES` here). The rate simplification above
+bumps `PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting
+those settings. Blackbox header lines `throw`, `base_mode`, `iterm_stick_limit`,
 `gyro_authority`.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 2, U8
-`rate_default`, U8 x3 `throw` and U8 x3 `throw_expo` of the current rate
-profile, U8 x3 `gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 3, U8
+`rate_default`, U8 x3 `throw` of the current rate profile, U8 x3
+`gyro_authority` and U8 x3 `iterm_stick_limit` of the current PID
 profile, then U8 status flags (bit 0 RATE flown, 1 RATE selected).
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (13 bytes), and is refused while armed: these settings
+version byte and status (10 bytes), and is refused while armed: these settings
 decide the base mode and MANUAL's travel. It writes the current rate and PID
 profile, so a client keeps the profile it read selected until it has written.
 `MSP_SET_PID_TUNING` clamps F to 0-200.
@@ -132,7 +159,7 @@ takes over the radio trim offsets in flight, in the style of AegisV2
   the captured offset for setpoint, airborne, snap relax, I-term stick limit,
   gain curve position and the tune advisor, so in RATE a radio trim is not a
   rotation command. The offset is added back as a surface offset
-  (`getTrimSurfaceOffset()`, `stick_throw * throw_expo(trim)`) to the PID
+  (`getTrimSurfaceOffset()`, `stick_throw * expo(trim)`) to the PID
   output in `pidApplyMode0()`/`pidApplyMode1()` (TPA/SPA scaled in mode 1),
   and as a second throw term in `getManualDeflection()`; PASSTHROUGH keeps
   the raw RC channels. In DAMPED and MANUAL the radio trim still moves the

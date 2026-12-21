@@ -408,10 +408,10 @@
 // its address byte to its CRC. Frames in a reply are removed from the capture.
 #define MSP2_WING_CRSF_SNIFFER                0x5F3D
 // Base modes and throws (flight/base_mode.c, pg/base_mode.h, throwConfig_t, pidAxisConfig_t).
-// Reply: U8 payload version (2), U8 rate_default, U8 x3 throw (%) and U8 x3 throw_expo (%) of the
-// current rate profile, U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current
-// PID profile, then status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected).
-// Set: the same settings without the version byte and status, 13 bytes.
+// Reply: U8 payload version (3), U8 rate_default, U8 x3 throw (%) of the current rate profile,
+// U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current PID profile, then
+// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected). The throws share the axis
+// expo (MSP_RC_TUNING). Set: the same settings without the version byte and status, 10 bytes.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
 #define MSP_V2_FRAME                         255

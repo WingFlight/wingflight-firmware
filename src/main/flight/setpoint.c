@@ -36,6 +36,7 @@
 
 #include "fc/runtime_config.h"
 #include "fc/rc.h"
+#include "fc/rc_rates.h"
 
 #include "setpoint.h"
 
@@ -180,10 +181,10 @@ float getStickThrow(int axis)
     return constrain(sp.throwConfig->stick_throw[axis], STICK_THROW_MIN, STICK_THROW_MAX) * 0.01f;
 }
 
-// Stick shape of the throw path, -1..1: cubic expo, independent of the rates curve
+// Stick shape of the throw path, -1..1: cubic expo, the same axis expo as the rates curve
 static float applyThrowExpo(int axis, float stick)
 {
-    const float expo = MIN(sp.throwConfig->throw_expo[axis], THROW_EXPO_MAX) * 0.01f;
+    const float expo = MIN(currentControlRateProfile->rcExpo[axis], CONTROL_RATE_CONFIG_RC_EXPO_MAX) * 0.01f;
     const float x = fminf(fabsf(stick), 1.0f);
 
     return copysignf(x * (1.0f - expo) + x * x * x * expo, stick);
@@ -199,7 +200,7 @@ float getThrowSetpoint(int axis)
 }
 
 // MANUAL: the stick path of DAMPED without the gyro, stick_throw % of the PASSTHROUGH throw at
-// full stick, shaped by throw_expo. Built from sp.deflection (smoothing, yaw range and response
+// full stick, shaped by the shared axis expo. Built from sp.deflection (smoothing, yaw range and response
 // limit applied, before the setpoint boost kick). Not attenuated by TPA/SPA: MANUAL is the
 // bail-out mode. Until the throws, this was Kf times the rates curve, so F and the rates changed
 // MANUAL's travel.

@@ -1475,12 +1475,10 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 2); // payload version
+        sbufWriteU8(dst, 3); // payload version -- 3 drops throw_expo (shared axis expo)
         sbufWriteU8(dst, baseModeConfig()->rate_default);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
-        for (int i = 0; i < 3; i++)
-            sbufWriteU8(dst, throws->throw_expo[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->gyro_authority[i]);
         for (int i = 0; i < 3; i++)
@@ -1799,7 +1797,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int i = 0; i < 3; i++) {
             sbufWriteU8(dst, currentControlRateProfile->rcRates[i]);
             sbufWriteU8(dst, currentControlRateProfile->rcExpo[i]);
-            sbufWriteU8(dst, currentControlRateProfile->sRates[i]);
             sbufWriteU8(dst, currentControlRateProfile->response_time[i]);
             sbufWriteU16(dst, currentControlRateProfile->accel_limit[i]);
         }
@@ -3403,7 +3400,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         for (int i = 0; i < 3; i++) {
             currentControlRateProfile->rcRates[i] = sbufReadU8(src);
             currentControlRateProfile->rcExpo[i] = sbufReadU8(src);
-            currentControlRateProfile->sRates[i] = sbufReadU8(src);
             currentControlRateProfile->response_time[i] = sbufReadU8(src);
             currentControlRateProfile->accel_limit[i] = sbufReadU16(src);
         }
@@ -4922,11 +4918,11 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
-        // Exact length, so a GET-format payload is refused. Throws and expo are clamped where
+        // Exact length, so a GET-format payload is refused. Throws are clamped where
         // they are used, the axis settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
         // on the ground, not changed in flight.
-        if (dataSize != 13 || ARMING_FLAG(ARMED)) {
+        if (dataSize != 10 || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -4934,8 +4930,6 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         baseModeConfigMutable()->rate_default = sbufReadU8(src) ? 1 : 0;
         for (int i = 0; i < 3; i++)
             throws->stick_throw[i] = constrain(sbufReadU8(src), STICK_THROW_MIN, STICK_THROW_MAX);
-        for (int i = 0; i < 3; i++)
-            throws->throw_expo[i] = MIN(sbufReadU8(src), THROW_EXPO_MAX);
         for (int i = 0; i < 3; i++)
             axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
         for (int i = 0; i < 3; i++)
