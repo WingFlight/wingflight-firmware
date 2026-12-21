@@ -124,8 +124,7 @@ COMMON_SRC = \
             flight/hold_engine.c \
             flight/atthold.c \
             flight/tv_hold.c \
-            flight/autotrim.c \
-            flight/trim_monitor.c \
+            flight/trim_capture.c \
             flight/setpoint.c \
             flight/wiggle.c \
             flight/airborne.c \

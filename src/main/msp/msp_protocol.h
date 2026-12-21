@@ -287,7 +287,8 @@
 #define MSP_MULTIPLE_MSP                     230
 #define MSP_SERVO_CURVES                     231
 #define MSP_SET_SERVO_CURVE                  232
-#define MSP_SERVO_TRIM                       233
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP_SERVO_TRIM                    233
 #define MSP_MODE_RANGES_EXTRA                238
 #define MSP_ACC_TRIM                         240
 #define MSP_SET_ACC_TRIM                     239
@@ -347,9 +348,8 @@
 // Holds a PWM servo at mid + offset, ignoring its travel limits, so a setup tool can find
 // the mechanical end stops without widening the stored limits (flight/servos.c).
 #define MSP2_WING_SET_SERVO_PROBE             0x5F1C
-// Sets one servo's saved trim in us (added at the output on top of the center, never
-// changing it). Read back with MSP_SERVO_TRIM, which appends the saved trims.
-#define MSP2_WING_SET_SERVO_TRIM              0x5F1D
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP2_WING_SET_SERVO_TRIM           0x5F1D
 // FBUS mux FPGA (STM32F7X2M builds only): channel modes, the FPGA's state and which UART
 // it uses. 0x5F1E-0x5F21 are taken by the FBUS OTA commands on a sibling branch.
 #define MSP2_WING_FBUS_MUX_CONFIG             0x5F22

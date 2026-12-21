@@ -362,6 +362,17 @@ static void validateAndFixConfig(void)
         }
     }
 
+    // Servo trim adjustments were removed (in-flight trim is taken over with TRIM CAPTURE):
+    // clear any leftover assignment from an older config so it does not sit as a dead slot.
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        adjustmentRange_t *range = adjustmentRangesMutable(i);
+        if (range->function == ADJUSTMENT_SERVO_TRIM_ROLL ||
+            range->function == ADJUSTMENT_SERVO_TRIM_PITCH ||
+            range->function == ADJUSTMENT_SERVO_TRIM_YAW) {
+            range->function = ADJUSTMENT_NONE;
+        }
+    }
+
 #if defined(USE_ESC_SENSOR)
     // Enable ESC_SENSOR when FBUS transport is available either from FBUS master
     // or from standalone S.Port master.

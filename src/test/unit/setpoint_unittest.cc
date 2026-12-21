@@ -44,6 +44,8 @@ class MockInterface {
 
 extern "C" {
 float getRcDeflection(int axis) { return g_mock->getRcDeflection(axis); }
+float getRcControlDeflection(int axis) { return g_mock->getRcDeflection(axis); }
+float getRcTrimDeflection(int axis) { (void)axis; return 0.0f; }
 }
 
 // Mocked variables

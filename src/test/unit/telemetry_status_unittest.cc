@@ -23,9 +23,8 @@ extern "C" {
 #include "platform.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
-#include "flight/trim_monitor.h"
 #include "sensors/battery.h"
 #include "sensors/sensors.h"
 #include "telemetry/status.h"
@@ -47,8 +46,7 @@ static struct {
     bool gyroOverflow, accCalibrated;
     bool servoOverride, mixerOverride, motorOverride, modeOverride;
     bool attHold, tvHold, trainer;
-    autoTrimState_e autoTrim;
-    trimMonitorState_e trim[3];
+    trimCaptureState_e trimCapture;
     bool blackboxLogging, blackboxFull;
     bool logic[16];
     uint8_t pidProfile, ratesProfile, batteryProfile, tvProfile;
@@ -95,8 +93,7 @@ bool isModeOverrideActive(void) { return fc.modeOverride; }
 bool attHoldIsHolding(int axis) { return fc.attHold && axis == 0; }
 bool tvHoldIsHolding(int axis) { return fc.tvHold && axis == 1; }
 bool acroTrainerIsLimiting(int axis) { return fc.trainer && axis == 1; }
-autoTrimState_e autoTrimGetState(void) { return fc.autoTrim; }
-trimMonitorState_e trimMonitorGetState(int axis) { return fc.trim[axis]; }
+trimCaptureState_e trimCaptureGetState(void) { return fc.trimCapture; }
 bool blackboxIsLogging(void) { return fc.blackboxLogging; }
 bool isBlackboxDeviceFull(void) { return fc.blackboxFull; }
 bool logicConditionGetValue(int index) { return index >= 0 && index < 16 && fc.logic[index]; }
@@ -149,7 +146,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
     fc.gyroOverflow = true;
     fc.servoOverride = true;
     fc.trainer = true;
-    fc.autoTrim = AUTOTRIM_SAVE_PENDING;              // 2
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;           // 2
     fc.blackboxLogging = true;
     fc.logic[0] = fc.logic[3] = true;
     fc.logic[4] = true;                               // beyond the four reported
@@ -163,7 +160,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
         (2u << 14) |                                  // battery critical
         (1u << 17) | (1u << 18) |                     // saturated, gyro overflow
         (1u << 20) | (1u << 21) |                     // override, assist
-        (2u << 22) |                                  // autotrim save pending
+        (2u << 22) |                                  // trim capture captured
         (1u << 24) |                                  // blackbox logging
         (1u << 25) | (1u << 28);                      // logic conditions 1 and 4
 
@@ -301,19 +298,6 @@ TEST_F(TelemetryStatusTest, GpsNavUnsupportedOnlyWhenNavIsSetUp)
     EXPECT_FALSE(unsupported());
 }
 
-// The radio decodes these per axis: 0 in trim, 1 right / nose up, 2 left / nose down.
-TEST_F(TelemetryStatusTest, TrimFieldsPerAxis)
-{
-    fc.trim[FD_ROLL] = TRIM_MONITOR_RIGHT_UP;
-    fc.trim[FD_PITCH] = TRIM_MONITOR_LEFT_DOWN;
-    fc.trim[FD_YAW] = TRIM_MONITOR_IN_TRIM;
-    EXPECT_EQ((1u << 23) | (2u << 25), telemetrySystemConfig() & (0x3Fu << 23));
-
-    fc.trim[FD_ROLL] = TRIM_MONITOR_IN_TRIM;
-    fc.trim[FD_YAW] = TRIM_MONITOR_LEFT_DOWN;
-    EXPECT_EQ((2u << 25) | (2u << 27), telemetrySystemConfig() & (0x3Fu << 23));
-}
-
 TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
 {
     for (bool *flag : {&fc.airborne, &fc.motorsRunning, &fc.rxLink, &fc.backupEnabled, &fc.backupActive,
@@ -330,8 +314,7 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
     fc.sensorMask = UINT32_MAX;
     fc.failsafe = FAILSAFE_GPS_RESCUE;
     fc.battery = BATTERY_INIT;
-    fc.autoTrim = AUTOTRIM_SAVE_PENDING;
-    fc.trim[FD_ROLL] = fc.trim[FD_PITCH] = fc.trim[FD_YAW] = TRIM_MONITOR_LEFT_DOWN;
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
     fc.pidProfile = fc.ratesProfile = fc.batteryProfile = fc.tvProfile = 5;
     armingFlags = 0xFF;
     stateFlags = 0xFF;

@@ -151,7 +151,6 @@ cli_unittest_SRC := \
 		$(USER_DIR)/pg/rx.c \
 		$(USER_DIR)/pg/serial.c \
 		$(USER_DIR)/pg/servo_name.c \
-		$(USER_DIR)/pg/servo_trim.c \
 		$(USER_DIR)/pg/servos.c \
 		$(USER_DIR)/pg/system.c \
 		$(USER_DIR)/pg/pg.c
@@ -467,12 +466,6 @@ crsf_sniffer_unittest_SRC := \
 crsf_sniffer_unittest_DEFINES := \
         USE_CRSF_SENSORS= \
         USE_CRSF_SNIFFER=
-
-trim_monitor_unittest_SRC := \
-        $(USER_DIR)/flight/trim_monitor.c
-
-trim_monitor_unittest_DEFINES := \
-        USE_SERVOS=
 
 tune_advisor_unittest_DEFINES := \
         USE_TUNE_ADVISOR=

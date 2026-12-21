@@ -37,7 +37,7 @@
 
 #include "flight/airborne.h"
 #include "flight/atthold.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "flight/gps_nav.h"
 #include "flight/gps_rescue.h"
@@ -46,7 +46,6 @@
 #include "flight/motors.h"
 #include "flight/servos.h"
 #include "flight/trainer.h"
-#include "flight/trim_monitor.h"
 #include "flight/tv_hold.h"
 
 #include "io/beeper.h"
@@ -217,7 +216,7 @@ uint32_t telemetrySystemStatus(void)
         status |= TELEM_STATUS_ASSIST_HOLDING;
 
 #ifdef USE_SERVOS
-    status |= field(autoTrimGetState(), TELEM_STATUS_AUTOTRIM_MASK, TELEM_STATUS_AUTOTRIM_SHIFT);
+    status |= field(trimCaptureGetState(), TELEM_STATUS_TRIM_CAPTURE_MASK, TELEM_STATUS_TRIM_CAPTURE_SHIFT);
 #endif
 
 #ifdef USE_BLACKBOX
@@ -272,12 +271,6 @@ uint32_t telemetrySystemConfig(void)
         config |= TELEM_CONFIG_RPM_SOURCE_ACTIVE;
     if (gpsNavUnsupported())
         config |= TELEM_CONFIG_GPS_NAV_UNSUPPORTED;
-
-#ifdef USE_SERVOS
-    config |= field(trimMonitorGetState(FD_ROLL), TELEM_CONFIG_TRIM_MASK, TELEM_CONFIG_TRIM_ROLL_SHIFT);
-    config |= field(trimMonitorGetState(FD_PITCH), TELEM_CONFIG_TRIM_MASK, TELEM_CONFIG_TRIM_PITCH_SHIFT);
-    config |= field(trimMonitorGetState(FD_YAW), TELEM_CONFIG_TRIM_MASK, TELEM_CONFIG_TRIM_YAW_SHIFT);
-#endif
 
     return config;
 }

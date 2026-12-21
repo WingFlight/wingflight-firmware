@@ -100,7 +100,7 @@ typedef enum {
     INFLIGHT_MODE_BIT    = 8,
     // bit 9 reserved (was AUTOHOVER_MODE, removed) -- do not reuse, telemetry and logs still carry it
     MANUAL_MODE_BIT      = 10,
-    AUTOTRIM_MODE_BIT    = 11,
+    TRIM_CAPTURE_MODE_BIT = 11,
     LOITER_MODE_BIT      = 12,
     RTH_MODE_BIT         = 13,
     // bit 14 reserved (was TRADITIONAL_MODE, retired) -- do not reuse, telemetry and logs still carry it
@@ -134,10 +134,10 @@ typedef enum {
     // stabilisation at all, unlike PASSTHROUGH_MODE which also strips the rates/expo curve itself
     // and feeds raw radio deflection straight through.
     MANUAL_MODE          = BIT(MANUAL_MODE_BIT),
-    // AUTO TRIM: mirrors BOXAUTOTRIM's switch position (not the internal capture state machine in
-    // flight/autotrim.c) purely so telemetry/OSD/Lua consumers can see it, the same way every other
-    // switch-driven mode is exposed.
-    AUTOTRIM_MODE        = BIT(AUTOTRIM_MODE_BIT),
+    // TRIM CAPTURE: mirrors BOXTRIMCAPTURE's switch position (not the internal trim capture state
+    // in flight/trim_capture.c) purely so telemetry/OSD/Lua consumers can see it, the same way every
+    // other switch-driven mode is exposed.
+    TRIM_CAPTURE_MODE    = BIT(TRIM_CAPTURE_MODE_BIT),
     // GPS LOITER / GPS RTH: basic fixed-wing position-hold and return-to-home. See flight/gps_nav.c
     // for the guidance controller; both force ANGLE_MODE-style leveling (like GPS_RESCUE_MODE) and
     // inject a bank/pitch angle on top of the pilot's stick input, throttle stays manual.

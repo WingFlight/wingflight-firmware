@@ -810,7 +810,7 @@ static float getItermStickFactor(int axis)
         return 1.0f;
 #endif
 
-    const float deflection = fabsf(getRcDeflection(axis));
+    const float deflection = fabsf(getRcControlDeflection(axis));
     const float factor = constrainf((limit - deflection) / (0.5f * limit), 0.0f, 1.0f);
 
     DEBUG_AXIS(ITERM_RELAX, axis, 6, factor * 1000);
@@ -923,7 +923,7 @@ static void updateSnapRelax(void)
     float first = 0, last = timeCap;
 
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        if (fabsf(getRcDeflection(axis)) >= pid.snapRelaxThreshold) {
+        if (fabsf(getRcControlDeflection(axis)) >= pid.snapRelaxThreshold) {
             pid.snapAboveTime[axis] = MIN(pid.snapAboveTime[axis] + pid.dT, timeCap);
             first = MAX(first, pid.snapAboveTime[axis]);
             last = MIN(last, pid.snapAboveTime[axis]);
@@ -941,7 +941,7 @@ static void updateSnapRelax(void)
         pid.snapActive = true;
         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
             // In setpoint sign: setpointUpdate() negates yaw, so yaw's stick sign is flipped.
-            const float deflection = (axis == FD_YAW) ? -getRcDeflection(axis) : getRcDeflection(axis);
+            const float deflection = (axis == FD_YAW) ? -getRcControlDeflection(axis) : getRcControlDeflection(axis);
             pid.snapDirection[axis] = (deflection > 0) ? 1.0f : -1.0f;
         }
     }
@@ -958,9 +958,9 @@ static void updateSnapRelax(void)
     DEBUG(SNAP_RELAX, 0, lrintf(pid.snapRelax * 1000));
     DEBUG(SNAP_RELAX, 1, pid.snapActive);
     DEBUG(SNAP_RELAX, 2, lrintf((first - last) * 1000));
-    DEBUG(SNAP_RELAX, 3, lrintf(getRcDeflection(FD_ROLL) * 1000));
-    DEBUG(SNAP_RELAX, 4, lrintf(getRcDeflection(FD_PITCH) * 1000));
-    DEBUG(SNAP_RELAX, 5, lrintf(getRcDeflection(FD_YAW) * 1000));
+    DEBUG(SNAP_RELAX, 3, lrintf(getRcControlDeflection(FD_ROLL) * 1000));
+    DEBUG(SNAP_RELAX, 4, lrintf(getRcControlDeflection(FD_PITCH) * 1000));
+    DEBUG(SNAP_RELAX, 5, lrintf(getRcControlDeflection(FD_YAW) * 1000));
 }
 
 // Scale for an error term: below 1 only while a snap is relaxed and the
@@ -1139,7 +1139,7 @@ static void pidApplyMode0(uint8_t axis)
   //// PID Sum
 
     // Calculate PID sum
-    pid.data[axis].pidSum = pid.data[axis].F;
+    pid.data[axis].pidSum = pid.data[axis].F + getTrimSurfaceOffset(axis);
 }
 
 
@@ -1185,7 +1185,7 @@ static float pidEvaluateGainCurve(const gainCurve_t *curve, float mag)
 // the thrust-vector loop so its runtime gains report the same position.
 float pidGetGainCurvePosition(uint8_t axis)
 {
-    return fminf(1.0f, fabsf(getRcDeflection(axis)));
+    return fminf(1.0f, fabsf(getRcControlDeflection(axis)));
 }
 
 // Scale from a gain curve (1..GAIN_CURVE_COUNT, 0 = none) at this axis's
@@ -1468,9 +1468,12 @@ static void pidApplyMode1(uint8_t axis)
 
   //// PID Sum
 
-    // Calculate sum of all terms (no Offset/HSI term -- heli-only)
+    // Calculate sum of all terms (no Offset/HSI term -- heli-only). The captured radio trim is
+    // a surface offset, not a rate command: it is added here outside the gains so the surface
+    // stays trimmed while the control law reads a centred stick.
+    const float trimSurface = atten * getTrimSurfaceOffset(axis);
     pid.data[axis].pidSum = pid.data[axis].P + pid.data[axis].I + pid.data[axis].D +
-                            pid.data[axis].F + pid.data[axis].B;
+                            pid.data[axis].F + pid.data[axis].B + trimSurface;
 }
 
 

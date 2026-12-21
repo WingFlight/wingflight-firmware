@@ -118,6 +118,49 @@ until it has written. `MSP_SET_PID_TUNING` clamps F to 0-200.
 `MSP_SET_RESET_CURR_PID` also resets `gyro_authority` and `iterm_stick_limit`.
 The thrust vector loop is unchanged.
 
+## In-Flight Trim Take-Over and Servo Trim Removal
+
+With DAMPED and MANUAL as the primary modes, the separate servo trim system
+was redundant: in DAMPED and MANUAL the radio's own trims already move the
+surfaces. The per-servo trim storage and everything built on it were removed,
+and **TRIM CAPTURE** (box permanent ID 60 unchanged, formerly AUTO TRIM) now
+takes over the radio trim offsets in flight, in the style of AegisV2
+(`flight/trim_capture.c`, `fc/rc.c`, `flight/setpoint.c`, `flight/pid.c`).
+
+- **TRIM CAPTURE** (MANUAL or DAMPED, armed, airborne, receiver signal, no
+  failsafe): with the switch off for 0.2 s then on for 1.0 s, and the roll,
+  pitch and yaw channels still within 10 us for 1.0 s (restarting on movement,
+  5 s timeout), the mean channel offset from `rc_center` is stored per axis.
+  A capture beyond 0.30 of full stick travel on any axis is refused. Offsets
+  are RAM only -- cleared by a restart and not written to EEPROM -- and a new
+  capture replaces them. Status telemetry bits 22-23 report 0 idle, 1
+  capturing, 2 captured (shown for 3 s after a capture).
+- **Control law sees a centred stick.** `getRcControlDeflection()` subtracts
+  the captured offset for setpoint, airborne, snap relax, I-term stick limit,
+  gain curve position and the tune advisor, so in RATE a radio trim is not a
+  rotation command. The offset is added back as a surface offset
+  (`getTrimSurfaceOffset()`, `stick_throw * throw_expo(trim)`) to the PID
+  output in `pidApplyMode0()`/`pidApplyMode1()` (TPA/SPA scaled in mode 1),
+  and as a second throw term in `getManualDeflection()`; PASSTHROUGH keeps
+  the raw RC channels. In DAMPED and MANUAL the radio trim still moves the
+  surfaces as before.
+- **Removed:** the saved and runtime per-servo trim (`servoTrims` PG
+  `PG_SERVO_TRIMS`, 1024, left reserved), the trim monitor
+  (`flight/trim_monitor.c`), the Servo Trim Roll/Pitch/Yaw adjustments
+  (IDs 89-91 left reserved; leftover assignments cleared on load), the
+  `servo trim` CLI command, and `MSP_SERVO_TRIM` (233) /
+  `MSP2_WING_SET_SERVO_TRIM` (0x5F1D) (both left reserved). The telemetry
+  System Config out-of-trim bits 23-28 are spare. Accelerometer trim and
+  mounting trim are unchanged.
+- **Compatibility:** MSP API and firmware versions are not bumped. The
+  Configurator, Ethos Lua suite and docs are updated in step; the removed
+  MSP commands answer unsupported and their IDs are not reused. Saved servo
+  trims from older firmware are no longer read, and `servo trim` lines in
+  older CLI backups are rejected as unknown commands. The box name changes
+  from `AUTO TRIM` to `TRIM CAPTURE` at the same permanent ID 60; the flight
+  mode bit (11), the CRSF mode text (`TRIM CAPTURE`) and the System Status
+  trim capture state field (bits 22-23) keep their positions.
+
 ## RPM Sensor Status
 
 New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM

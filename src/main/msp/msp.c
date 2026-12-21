@@ -1105,25 +1105,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         }
         break;
 
-    case MSP_SERVO_TRIM:
-        // U8 count, then one S16 per servo of the live, runtime-only trim in us from
-        // continuous SERVO_TRIM_* adjustments (never saved), then one S16 per servo of
-        // the saved trim (servoTrims PG, from stepped SERVO_TRIM_* and AUTO TRIM). The
-        // saved block is appended so a client that only reads the runtime block still
-        // works.
-        {
-            const uint8_t count = getServoCount();
-
-            sbufWriteU8(dst, count);
-            for (int i = 0; i < count; i++) {
-                sbufWriteU16(dst, (int16_t)lrintf(getServoRuntimeTrim(i)));
-            }
-            for (int i = 0; i < count; i++) {
-                sbufWriteU16(dst, (int16_t)getServoSavedTrim(i));
-            }
-        }
-        break;
-
     case MSP_SERVO_CURVES:
         sbufWriteU8(dst, getServoCount());
 
@@ -3642,21 +3623,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (!setServoProbe(servo, offset, sbufReadU16(src))) {
             return MSP_RESULT_ERROR;
         }
-        break;
-    }
-
-    case MSP2_WING_SET_SERVO_TRIM: {
-        // U8 servo, S16 saved trim in us. Limited to SERVO_TRIM_LIMIT_PERCENT of the
-        // servo's scale, like every other way of setting it. Never changes the center.
-        if (dataSize != 3) {
-            return MSP_RESULT_ERROR;
-        }
-        const uint8_t servo = sbufReadU8(src);
-        const int16_t trim = sbufReadU16(src);
-        if (servo >= MAX_SUPPORTED_SERVOS) {
-            return MSP_RESULT_ERROR;
-        }
-        setServoSavedTrim(servo, trim);
         break;
     }
 

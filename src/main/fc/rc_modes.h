@@ -75,8 +75,9 @@ typedef enum {
     BOXUSER4,
     BOXAUTOHOVER,       // reserved (AUTO HOVER removed) -- kept to avoid renumbering later ids
     BOXMANUAL,          // MANUAL (was named GYRO OFF): same rates/expo curve as stabilised flight, but no gyro correction
-    BOXAUTOTRIM,        // AUTO TRIM: while armed, captures actual servo output over a fixed window
-                         // and writes it as the new center (see flight/autotrim.c)
+    BOXTRIMCAPTURE,     // TRIM CAPTURE: in MANUAL or DAMPED, hold on to capture the radio trim as a
+                         // RAM-only offset that RATE applies as a surface offset, not a stick command
+                         // (see flight/trim_capture.c)
     BOXTHRUSTVECTOR,    // THRUST VECTOR: live on/off for the independent TV mixer output
                          // -- gates the mix only, not a flight mode
                          // (see subTaskPidController() in fc/core.c)

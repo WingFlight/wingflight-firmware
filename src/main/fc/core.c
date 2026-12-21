@@ -77,11 +77,10 @@
 #include "flight/pid.h"
 #include "flight/trainer.h"
 #include "flight/atthold.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
-#include "flight/trim_monitor.h"
 #include "flight/tune_advisor.h"
 
 #include "io/beeper.h"
@@ -761,10 +760,10 @@ void processRxModes(timeUs_t currentTimeUs)
     // so the flap interlock sees this frame's flap channel (fc/tasks.c)
 
 #ifdef USE_SERVOS
-    if (IS_RC_MODE_ACTIVE(BOXAUTOTRIM)) {
-        ENABLE_FLIGHT_MODE(AUTOTRIM_MODE);
+    if (IS_RC_MODE_ACTIVE(BOXTRIMCAPTURE)) {
+        ENABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
     } else {
-        DISABLE_FLIGHT_MODE(AUTOTRIM_MODE);
+        DISABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
     }
 #endif // USE_SERVOS
 
@@ -934,9 +933,6 @@ void processRxModes(timeUs_t currentTimeUs)
     const bool safetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
     attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
 #endif // USE_ACC
-#ifdef USE_SERVOS
-    autoTrimUpdate();
-#endif // USE_SERVOS
 
     if (!IS_RC_MODE_ACTIVE(BOXPREARM) && ARMING_FLAG(WAS_ARMED_WITH_PREARM)) {
         DISABLE_ARMING_FLAG(WAS_ARMED_WITH_PREARM);
@@ -1033,9 +1029,6 @@ static void subTaskPidController(timeUs_t currentTimeUs)
 
 #ifdef USE_TUNE_ADVISOR
     tuneAdvisorUpdate(pidGetDT());
-#endif
-#ifdef USE_SERVOS
-    trimMonitorUpdate(pidGetDT());
 #endif
 }
 

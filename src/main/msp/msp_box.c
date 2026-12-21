@@ -99,7 +99,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 //    BOXITEM(BOXPARALYZE, "PARALYZE", 45), // reserved (PARALYZE removed)
 //    BOXITEM(BOXGPSRESCUE, "GPS RESCUE", 46), // reserved (redundant alias for BOXRTH removed)
     // permanentId 61/62 also reserved below, near BOXTHRUSTVECTOR -- kept out of numeric order here
-    // since these predate the MANUAL/AUTOTRIM/THRUSTVECTOR cluster; see the matching note there
+    // since these predate the MANUAL/TRIMCAPTURE/THRUSTVECTOR cluster; see the matching note there
     BOXITEM(BOXLOITER, "GPS LOITER", 61),
     BOXITEM(BOXRTH, "GPS RTH", 62),
     BOXITEM(BOXTRAINER, "TRAINER", 47),
@@ -115,7 +115,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 //    BOXITEM(BOXGOVBYPASS, "GOVERNOR BYPASS", 57), // heli governor removed
 //    BOXITEM(BOXAUTOHOVER, "AUTO HOVER", 58), // reserved (AUTO HOVER removed)
     BOXITEM(BOXMANUAL, "MANUAL", 59),
-    BOXITEM(BOXAUTOTRIM, "AUTO TRIM", 60),
+    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60),
     // permanentId 46 is BOXGPSRESCUE "GPS RESCUE" (see above) -- reserved, do not reuse
     // permanentId 61 is BOXLOITER "GPS LOITER" (see above, near BOXGPSRESCUE) -- do not reuse
     // permanentId 62 is BOXRTH "GPS RTH" (see above, near BOXGPSRESCUE) -- do not reuse
@@ -248,7 +248,7 @@ void initActiveBoxIds(void)
     BME(BOXPASSTHROUGH);
     BME(BOXMANUAL);
     BME(BOXRATE);
-    BME(BOXAUTOTRIM);
+    BME(BOXTRIMCAPTURE);
     BME(BOXGOVERNOR);
 
     BME(BOXTHRUSTVECTOR);

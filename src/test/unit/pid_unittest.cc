@@ -91,6 +91,8 @@ float getSetpointFullRate(int) { return 360; }
 float getStickThrow(int) { return mockThrow; }
 float getDeflection(int axis) { return g_mock->getDeflection(axis); }
 float getRcDeflection(int axis) { return g_mock ? g_mock->getDeflection(axis) : 0; }
+float getRcControlDeflection(int axis) { return getRcDeflection(axis); }
+float getTrimSurfaceOffset(int axis) { (void)axis; return 0.0f; }
 }
 
 TEST(Empty, BuildTest) {}

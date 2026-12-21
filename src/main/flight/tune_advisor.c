@@ -595,7 +595,7 @@ void tuneAdvisorUpdate(float dT)
         acc->gyro[axis] += pd[axis].gyroRate;
         acc->iterm[axis] += pd[axis].I;
         acc->pidSum[axis] += pd[axis].pidSum;
-        acc->deflection[axis] += getRcDeflection(axis);
+        acc->deflection[axis] += getRcControlDeflection(axis);
         acc->saturated[axis] |= pidAxisSaturated(axis);
     }
     ta.accCount++;

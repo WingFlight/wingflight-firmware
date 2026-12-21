@@ -103,7 +103,6 @@ bool cliMode = false;
 
 #include "pg/bus_servo.h"
 #include "pg/servo_name.h"
-#include "pg/servo_trim.h"
 #include "pg/logic_condition.h"
 #include "drivers/light_led.h"
 #include "drivers/motor.h"
@@ -2665,32 +2664,6 @@ static void cliModeColor(const char *cmdName, char *cmdline)
 #endif
 
 #ifdef USE_SERVOS
-// Saved servo trims (servoTrims PG), as "servo trim <servo> <us>". Printed after the
-// "servo" lines, so a restore sets the scales the trim limit is worked out from first.
-// Lists the servos in use, and any other that isn't at its default.
-static void printServoTrim(dumpFlags_t dumpMask, const servoTrim_t *servoTrims, const servoTrim_t *defaultServoTrims, const char *headingStr)
-{
-    const char *format = "servo trim %u %d";
-    const uint8_t servoCount = getServoCount();
-
-    headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
-
-    for (uint32_t i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
-        bool equalsDefault = false;
-        if (defaultServoTrims) {
-            equalsDefault = servoTrims[i].trim == defaultServoTrims[i].trim;
-        }
-        if (i >= servoCount && (!defaultServoTrims || equalsDefault)) {
-            continue;
-        }
-        if (defaultServoTrims) {
-            headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
-            cliDefaultPrintLinef(dumpMask, equalsDefault, format, i + 1, defaultServoTrims[i].trim);
-        }
-        cliDumpPrintLinef(dumpMask, equalsDefault, format, i + 1, servoTrims[i].trim);
-    }
-}
-
 // Servo names (servoNames PG), as "servo name <servo> <name>"; "servo name <servo>" with
 // no name clears one. Lists the named servos, and in a diff any name that differs from
 // the default (empty), so a restore also clears a name set since.
@@ -2866,25 +2839,6 @@ static void cliServo(const char *cmdName, char *cmdline)
                 setServoOverride(i, value);
                 printServoOverride(i);
             }
-        }
-        else {
-            cliShowInvalidArgumentCountError(cmdName);
-        }
-    }
-    else if (strcasecmp(args[FUNC], "trim") == 0) {
-        if (count == 1) {
-            printServoTrim(DUMP_MASTER, servoTrims(0), NULL, NULL);
-        }
-        else if (count == 3) {
-            enum { FUNC=0, INDEX, VALUE };
-            const int index = atoi(args[INDEX]);
-            if (index < 1 || index > MAX_SUPPORTED_SERVOS) {
-                cliShowArgumentRangeError(cmdName, NULL, 0, 0);
-                return;
-            }
-            // Limited to SERVO_TRIM_LIMIT_PERCENT of the servo's scale.
-            setServoSavedTrim(index - 1, atoi(args[VALUE]));
-            cliPrintLinef("servo trim %d %d", index, getServoSavedTrim(index - 1));
         }
         else {
             cliShowInvalidArgumentCountError(cmdName);
@@ -7129,7 +7083,6 @@ static void printConfig(const char *cmdName, char *cmdline, bool doDiff)
 
 #ifdef USE_SERVOS
             printServo(dumpMask, servoParams_CopyArray, servoParams(0), "servo");
-            printServoTrim(dumpMask, servoTrims_CopyArray, servoTrims(0), "servo trim");
             printServoName(dumpMask, servoNames_CopyArray, servoNames(0), "servo name");
 #endif
 
@@ -7528,8 +7481,6 @@ const clicmd_t cmdTable[] = {
                     "status\r\n\t"
                     "flags\r\n\t"
                     "flags <servo> <[+|-]FLAG> ...\r\n\t"
-                    "trim\r\n\t"
-                    "trim <servo> <us>\r\n\t"
                     "name\r\n\t"
                     "name <servo> [<name>]\r\n\t"
                     "override\r\n\t"
