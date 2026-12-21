@@ -30,6 +30,21 @@
 // and 115-230 on yaw with the surface pinned, so yaw at 350 was unreachable.
 PG_REGISTER_ARRAY_WITH_RESET_FN(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRateProfiles, PG_CONTROL_RATE_PROFILES, 8);
 
+// The defaults are the full-stick MANUAL travel before throws existed, at the default rates and F
+// (65): 0.000025 x 65 x 250/200/150 deg/s = 41/33/24 %, with yaw raised to the old 30 % floor
+// (MANUAL_MIN_THROW), so a fresh setup keeps the travel it had in MANUAL.
+PG_REGISTER_ARRAY_WITH_RESET_FN(throwConfig_t, CONTROL_RATE_PROFILE_COUNT, throwConfigs, PG_THROW_CONFIG, 0);
+
+void pgResetFn_throwConfigs(throwConfig_t *throwConfig)
+{
+    for (int i = 0; i < CONTROL_RATE_PROFILE_COUNT; i++) {
+        RESET_CONFIG(throwConfig_t, &throwConfig[i],
+            .stick_throw = { 41, 33, 30 },
+            .throw_expo = { 30, 30, 30 },
+        );
+    }
+}
+
 void pgResetFn_controlRateProfiles(controlRateConfig_t *controlRateConfig)
 {
     for (int i = 0; i < CONTROL_RATE_PROFILE_COUNT; i++) {

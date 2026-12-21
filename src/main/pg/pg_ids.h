@@ -185,6 +185,9 @@
 #define PG_FBUS_MUX_FPGA_CONFIG      1025
 // 1026 is taken by PG_REVERSE_FLIGHT_CONFIG on an open branch (feature/4d)
 #define PG_SERVO_NAMES               1027
+#define PG_PID_AXIS_CONFIG           1028   // 1027 on feature/4d, taken by PG_SERVO_NAMES here
+#define PG_THROW_CONFIG              1029
+#define PG_BASE_MODE_CONFIG          1030
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

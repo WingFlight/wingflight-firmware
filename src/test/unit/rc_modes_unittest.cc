@@ -158,12 +158,12 @@ TEST_F(RcModesTest, InvalidChannelNeverActive)
     EXPECT_FALSE(isRangeActive(MAX_AUX_CHANNEL_COUNT, &full));
     EXPECT_FALSE(isRangeActive(255, &full));
 
-    addRange(BOXTRADITIONAL, 255, -125, 125);
+    addRange(BOXRATE, 255, -125, 125);
     addRange(BOXANGLE, 0, -125, 125, MODELOGIC_AND);
     addRange(BOXANGLE, 255, -125, 125, MODELOGIC_AND);
     analyze();
 
-    EXPECT_FALSE(update(BOXTRADITIONAL));
+    EXPECT_FALSE(update(BOXRATE));
     EXPECT_FALSE(update(BOXANGLE));
 }
 

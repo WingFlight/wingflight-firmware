@@ -213,6 +213,24 @@ void pgResetFn_propHangConfigs(propHangConfig_t *configs)
     }
 }
 
+// v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 1);
+
+void resetPidAxisConfig(pidAxisConfig_t *config)
+{
+    RESET_CONFIG(pidAxisConfig_t, config,
+        .iterm_stick_limit = { 0, 0, 0 },
+        .gyro_authority = { 40, 40, 40 },
+    );
+}
+
+void pgResetFn_pidAxisConfigs(pidAxisConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetPidAxisConfig(&configs[i]);
+    }
+}
+
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis)
 {
     if (!override) {

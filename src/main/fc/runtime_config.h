@@ -103,7 +103,8 @@ typedef enum {
     AUTOTRIM_MODE_BIT    = 11,
     LOITER_MODE_BIT      = 12,
     RTH_MODE_BIT         = 13,
-    TRADITIONAL_MODE_BIT = 14,
+    // bit 14 reserved (was TRADITIONAL_MODE, retired) -- do not reuse, telemetry and logs still carry it
+    RATE_MODE_BIT        = 15,
 } flightModeBits_e;
 
 typedef enum {
@@ -142,11 +143,10 @@ typedef enum {
     // inject a bank/pitch angle on top of the pilot's stick input, throttle stays manual.
     LOITER_MODE          = BIT(LOITER_MODE_BIT),
     RTH_MODE             = BIT(RTH_MODE_BIT),
-    // TRADITIONAL: layers on top of whatever stabilisation is already active (default rate PID
-    // or ANGLE) and forces that axis's I-term output to zero, so the servo snaps back
-    // immediately on stick release instead of holding -- a more traditional RC-gyro feel. Does not
-    // touch iterm_relax/iterm_decay bookkeeping, so I resumes smoothly if this mode is switched off.
-    TRADITIONAL_MODE     = BIT(TRADITIONAL_MODE_BIT),
+    // RATE: the base mode is RATE (stick = rate command, P/I/D/F/B) instead of DAMPED (stick =
+    // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch, rate_default and
+    // the flap interlock, not directly by a box: off while the flaps block RATE.
+    RATE_MODE            = BIT(RATE_MODE_BIT),
 } flightModeFlags_e;
 
 extern uint16_t flightModeFlags;

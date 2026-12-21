@@ -909,11 +909,18 @@ static uint16_t getValueOffset(const clivalue_t *value)
             return value->offset + sizeof(snapRelaxConfig_t) * getPidProfileIndexToUse();
         case PG_PROP_HANG_CONFIG:
             return value->offset + sizeof(propHangConfig_t) * getPidProfileIndexToUse();
+        case PG_PID_AXIS_CONFIG:
+            return value->offset + sizeof(pidAxisConfig_t) * getPidProfileIndexToUse();
         default:
             return value->offset + sizeof(pidProfile_t) * getPidProfileIndexToUse();
         }
     case PROFILE_RATE_VALUE:
-        return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        switch (value->pgn) {
+        case PG_THROW_CONFIG:
+            return value->offset + sizeof(throwConfig_t) * getRateProfileIndexToUse();
+        default:
+            return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        }
     case PROFILE_TV_VALUE:
         return value->offset + sizeof(tvPidProfile_t) * getTvProfileIndexToUse();
     }
@@ -1390,14 +1397,17 @@ static void cliAux(const char *cmdName, char *cmdline)
                 memset(mac, 0, sizeof(modeActivationCondition_t));
             }
             analyzeModeActivationConditions();
+            // A slot can still name a mode this build no longer has
+            const box_t *box = findBoxByBoxId(mac->modeId);
+            const box_t *linkedTo = findBoxByBoxId(mac->linkedTo);
             cliPrintLinef( "aux %u %u %u %u %u %u %u",
                 i,
-                findBoxByBoxId(mac->modeId)->permanentId,
+                box ? box->permanentId : 0,
                 mac->auxChannelIndex,
                 STEP_TO_CHANNEL_VALUE(mac->range.startStep),
                 STEP_TO_CHANNEL_VALUE(mac->range.endStep),
                 mac->modeLogic,
-                findBoxByBoxId(mac->linkedTo)->permanentId
+                linkedTo ? linkedTo->permanentId : 0
             );
         } else {
             cliShowArgumentRangeError(cmdName, "INDEX", 0, MAX_MODE_ACTIVATION_CONDITION_COUNT - 1);

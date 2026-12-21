@@ -59,6 +59,7 @@
 #include "flight/hold_engine.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
+#include "flight/setpoint.h"
 #include "flight/speed_atten.h"
 
 #include "io/gps.h"
@@ -67,6 +68,61 @@
 
 static FAST_DATA_ZERO_INIT pidData_t pid;
 
+
+
+//// Base modes (DAMPED / RATE, see flight/base_mode.c)
+
+// The F gain as RATE's feedforward match, 0..PID_F_GAIN_MAX percent as a fraction
+static float pidFeedforwardMatch(uint16_t value)
+{
+    return MIN(value, PID_F_GAIN_MAX) * 0.01f;
+}
+
+// True where the stick is a rate command and the loop is closed on it: RATE, and roll and pitch
+// under ANGLE and the modes leveling with it (failsafe, GPS rescue, LOITER, RTH), whose setpoint
+// is the leveling loop's rate. Everywhere else the base mode is DAMPED.
+static bool pidRateAxis(int axis)
+{
+    if (FLIGHT_MODE(RATE_MODE))
+        return true;
+
+#ifdef USE_ACC
+    if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
+        return true;
+#endif
+
+    return false;
+}
+
+// P and I on: RATE and leveling (pidRateAxis()), and, on top of DAMPED, an ATT HOLD axis that
+// is holding and the acro trainer while it limits, which close their own loop on their error.
+static float pidClosedLoopTarget(int axis)
+{
+    if (pidRateAxis(axis))
+        return 1.0f;
+
+#ifdef USE_ACC
+    if (FLIGHT_MODE(ATTHOLD_MODE) && attHoldIsHolding(axis))
+        return 1.0f;
+#endif
+#ifdef USE_ACRO_TRAINER
+    if (FLIGHT_MODE(TRAINER_MODE) && acroTrainerIsLimiting(axis))
+        return 1.0f;
+#endif
+
+    return 0.0f;
+}
+
+// Kf in use, per deg/s: the throw at the full-stick rate. In RATE scaled by the feedforward
+// match (the F gain); in DAMPED exactly the throw, so with the throw setpoint F is the throw
+// shape times stick_throw whatever the gains. Faded with the stick path between the two.
+static float pidAxisKf(int axis)
+{
+    const float throwPerRate = getStickThrow(axis) / getSetpointFullRate(axis);
+    const float blend = pid.rateBlend[axis];
+
+    return throwPerRate * (1.0f + (pid.coef[axis].Kf - 1.0f) * blend);
+}
 
 //// Access functions
 
@@ -90,15 +146,11 @@ float pidGetOutput(int axis)
     return pid.data[axis].pidSum;
 }
 
-// Exposes the same feedforward computation pidApplyMode1's F-term uses (pid.coef[axis].Kf is
-// otherwise file-static) -- lets a caller ask "what would stabilized flight command for this
-// axis at this rate, with no gyro correction at all" without duplicating Kf's derivation or
-// scale. See setpoint.c's getManualDeflection(), which uses this as MANUAL mode's whole output.
-// Deliberately NOT attenuated by throttle/GPS speed: MANUAL is a bail-out mode, and its
-// full-stick floor (MANUAL_MIN_THROW) must hold whatever the TPA/SPA curves do.
+// The F-term's surface command for a rate on this axis, without TPA/SPA attenuation and without
+// any gyro correction (pidAxisKf() in the base mode flown now). leveling.c's bench check uses it.
 float pidGetFeedforward(int axis, float rate)
 {
-    return pid.coef[axis].Kf * rate;
+    return pidAxisKf(axis) * rate;
 }
 
 const pidAxisData_t * pidGetAxisData(void)
@@ -369,7 +421,7 @@ int get_ADJUSTMENT_PITCH_F_GAIN(void)
 void set_ADJUSTMENT_PITCH_F_GAIN(int value)
 {
     currentPidProfile->pid[PID_PITCH].F = value;
-    pid.coef[PID_PITCH].Kf = PITCH_F_TERM_SCALE * value;
+    pid.coef[PID_PITCH].Kf = pidFeedforwardMatch(value);
 }
 
 int get_ADJUSTMENT_ROLL_F_GAIN(void)
@@ -380,7 +432,7 @@ int get_ADJUSTMENT_ROLL_F_GAIN(void)
 void set_ADJUSTMENT_ROLL_F_GAIN(int value)
 {
     currentPidProfile->pid[PID_ROLL].F = value;
-    pid.coef[PID_ROLL].Kf = ROLL_F_TERM_SCALE * value;
+    pid.coef[PID_ROLL].Kf = pidFeedforwardMatch(value);
 }
 
 int get_ADJUSTMENT_YAW_F_GAIN(void)
@@ -391,7 +443,7 @@ int get_ADJUSTMENT_YAW_F_GAIN(void)
 void set_ADJUSTMENT_YAW_F_GAIN(int value)
 {
     currentPidProfile->pid[PID_YAW].F = value;
-    pid.coef[PID_YAW].Kf = YAW_F_TERM_SCALE * value;
+    pid.coef[PID_YAW].Kf = pidFeedforwardMatch(value);
 }
 
 int get_ADJUSTMENT_PITCH_B_GAIN(void)
@@ -518,6 +570,8 @@ static void INIT_CODE pidInitFilters(const pidProfile_t *pidProfile)
     }
     pt1FilterInit(&pid.crossAxisRelaxFilter, 1, pid.freq);
 
+    // Vario for the prop-hang test: 1 s time constant (see updatePropHangRelax)
+    pt1FilterInit(&pid.propHangVarioFilter, 1.0f / (2.0f * M_PIf), pid.freq);
 }
 
 void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
@@ -552,21 +606,21 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     pid.coef[PID_ROLL].Kp = ROLL_P_TERM_SCALE * pidProfile->pid[PID_ROLL].P;
     pid.coef[PID_ROLL].Ki = ROLL_I_TERM_SCALE * pidProfile->pid[PID_ROLL].I;
     pid.coef[PID_ROLL].Kd = ROLL_D_TERM_SCALE * pidProfile->pid[PID_ROLL].D;
-    pid.coef[PID_ROLL].Kf = ROLL_F_TERM_SCALE * pidProfile->pid[PID_ROLL].F;
+    pid.coef[PID_ROLL].Kf = pidFeedforwardMatch(pidProfile->pid[PID_ROLL].F);
     pid.coef[PID_ROLL].Kb = ROLL_B_TERM_SCALE * pidProfile->pid[PID_ROLL].B;
 
     // Pitch axis
     pid.coef[PID_PITCH].Kp = PITCH_P_TERM_SCALE * pidProfile->pid[PID_PITCH].P;
     pid.coef[PID_PITCH].Ki = PITCH_I_TERM_SCALE * pidProfile->pid[PID_PITCH].I;
     pid.coef[PID_PITCH].Kd = PITCH_D_TERM_SCALE * pidProfile->pid[PID_PITCH].D;
-    pid.coef[PID_PITCH].Kf = PITCH_F_TERM_SCALE * pidProfile->pid[PID_PITCH].F;
+    pid.coef[PID_PITCH].Kf = pidFeedforwardMatch(pidProfile->pid[PID_PITCH].F);
     pid.coef[PID_PITCH].Kb = PITCH_B_TERM_SCALE * pidProfile->pid[PID_PITCH].B;
 
     // Yaw axis
     pid.coef[PID_YAW].Kp = YAW_P_TERM_SCALE * pidProfile->pid[PID_YAW].P;
     pid.coef[PID_YAW].Ki = YAW_I_TERM_SCALE * pidProfile->pid[PID_YAW].I;
     pid.coef[PID_YAW].Kd = YAW_D_TERM_SCALE * pidProfile->pid[PID_YAW].D;
-    pid.coef[PID_YAW].Kf = YAW_F_TERM_SCALE * pidProfile->pid[PID_YAW].F;
+    pid.coef[PID_YAW].Kf = pidFeedforwardMatch(pidProfile->pid[PID_YAW].F);
     pid.coef[PID_YAW].Kb = YAW_B_TERM_SCALE * pidProfile->pid[PID_YAW].B;
 
     // Accumulated error limit
@@ -615,6 +669,13 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     pid.propHangCosAngle = cos_approx(DEGREES_TO_RADIANS(constrain(propHangConfig->angle, PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX)));
     pid.propHangFade = MIN(propHangConfig->fade, PROP_HANG_FADE_MAX) * 0.001f;
 
+    // Per-axis stick feel (separate per-profile storage, see pidAxisConfig_t)
+    const pidAxisConfig_t *pidAxisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
+    for (int i = 0; i < PID_AXIS_COUNT; i++) {
+        pid.itermStickLimit[i] = MIN(pidAxisConfig->iterm_stick_limit[i], 100) * 0.01f;
+        pid.gyroAuthority[i] = constrain(pidAxisConfig->gyro_authority[i], GYRO_AUTHORITY_MIN, 100) * 0.01f;
+    }
+
 
     // Initialise sub-profiles
 #ifdef USE_ACC
@@ -639,6 +700,13 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
     pidSetLooptime(gyro.targetLooptime);
     pidInitFilters(pidProfile);
     pidChangeProfile(pidProfile);
+
+    // Start in the base mode flown now, without a fade: the same targets updateBaseModeWeights()
+    // fades towards
+    for (int i = 0; i < PID_AXIS_COUNT; i++) {
+        pid.rateBlend[i] = pidRateAxis(i) ? 1.0f : 0.0f;
+        pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
+    }
 }
 
 void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
@@ -651,6 +719,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(levelConfigsMutable(dstPidProfileIndex), levelConfigs(srcPidProfileIndex), sizeof(levelConfig_t));
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
+        memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
     }
 }
 
@@ -714,6 +783,76 @@ static float applyItermRelax(int axis, float itermError, float gyroRate, float s
     DEBUG_AXIS(ITERM_RELAX, axis, 5, itermError * 1000);
 
     return itermError;
+}
+
+/*
+ * I-term stick limit
+ *
+ * While the pilot holds the stick out, the aircraft flies a commanded rotation. The rate
+ * error there comes from F not matching the airspeed or the prop wash, not from a trim the
+ * surfaces need. Integrating it winds I up during the roll, and at the stop that I cancels
+ * the opposite surface P puts in: the surface only goes back to neutral and the aircraft
+ * drifts on (logs: roll I at its limit, up to 190 deg rolled after the stick was centred).
+ *
+ * From half the limit the accumulation fades out, and beyond the limit it is held. What I
+ * already holds (the trim) stays, and decay runs as normal. Not while a leveling mode shapes
+ * the axis: there the stick is an angle, and I must trim the held angle.
+ */
+static float getItermStickFactor(int axis)
+{
+    const float limit = pid.itermStickLimit[axis];
+
+    if (limit <= 0)
+        return 1.0f;
+
+#ifdef USE_ACC
+    if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
+        return 1.0f;
+#endif
+
+    const float deflection = fabsf(getRcDeflection(axis));
+    const float factor = constrainf((limit - deflection) / (0.5f * limit), 0.0f, 1.0f);
+
+    DEBUG_AXIS(ITERM_RELAX, axis, 6, factor * 1000);
+
+    return factor;
+}
+
+/*
+ * Base mode weights (damper)
+ *
+ * P = Kp * (w * setpoint - gyro). In RATE w is 1 and P acts on the rate error. In DAMPED w is 0:
+ * P only damps the rotation, like a traditional RC gyro, and the stick reaches the surface through
+ * F alone, which there is exactly the throw (pidAxisKf()), so no gain changes the stick's travel
+ * and it is the same as in MANUAL. I is off in DAMPED (iWeight 0): trims, flaps and flap
+ * compensation are offsets nothing integrates away.
+ *
+ * Leveling, the acro trainer while limiting, and an ATT HOLD axis that is holding close their own
+ * loop through P and I on their error, so they get full weights on either base mode
+ * (pidClosedLoopTarget()). The stick path and F (rateBlend) follow the base mode only.
+ *
+ * Every weight fades over P_WEIGHT_FADE_TIME towards its target, so neither a mode change nor a
+ * profile switch steps the surface. When I has faded out, what it held is cleared, so a hold or
+ * RATE engaged later starts from zero rather than from a stale trim.
+ */
+#define P_WEIGHT_FADE_TIME  0.15f   // s, from 0 to 1
+
+static float fadeWeight(float weight, float target)
+{
+    const float step = pid.dT / P_WEIGHT_FADE_TIME;
+
+    return weight + constrainf(target - weight, -step, step);
+}
+
+static void updateBaseModeWeights(int axis)
+{
+    const float closedLoop = pidClosedLoopTarget(axis);
+
+    pid.rateBlend[axis] = fadeWeight(pid.rateBlend[axis], pidRateAxis(axis) ? 1.0f : 0.0f);
+    pid.pWeight[axis] = fadeWeight(pid.pWeight[axis], closedLoop);
+    pid.iWeight[axis] = fadeWeight(pid.iWeight[axis], closedLoop);
+
+    DEBUG_AXIS(ITERM_RELAX, axis, 7, pid.pWeight[axis] * 1000);
 }
 
 static void updateCrossAxisRelax(void)
@@ -859,16 +998,29 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
  * are untouched, so the stick still rolls it and P still damps a gust. Roll only: in a hang
  * the rudder and elevator steer the nose. Once the hang ends, the relax fades out over the
  * fade time.
+ *
+ * The vertical speed is smoothed over about a second first. In hangs with the slipstream over
+ * the airframe (4D test logs) the baro vario swung +-2-3 m/s from one moment to the next, which
+ * hid two thirds of the hang; an up-line climbs steadily.
+ *
+ * Yaw: torque rolling fast about an axis a few degrees off the body X axis (coning), the
+ * yaw gyro sees a steady share of the roll rate, about 0.1x in the hang logs. That
+ * is no yaw error the rudder could remove, and yaw I wound up against it until the rudder
+ * sat on its stop for seconds. While hanging and rolling faster than
+ * PROP_HANG_YAW_ROLL_RATE, yaw I stops building. Nothing is bled off: the yaw trim it
+ * already holds stays, and it builds again as soon as the roll slows.
  */
 #define PROP_HANG_VARIO_MAX     2.0f    // m/s
 #define PROP_HANG_ENTRY_TIME    0.5f    // s
 #define PROP_HANG_BLEED_TIME    0.5f    // s, time constant of the roll I bleed while hanging
+#define PROP_HANG_YAW_ROLL_RATE 200.0f  // deg/s
 
 static void resetPropHangRelax(void)
 {
     pid.propHangTime = 0;
     pid.propHangFadeLeft = 0;
     pid.propHangRelax = 0;
+    pid.propHangYawRelax = 0;
 }
 
 static void updatePropHangRelax(void)
@@ -884,7 +1036,7 @@ static void updatePropHangRelax(void)
 
     // rMat[2][0] is the nose-up component of the body X axis: 1 pointing straight up
     const float noseUp = rMat[2][0];
-    const float vario = hasEstimatedAltitude() ? getVario() : 0;
+    const float vario = hasEstimatedAltitude() ? pt1FilterApply(&pid.propHangVarioFilter, getVario()) : 0;
 
     const bool hanging = rateFlight && hasEstimatedAltitude() &&
                          noseUp >= pid.propHangCosAngle &&
@@ -900,6 +1052,7 @@ static void updatePropHangRelax(void)
     }
 
     pid.propHangRelax = pid.propHangStrength * pid.propHangFadeLeft;
+    pid.propHangYawRelax = (fabsf(gyro.gyroADCf[FD_ROLL]) > PROP_HANG_YAW_ROLL_RATE) ? pid.propHangRelax : 0;
 
     DEBUG(PROP_HANG, 0, lrintf(pid.propHangRelax * 1000));
     DEBUG(PROP_HANG, 1, lrintf(noseUp * 1000));
@@ -907,12 +1060,18 @@ static void updatePropHangRelax(void)
     DEBUG(PROP_HANG, 3, lrintf(pid.propHangTime * 1000));
     DEBUG(PROP_HANG, 4, hasEstimatedAltitude());
     DEBUG(PROP_HANG, 5, rateFlight);
+    DEBUG(PROP_HANG, 6, lrintf(pid.propHangYawRelax * 1000));
 }
 
 static float pidApplySetpoint(uint8_t axis)
 {
-    // Rate setpoint
-    float setpoint = getSetpoint(axis);
+    // Base mode weights and stick path for this loop
+    updateBaseModeWeights(axis);
+
+    // Stick setpoint: the rate command in RATE, the throw in DAMPED (as a rate-like setpoint, see
+    // getThrowSetpoint()), faded between the two
+    const float blend = pid.rateBlend[axis];
+    float setpoint = getSetpoint(axis) * blend + getThrowSetpoint(axis) * (1.0f - blend);
 
 #ifdef USE_ACC
     // Apply leveling modes
@@ -975,7 +1134,7 @@ static void pidApplyMode0(uint8_t axis)
   //// F-term
 
     // Calculate feedforward component
-    pid.data[axis].F = pid.coef[axis].Kf * setpoint;
+    pid.data[axis].F = pidAxisKf(axis) * setpoint;
 
   //// PID Sum
 
@@ -1138,8 +1297,13 @@ static void pidApplyMode1(uint8_t axis)
     // Cross-axis relax
     const float crossAxisRelax = getCrossAxisRelaxFactor(axis);
 
+    // P's error: the setpoint weighted (see updateBaseModeWeights()), 1 = the rate error
+    const float pWeight = pid.pWeight[axis];
+    const float pErrorRate = pWeight * setpoint - gyroRate;
+
     // Snap relax: feedback pushing against a snapped stick
     const float snapRelax = getSnapRelaxFactor(axis, errorRate, setpoint);
+    const float snapRelaxP = getSnapRelaxFactor(axis, pErrorRate, setpoint);
 
     // Optional per-axis curve scaling master gain by |stick deflection|
     const float curveMult = pidAxisGainCurve(axis);
@@ -1149,7 +1313,7 @@ static void pidApplyMode1(uint8_t axis)
   //// P-term
 
     // Calculate P-component
-    pid.data[axis].P = pid.coef[axis].Kp * masterGain * atten * crossAxisRelax * snapRelax * errorRate;
+    pid.data[axis].P = pid.coef[axis].Kp * masterGain * atten * crossAxisRelax * snapRelaxP * pErrorRate;
 
 
   //// D-term (gyro only)
@@ -1161,16 +1325,30 @@ static void pidApplyMode1(uint8_t axis)
     const float snapRelaxD = getSnapRelaxFactor(axis, dTerm, setpoint);
     pid.data[axis].D = pid.coef[axis].Kd * masterGain * atten * crossAxisRelax * snapRelaxD * dTerm;
 
+    // Gyro authority: at weight 0, P and D together get at most this much travel, so the gyro
+    // evens out gusts and stops the rotation but never takes the stick's travel. Lifted with
+    // the weight: at 1 P also carries the stick, and leveling and ATT HOLD need full authority.
+    const float authority = pid.gyroAuthority[axis] + (1.0f - pid.gyroAuthority[axis]) * pWeight;
+    const float feedback = fabsf(pid.data[axis].P + pid.data[axis].D);
+    if (feedback > authority) {
+        const float scale = authority / feedback;
+        pid.data[axis].P *= scale;
+        pid.data[axis].D *= scale;
+    }
+
 
   //// I-term
 
     // Apply error relax. Cross-axis relax slows the accumulation here and is NOT
     // applied again to the I output below: scaling the output as well made I drop
     // immediately when rudder was applied and jump back on release (#112).
-    // Prop-hang relax holds roll I back so the prop torque can roll the airframe
-    const float propHangRelax = (axis == PID_ROLL) ? pid.propHangRelax : 0;
+    // Prop-hang relax holds roll I back so the prop torque can roll the airframe, and yaw I
+    // while it torque rolls fast (see updatePropHangRelax)
+    const float propHangRelax = (axis == PID_ROLL) ? pid.propHangRelax :
+                                (axis == PID_YAW) ? pid.propHangYawRelax : 0;
 
-    const float itermErrorRate = applyItermRelax(axis, errorRate, gyroRate, setpoint) * crossAxisRelax * snapRelax * (1.0f - propHangRelax);
+    const float itermErrorRate = applyItermRelax(axis, errorRate, gyroRate, setpoint) * crossAxisRelax * snapRelax *
+                                 (1.0f - propHangRelax) * getItermStickFactor(axis);
 
     // Saturation
     const bool saturation = (pidAxisSaturated(axis) && pid.data[axis].axisError * itermErrorRate > 0);
@@ -1188,20 +1366,25 @@ static void pidApplyMode1(uint8_t axis)
     // wound in. Hold the accumulation until airborne; decay below runs at the normal rate.
     const bool onGround = !isAirborne();
 
+    // DAMPED: no I (see updateBaseModeWeights()). Only builds while it is fully on, i.e. in RATE,
+    // leveling, an ATT HOLD axis holding or the trainer limiting.
+    const bool dampedNoI = (pid.iWeight[axis] < 1.0f);
+
     // I-term change
-    const float itermDelta = (saturation || bypassed || onGround) ? 0 : itermErrorRate * pid.dT;
+    const float itermDelta = (saturation || bypassed || onGround || dampedNoI) ? 0 : itermErrorRate * pid.dT;
 
     // Calculate I-component
     pid.data[axis].axisError = limitf(pid.data[axis].axisError + itermDelta, pid.errorLimit[axis]);
 
     // Bleed off the roll I that was holding the airframe against the torque before the hang
-    if (propHangRelax > 0) {
+    if (axis == PID_ROLL && propHangRelax > 0) {
         pid.data[axis].axisError -= pid.data[axis].axisError * MIN(propHangRelax * pid.dT / PROP_HANG_BLEED_TIME, 1.0f);
     }
-    // TRADITIONAL_MODE forces I output to zero without touching axisError's own bookkeeping, so
-    // relax/decay keep behaving as configured and I resumes smoothly if the mode is switched off.
-    pid.data[axis].I = FLIGHT_MODE(TRADITIONAL_MODE) ? 0.0f
-        : pid.coef[axis].Ki * masterGain * pid.data[axis].axisError;
+    // Faded out in DAMPED, and what it held cleared once it is out (see updateBaseModeWeights())
+    if (pid.iWeight[axis] <= 0) {
+        pid.data[axis].axisError = 0;
+    }
+    pid.data[axis].I = pid.coef[axis].Ki * masterGain * pid.data[axis].axisError * pid.iWeight[axis];
 
     // Apply error decay (fixed rate -- no ground/airborne distinction; a plane
     // sitting on its wheels isn't at risk of tipping over from I-term windup
@@ -1215,8 +1398,7 @@ static void pidApplyMode1(uint8_t axis)
     // itself has settled to ~0 -- an unconditional decay quietly erodes exactly
     // that contribution, which feels indistinguishable from the correction just
     // giving up after a couple of seconds even though the true attitude error
-    // never went away. Plain acro/manual flight (and TRADITIONAL_MODE, which
-    // only masks the I *output* above, not axisError itself) still decay
+    // never went away. Plain RATE/manual flight still decay
     // normally -- and so does an ATTHOLD axis that's free-tracking
     // (stick active, or still settling after release): there it's plain rate
     // flight, so it should bleed I exactly like normal mode rather than carry
@@ -1265,16 +1447,23 @@ static void pidApplyMode1(uint8_t axis)
     // Calculate F component. Attenuated like P and D: a surface made more effective by
     // prop wash or airspeed needs less deflection for the same rate, and F sets that
     // deflection far more than the small P-term does.
-    pid.data[axis].F = pid.coef[axis].Kf * atten * setpoint;
+    pid.data[axis].F = pidAxisKf(axis) * atten * setpoint;
 
 
   //// Feedforward Boost (FF Derivative)
 
+    // B is RATE's: it boosts the rate command's feedforward, so it differentiates the setpoint as
+    // RATE sees it (the throw path swapped back for the rate path, which leaves leveling and hold
+    // shaping in) and fades with rateBlend. Off in DAMPED, where the stick reaches the surface
+    // through the throw alone; not differentiating the blend itself, so a mode change adds no kick.
+    const float blend = pid.rateBlend[axis];
+    const float rateSetpoint = setpoint + (1.0f - blend) * (getSetpoint(axis) - getThrowSetpoint(axis));
+
     // Calculate B-term with bandwidth limit
-    const float bTerm = difFilterApply(&pid.btermFilter[axis], setpoint);
+    const float bTerm = difFilterApply(&pid.btermFilter[axis], rateSetpoint);
 
     // Calculate B-component
-    pid.data[axis].B = pid.coef[axis].Kb * atten * bTerm;
+    pid.data[axis].B = pid.coef[axis].Kb * atten * blend * bTerm;
 
 
   //// PID Sum

@@ -87,6 +87,18 @@
 // axis bleeds at the normal full rate instead, which clears a saturated I in about 2-3 s.
 #define HOLD_STALL_BLEED_S   3.0f
 
+// A frozen target more than HOLD_LOST_ERROR_DEG away has been lost: the aircraft keeps turning
+// away and the correction can't stop it, e.g. torque roll in a reverse-thrust hang, where the
+// surfaces get no airflow. Holding on is worse than useless. The error would grow to 180 degrees,
+// where the shortest way back flips to the other side and the correction jumps from full one way
+// to full the other way in a single loop: a full-throw surface snap once per turn. So the hold
+// gives up first: the frozen axes go back to tracking (rate mode) and stay there until the
+// aircraft has actually stopped turning (no HOLD_SETTLE_MAX_S cap, which would re-freeze mid-turn
+// and lose it again a moment later). The correction it was commanding fades out over
+// HOLD_LOST_FADE_S instead of dropping in one step, or at once when the pilot takes that axis.
+#define HOLD_LOST_ERROR_DEG  90.0f
+#define HOLD_LOST_FADE_S     0.3f
+
 // Lowest max_rate (deg/s) the hold runs with.
 #define HOLD_MIN_MAX_RATE    10.0f
 
@@ -154,6 +166,10 @@ void quatHoldSetState(quatHold_t *hold, bool state)
             hold->StallTime[i] = 0.0f;
             hold->BleedTime[i] = 0.0f;
             hold->ErrorDeg[i] = 0.0f;
+            hold->Lost[i] = false;
+            hold->FadeTime[i] = 0.0f;
+            hold->FadeRate[i] = 0.0f;
+            hold->FadeCapture[i] = false;
         }
         hold->RecaptureCount = 0;
         hold->LastRecaptureAxis = -1;
@@ -183,7 +199,8 @@ void quatHoldGetDebug(const quatHold_t *hold, int axis, int16_t out[QUATHOLD_DEB
     out[2] = lrintf(hold->BleedTime[axis] * 1000.0f);
     out[3] = hold->RecaptureCount;
     out[4] = hold->LastRecaptureAxis;
-    out[5] = (hold->Tracking[FD_ROLL] ? 1 : 0) | (hold->Tracking[FD_PITCH] ? 2 : 0) | (hold->Tracking[FD_YAW] ? 4 : 0);
+    out[5] = (hold->Tracking[FD_ROLL] ? 1 : 0) | (hold->Tracking[FD_PITCH] ? 2 : 0) | (hold->Tracking[FD_YAW] ? 4 : 0)
+           | (hold->Lost[axis] ? 8 : 0);
 }
 
 float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
@@ -208,15 +225,27 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             if (hold->BleedTime[i] > 0.0f) {
                 hold->BleedTime[i] = fmaxf(0.0f, hold->BleedTime[i] - dT);
             }
+            if (hold->FadeTime[i] > 0.0f) {
+                hold->FadeTime[i] = fmaxf(0.0f, hold->FadeTime[i] - dT);
+            }
 
-            if (hold->Free[i] || fabsf(getDeflection(i)) > hold->Deadband) {
+            const bool stickOut = fabsf(getDeflection(i)) > hold->Deadband;
+            if (hold->Free[i] || stickOut) {
                 hold->Tracking[i] = true;
                 hold->SettleTime[i] = 0.0f;
+                hold->Lost[i] = false;
+                // The pilot has this axis: a lost target's fading correction would oppose them
+                if (stickOut) {
+                    hold->FadeTime[i] = 0.0f;
+                }
             } else if (hold->Tracking[i]) {
                 hold->SettleTime[i] += dT;
 
-                if (fabsf(pidData[i].gyroRate) < HOLD_SETTLE_RATE || hold->SettleTime[i] >= HOLD_SETTLE_MAX_S) {
+                // A lost axis waits for the rotation to really stop (see HOLD_LOST_ERROR_DEG)
+                const bool settled = fabsf(pidData[i].gyroRate) < HOLD_SETTLE_RATE;
+                if (settled || (!hold->Lost[i] && hold->SettleTime[i] >= HOLD_SETTLE_MAX_S)) {
                     hold->Tracking[i] = false;
+                    hold->Lost[i] = false;
                 }
             }
         }
@@ -254,6 +283,44 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         }
         if (freeCount == 1) {
             quatHoldSwing(&qError, freeAxis);
+        }
+
+        // Target lost (see HOLD_LOST_ERROR_DEG): the error is a single rotation of
+        // 2 * asin(|vector part|), so this is error > HOLD_LOST_ERROR_DEG. Caught long before
+        // 180 degrees, since the aircraft turns far less than that in one loop. Frozen axes only:
+        // an axis the pilot has just taken still has its old error in qTarget this loop (it is
+        // closed below), and that must not count against the axes still holding.
+        float frozenErrorSq = 0.0f;
+        const float qErrorAxis[3] = { qError.x, qError.y, qError.z };
+        for (int i = 0; i < 3; i++) {
+            if (!hold->Tracking[i]) {
+                frozenErrorSq += sq(qErrorAxis[i]);
+            }
+        }
+        if (frozenErrorSq > sq(sin_approx(DEGREES_TO_RADIANS(HOLD_LOST_ERROR_DEG / 2.0f)))) {
+            int lostAxis = -1;
+            for (int i = 0; i < 3; i++) {
+                if (!hold->Tracking[i]) {
+                    hold->Tracking[i] = true;
+                    hold->Lost[i] = true;
+                    hold->SettleTime[i] = 0.0f;
+                    hold->StallTime[i] = 0.0f;
+                    hold->BleedTime[i] = HOLD_STALL_BLEED_S;
+                    // What this axis was commanding last loop, including what is left of an
+                    // earlier fade. Made relative to the incoming setpoint in the axis's own call
+                    // below (FadeCapture), where that setpoint is known.
+                    hold->FadeRate[i] = hold->Rate[i] + hold->FadeRate[i] * (hold->FadeTime[i] / HOLD_LOST_FADE_S);
+                    hold->FadeTime[i] = HOLD_LOST_FADE_S;
+                    hold->FadeCapture[i] = true;
+                    if (lostAxis < 0 || fabsf(hold->ErrorDeg[i]) > fabsf(hold->ErrorDeg[lostAxis])) {
+                        lostAxis = i;
+                    }
+                }
+            }
+            if (lostAxis >= 0) {
+                hold->RecaptureCount = (hold->RecaptureCount + 1) & 0x7FFF;
+                hold->LastRecaptureAxis = lostAxis;
+            }
         }
 
         // Standard geometric attitude-control error term (2 * vector part), singularity-free
@@ -312,6 +379,8 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             if (!hold->Tracking[i]) {
                 hold->Rate[i] = errorDeg[i] * hold->Gain;
                 magnitude += sq(hold->Rate[i]);
+            } else {
+                hold->Rate[i] = 0.0f;
             }
         }
         magnitude = sqrtf(magnitude);
@@ -361,11 +430,22 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         // can't accumulate floating-point drift loop after loop.
     }
 
+    // A lost target's command fades into the incoming setpoint (see HOLD_LOST_ERROR_DEG): a blend
+    // from what the hold was commanding, not an addition, so a hold fed a setpoint that already
+    // carries another hold's fade (TV HOLD after ATT HOLD, tv_pid.c) does not add a second one
+    if (hold->FadeCapture[axis]) {
+        hold->FadeRate[axis] -= pidSetpoint;
+        hold->FadeCapture[axis] = false;
+    }
+    const float fade = hold->FadeRate[axis] * (hold->FadeTime[axis] / HOLD_LOST_FADE_S);
+
     if (hold->Tracking[axis]) {
-        return pidSetpoint;
+        return pidSetpoint + fade;
     }
 
-    return hold->Rate[axis];
+    // Frozen again before the fade ended (the rotation stopped quickly): the new target's
+    // correction, with the rest of the fade still on top, so the old command doesn't drop out
+    return hold->Rate[axis] + fade;
 }
 
 #endif

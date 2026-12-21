@@ -143,10 +143,13 @@ static bool qualifyingFlight(void)
     if (!ARMING_FLAG(ARMED) || !isAirborne() || mixerStabilizationBypassed())
         return false;
 
-    // Leveling, holds and navigation carry I for their own reasons; I is forced to zero in
-    // TRADITIONAL mode.
+    // Only RATE has I: DAMPED flies without. Leveling, holds and navigation carry I for their own
+    // reasons.
+    if (!FLIGHT_MODE(RATE_MODE))
+        return false;
+
     if (FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                    LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE | TRADITIONAL_MODE))
+                    LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE))
         return false;
 
 #ifdef USE_ACC

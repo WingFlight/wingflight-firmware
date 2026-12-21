@@ -256,13 +256,13 @@ TEST(TelemetryCrsfTest, TestFlightMode)
     ENABLE_STATE(GPS_FIX);
     ENABLE_STATE(GPS_FIX_HOME);
 
-    EXPECT_EQ("NORMAL ", flightModeFrame());
+    EXPECT_EQ("DAMPED ", flightModeFrame());
 
     // Disarmed-only states
     DISABLE_STATE(GPS_FIX_HOME);
     EXPECT_EQ("GPS-WAIT ", flightModeFrame());
     stubGpsEnabled = false; // no GPS configured: nothing to wait for
-    EXPECT_EQ("NORMAL ", flightModeFrame());
+    EXPECT_EQ("DAMPED ", flightModeFrame());
     stubGpsEnabled = true;
     ENABLE_STATE(GPS_FIX_HOME);
 
@@ -277,9 +277,10 @@ TEST(TelemetryCrsfTest, TestFlightMode)
 
     // Armed, each mode outranking the ones before it
     ENABLE_ARMING_FLAG(ARMED);
-    EXPECT_EQ("NORMAL*", flightModeFrame());
+    EXPECT_EQ("DAMPED*", flightModeFrame());
 
     const struct { flightModeFlags_e mode; const char *name; } modes[] = {
+        { RATE_MODE, "RATE*" },
         { TRAINER_MODE, "TRAINER*" },
         { ANGLE_MODE, "ANGLE*" },
         { AUTOTRIM_MODE, "AUTOTRIM*" },

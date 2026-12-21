@@ -225,15 +225,15 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     ADJ_ENTRY(PITCH_P_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(PITCH_I_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(PITCH_D_GAIN,                 0, PID_GAIN_MAX),
-    ADJ_ENTRY(PITCH_F_GAIN,                 PID_F_GAIN_MIN, PID_GAIN_MAX),
+    ADJ_ENTRY(PITCH_F_GAIN,                 PID_F_GAIN_MIN, PID_F_GAIN_MAX),
     ADJ_ENTRY(ROLL_P_GAIN,                  0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_I_GAIN,                  0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_D_GAIN,                  0, PID_GAIN_MAX),
-    ADJ_ENTRY(ROLL_F_GAIN,                  PID_F_GAIN_MIN, PID_GAIN_MAX),
+    ADJ_ENTRY(ROLL_F_GAIN,                  PID_F_GAIN_MIN, PID_F_GAIN_MAX),
     ADJ_ENTRY(YAW_P_GAIN,                   0, PID_GAIN_MAX),
     ADJ_ENTRY(YAW_I_GAIN,                   0, PID_GAIN_MAX),
     ADJ_ENTRY(YAW_D_GAIN,                   0, PID_GAIN_MAX),
-    ADJ_ENTRY(YAW_F_GAIN,                   PID_F_GAIN_MIN, PID_GAIN_MAX),
+    ADJ_ENTRY(YAW_F_GAIN,                   PID_F_GAIN_MIN, PID_F_GAIN_MAX),
 
     ADJ_ENTRY(PITCH_B_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_B_GAIN,                  0, PID_GAIN_MAX),
@@ -562,8 +562,10 @@ void processRcAdjustments(void)
                     }
                 }
 
-                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
+                // Range first, config bounds last: a range saved for wider bounds (an F range
+                // from before the 0-200 % ceiling) must not take a value past what is stored
                 adjval = constrain(adjval, adjRange->adjMin, adjRange->adjMax);
+                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
 
                 if (adjval != adjState->adjValue) {
                     setAdjustmentValue(adjRange, adjConfig, adjval);

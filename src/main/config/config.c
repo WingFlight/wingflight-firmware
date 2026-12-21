@@ -206,15 +206,16 @@ static void validateAndFixRatesSettings(void)
     }
 }
 
-// Below PID_F_GAIN_MIN, stabilized flight can no longer reach the commanded rate at full stick
-// (see pid.h). Lift any profile saved below the floor before it's loaded. Master gain saved
+// F is RATE's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
+// profile saved outside that range (F was an absolute gain up to PID_GAIN_MAX) into it before
+// it's loaded. Master gain saved
 // under the old 25-1000 limit is pulled into MASTER_GAIN_MIN-MASTER_GAIN_MAX the same way,
 // rather than resetting every profile with a PG version bump.
 static void validateAndFixPidSettings(void)
 {
     for (unsigned profileIndex = 0; profileIndex < PID_PROFILE_COUNT; profileIndex++) {
         for (unsigned axis = PID_ROLL; axis <= PID_YAW; axis++) {
-            pidProfilesMutable(profileIndex)->pid[axis].F = constrain(pidProfilesMutable(profileIndex)->pid[axis].F, PID_F_GAIN_MIN, PID_GAIN_MAX);
+            pidProfilesMutable(profileIndex)->pid[axis].F = constrain(pidProfilesMutable(profileIndex)->pid[axis].F, PID_F_GAIN_MIN, PID_F_GAIN_MAX);
             pidProfilesMutable(profileIndex)->master_gain[axis] = constrain(pidProfilesMutable(profileIndex)->master_gain[axis], MASTER_GAIN_MIN, MASTER_GAIN_MAX);
             tvPidProfilesMutable(profileIndex)->master_gain[axis] = constrain(tvPidProfilesMutable(profileIndex)->master_gain[axis], MASTER_GAIN_MIN, MASTER_GAIN_MAX);
         }
@@ -344,6 +345,21 @@ static void validateAndFixConfig(void)
     // older config so it doesn't sit around as a dead switch mapping.
     if (isModeActivationConditionPresent(BOXGPSRESCUE)) {
         removeModeActivationCondition(BOXGPSRESCUE);
+    }
+
+    // BOXTRADITIONAL is retired: DAMPED, the default base mode, flies without I, and RATE is the
+    // switch (flight/base_mode.c). Clear a leftover assignment the same way.
+    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
+        removeModeActivationCondition(BOXTRADITIONAL);
+    }
+
+    // A condition linked to a retired mode would follow a mode that never turns on, and the box
+    // lookups for it (CLI aux, MSP) find nothing: clear it too
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
+        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL) {
+            memset(mac, 0, sizeof(*mac));
+        }
     }
 
 #if defined(USE_ESC_SENSOR)
