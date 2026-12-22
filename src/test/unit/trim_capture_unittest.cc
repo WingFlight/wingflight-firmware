@@ -288,6 +288,84 @@ TEST_F(TrimCaptureTest, GroundSaveOverTheLimitIsNotSaved)
     EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
 }
 
+TEST_F(TrimCaptureTest, MspSaveIgnoresTheSwitch)
+{
+    armingFlags = 0;
+    airborne = false;
+    armingDisabled = ARMING_DISABLED_MSP;   // the client asking is the one connected
+    rcInput[FD_YAW] = 1480;
+    EXPECT_TRUE(trimCaptureRequestSave(now));
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+    EXPECT_FALSE(trimCaptureRequestSave(now));  // one at a time
+    run(1100);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_TRUE(trimCaptureSaved());
+    EXPECT_EQ(-20, trimCaptureConfig()->offset[FD_YAW]);
+    EXPECT_EQ(1, eepromWrites);
+    EXPECT_FALSE(trimCaptureFlightActive());
+}
+
+TEST_F(TrimCaptureTest, MspSaveRefused)
+{
+    // Armed (even on the ground), no link, failsafe or the CLI open: REFUSED, nothing written
+    struct { bool armed, link, failsafe; uint32_t disabled; } cases[] = {
+        { true,  true,  false, 0 },
+        { false, false, false, 0 },
+        { false, true,  true,  0 },
+        { false, true,  false, ARMING_DISABLED_CLI },
+    };
+    for (const auto &c : cases) {
+        armingFlags = c.armed ? ARMED : 0;
+        airborne = false;
+        receiving = c.link;
+        failsafe = c.failsafe;
+        armingDisabled = c.disabled;
+        EXPECT_FALSE(trimCaptureRequestSave(now));
+        EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+        run(3100);
+        EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    }
+    EXPECT_EQ(0, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, MspSaveCancelledByArming)
+{
+    armingFlags = 0;
+    airborne = false;
+    EXPECT_TRUE(trimCaptureRequestSave(now));
+    run(500);
+    armingFlags = ARMED;
+    run(10);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(0, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, ClearSavedTrim)
+{
+    groundSave(1460, 1530);
+    EXPECT_EQ(1, eepromWrites);
+
+    // An in-flight capture in RAM goes too
+    armingFlags = ARMED;
+    airborne = true;
+    rcInput[FD_ROLL] = 1450;
+    trimSwitch = true;
+    run(2200);
+    trimSwitch = false;
+    run(300);
+    EXPECT_TRUE(trimCaptureFlightActive());
+
+    EXPECT_FALSE(trimCaptureClearSaved());      // not while armed
+    armingFlags = 0;
+    EXPECT_TRUE(trimCaptureClearSaved());
+    EXPECT_EQ(2, eepromWrites);
+    EXPECT_FALSE(trimCaptureFlightActive());
+    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        EXPECT_EQ(0, trimCaptureConfig()->offset[axis]);
+        EXPECT_FLOAT_EQ(0.0f, trimCaptureGetChannelOffsetUs(axis));
+    }
+}
+
 TEST_F(TrimCaptureTest, ArmingDuringAGroundSaveCancelsIt)
 {
     armingFlags = 0;

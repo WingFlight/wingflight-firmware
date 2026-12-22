@@ -37,6 +37,17 @@ trimCaptureState_e trimCaptureGetState(void);
 // True while CAPTURED is reported for a ground save (the trim was written to EEPROM).
 bool trimCaptureSaved(void);
 
+// Ground save asked for over MSP: the same capture as the switch disarmed (sticks still for 1 s,
+// within 5 s, 0.30 limit), then written to EEPROM. False, and REFUSED reported, when armed, without
+// a link, in failsafe or with the CLI open; false with no report while a capture is running.
+bool trimCaptureRequestSave(timeUs_t currentTimeUs);
+
+// Clears the saved trim (and an in-flight capture still in RAM) and writes EEPROM. Disarmed only.
+bool trimCaptureClearSaved(void);
+
+// True while an in-flight capture (RAM) is in use instead of the saved trim.
+bool trimCaptureFlightActive(void);
+
 // Trim offset for an axis in RC channel microseconds, relative to rc_center: the last in-flight
 // capture (RAM only, cleared by a restart), or else the ground-saved trim (zero if none).
 float trimCaptureGetChannelOffsetUs(int axis);

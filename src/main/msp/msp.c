@@ -99,6 +99,7 @@
 #include "flight/servos.h"
 #include "flight/tune_advisor.h"
 #include "flight/base_mode.h"
+#include "flight/trim_capture.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -135,6 +136,7 @@
 #include "pg/bus_servo.h"
 #include "pg/logic_condition.h"
 #include "pg/servo_name.h"
+#include "pg/trim_capture.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
 #endif
@@ -1467,6 +1469,29 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         }
         sbufWriteU8(dst, fbusMasterConfig()->pinSwap);
         sbufWriteU8(dst, fbusMasterConfig()->inverted);
+        break;
+    }
+#endif
+
+#ifdef USE_SERVOS
+    case MSP2_WING_TRIM_CAPTURE: {
+        // U8 payload version (1), U8 state (trimCaptureState_e), U8 flags (bit 0 the CAPTURED
+        // shown is a ground save, bit 1 an in-flight capture is in use instead of the saved
+        // trim), S16 x3 saved trim (us from rc_center, roll/pitch/yaw), S16 x3 trim in use now.
+        uint8_t flags = 0;
+        if (trimCaptureSaved())
+            flags |= BIT(0);
+        if (trimCaptureFlightActive())
+            flags |= BIT(1);
+        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, trimCaptureGetState());
+        sbufWriteU8(dst, flags);
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            sbufWriteU16(dst, (uint16_t)trimCaptureConfig()->offset[axis]);
+        }
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            sbufWriteU16(dst, (uint16_t)(int16_t)lrintf(trimCaptureGetChannelOffsetUs(axis)));
+        }
         break;
     }
 #endif
@@ -4870,6 +4895,31 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 #ifdef USE_TUNE_ADVISOR
     case MSP2_WING_TUNE_ADVISOR_CLEAR:
         tuneAdvisorReset();
+        break;
+#endif
+
+#ifdef USE_SERVOS
+    case MSP2_WING_SET_TRIM_CAPTURE:
+        // U8 action: 1 save (a ground save, as the TRIM CAPTURE switch disarmed: the sticks
+        // have to stay still for 1 s; the result is in MSP2_WING_TRIM_CAPTURE and the System
+        // Status telemetry), 2 clear the saved trim. Disarmed only; an error when refused.
+        if (sbufBytesRemaining(src) < 1) {
+            return MSP_RESULT_ERROR;
+        }
+        switch (sbufReadU8(src)) {
+            case 1:
+                if (!trimCaptureRequestSave(micros())) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            case 2:
+                if (!trimCaptureClearSaved()) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            default:
+                return MSP_RESULT_ERROR;
+        }
         break;
 #endif
 
