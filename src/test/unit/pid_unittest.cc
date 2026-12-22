@@ -1202,6 +1202,26 @@ TEST_F(PIDReverseFlightTest, DampedKeepsThrowThroughReversal)
     EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
 }
 
+// The same for one axis kept DAMPED under the RATE switch
+TEST_F(PIDReverseFlightTest, DampedAxisInRateKeepsThrowThroughReversal)
+{
+    onlyRoll(50, 20);
+    pidAxisConfigsMutable(0)->rate_mode[0] = 0;
+    pidInit(mockPidProfile);
+    const float throwOutput = mockThrow * 0.4f;
+
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+    // the damping turns round with the direction of flight
+    EXPECT_GT(rollOutput(0, 100), 0);
+}
+
 // B follows the stick, so it kicks the surface the same way in both directions
 TEST_F(PIDReverseFlightTest, BoostKeepsStickDirectionInReverse)
 {
@@ -1464,6 +1484,65 @@ TEST_F(PIDDamperTest, ModeSwitchFadesWithoutStep)
     const float damped = mockThrow * 0.5f;
     EXPECT_NEAR(out[0], full, fabsf(full - damped) * 0.02f);
     EXPECT_NEAR(out.back(), damped, 1e-6f);
+    for (size_t i = 1; i < out.size(); i++) {
+        EXPECT_LT(fabsf(out[i] - out[i - 1]), fabsf(full - damped) * 0.02f);
+    }
+}
+
+// rate_mode off keeps one axis DAMPED under the RATE switch, the others fly RATE
+TEST_F(PIDDamperTest, RateModeIsPerAxis)
+{
+    auto fly = [this](bool rateSwitch, uint8_t rollRate) {
+        setup(100, 60, rateSwitch);
+        mockPidProfile->pid[0].I = 100;
+        mockPidProfile->pid[1] = mockPidProfile->pid[0];
+        pidAxisConfigsMutable(0)->rate_mode[0] = rollRate;
+        pidInit(mockPidProfile);
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 20;
+        PIDIO input;
+        for (int i = 0; i < 300; i++) {
+            input[0].push_back(0.4f);
+            input[1].push_back(0.4f);
+            input[2].push_back(0);
+            input[3].push_back(0);
+        }
+        const PIDIO out = getResponse(input);
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 0;
+        return std::array<float, 2>{ out[0].back(), out[1].back() };
+    };
+
+    const auto damped = fly(false, 1);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
+    const auto rate = fly(true, 1);
+    EXPECT_GT(fabsf(rate[0] - damped[0]), 0.01f);
+    EXPECT_GT(fabsf(rate[1] - damped[1]), 0.01f);
+
+    const auto mixed = fly(true, 0);
+    EXPECT_FLOAT_EQ(mixed[0], damped[0]);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
+    EXPECT_FLOAT_EQ(mixed[1], rate[1]);
+    EXPECT_FALSE(pidRateAxis(0));
+    EXPECT_TRUE(pidRateAxis(1));
+
+    // Off changes nothing without the RATE switch, and leveling still closes the loop
+    EXPECT_EQ(fly(false, 0), damped);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    EXPECT_TRUE(pidRateAxis(0));
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
+}
+
+// A profile with another rate_mode (4D: one profile per direction) fades in, no step
+TEST_F(PIDDamperTest, RateModeOfAnotherProfileFades)
+{
+    setup(200, 0, 100);
+    const float full = roll(0.5f, 0, 10).back();
+    pidAxisConfigsMutable(0)->rate_mode[0] = 0;
+    pidChangeProfile(mockPidProfile);
+
+    const std::vector<float> out = roll(0.5f, 0, 200);
+    const float damped = mockThrow * 0.5f;
+    EXPECT_NEAR(out.back(), damped, 1e-6f);
+    EXPECT_NEAR(out[0], full, fabsf(full - damped) * 0.02f);
     for (size_t i = 1; i < out.size(); i++) {
         EXPECT_LT(fabsf(out[i] - out[i - 1]), fabsf(full - damped) * 0.02f);
     }

@@ -1513,6 +1513,11 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
         sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
                          (baseModeRateSelected() ? BIT(1) : 0));
+        // After the status, so clients that don't know it still read the rest
+        uint8_t rateAxes = 0;
+        for (int i = 0; i < 3; i++)
+            rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
+        sbufWriteU8(dst, rateAxes);
         break;
     }
 
@@ -5028,11 +5033,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
-        // Exact length, so a GET-format payload is refused. Throws are clamped where
+        // Exact length, so a GET-format payload (12 bytes) is refused; 9 bytes, from clients that
+        // don't know rate_mode, keep it. Throws are clamped where
         // they are used, the axis settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
         // on the ground, not changed in flight.
-        if (dataSize != 9 || ARMING_FLAG(ARMED)) {
+        if ((dataSize != 9 && dataSize != 10) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -5043,6 +5049,11 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
         for (int i = 0; i < 3; i++)
             axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
+        if (dataSize == 10) {
+            const uint8_t rateAxes = sbufReadU8(src);
+            for (int i = 0; i < 3; i++)
+                axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
+        }
         pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();
         break;

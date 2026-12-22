@@ -1754,6 +1754,9 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);
+        BLACKBOX_PRINT_HEADER_LINE("rate_mode", "%d,%d,%d",                pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[2]);
         // mode, deadband, hysteresis, reverse limit, motor time, time constant, a fixed 100 (was a surface gain), fade, dwell,
         // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
         // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the

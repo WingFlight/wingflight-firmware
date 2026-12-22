@@ -26,7 +26,8 @@
  *  - RATE (on demand): the stick is a rate command, P/I/D/F/B as before, with F taken from the
  *    throw.
  *
- * RATE is selected with the RATE switch. pidApplyMode1() fades between the two.
+ * RATE is selected with the RATE switch, for the axes whose rate_mode is on in the PID profile
+ * (all by default; the others stay DAMPED). pidApplyMode1() fades between the two.
  */
 
 #include <stdbool.h>

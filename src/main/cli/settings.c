@@ -1153,6 +1153,10 @@ const clivalue_t valueTable[] = {
     // full travel, 100 = no cap. Arrays are clamped on load.
     { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
     { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
+    // OFF keeps the axis DAMPED while the RATE switch is on
+    { "roll_rate_mode",             VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_ROLL]) },
+    { "pitch_rate_mode",            VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_PITCH]) },
+    { "yaw_rate_mode",              VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_YAW]) },
 
     { "angle_level_strength",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_strength) },
     { "angle_level_limit",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_limit) },

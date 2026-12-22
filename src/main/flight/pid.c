@@ -79,12 +79,13 @@ static float pidFeedforwardMatch(uint16_t value)
     return MIN(value, PID_F_GAIN_MAX) * 0.01f;
 }
 
-// True where the stick is a rate command and the loop is closed on it: RATE, and roll and pitch
-// under ANGLE and the modes leveling with it (failsafe, GPS rescue, LOITER, RTH), whose setpoint
-// is the leveling loop's rate. Everywhere else the base mode is DAMPED.
-static bool pidRateAxis(int axis)
+// True where the stick is a rate command and the loop is closed on it: RATE, on the axes the
+// profile gives to it (rate_mode), and roll and pitch under ANGLE and the modes leveling with it
+// (failsafe, GPS rescue, LOITER, RTH), whose setpoint is the leveling loop's rate. Everywhere
+// else the base mode is DAMPED.
+bool pidRateAxis(int axis)
 {
-    if (FLIGHT_MODE(RATE_MODE))
+    if (FLIGHT_MODE(RATE_MODE) && pid.rateMode[axis])
         return true;
 
 #ifdef USE_ACC
@@ -716,6 +717,7 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     for (int i = 0; i < PID_AXIS_COUNT; i++) {
         pid.itermStickLimit[i] = MIN(pidAxisConfig->iterm_stick_limit[i], 100) * 0.01f;
         pid.gyroAuthority[i] = constrain(pidAxisConfig->gyro_authority[i], GYRO_AUTHORITY_MIN, 100) * 0.01f;
+        pid.rateMode[i] = pidAxisConfig->rate_mode[i];
     }
 
 
@@ -872,6 +874,7 @@ static float getItermStickFactor(int axis)
  * Leveling, the acro trainer while limiting, and an ATT HOLD axis that is holding close their own
  * loop through P and I on their error, so they get full weights on either base mode
  * (pidClosedLoopTarget()). The stick path and F (rateBlend) follow the base mode only.
+ * With the RATE switch on, an axis with rate_mode off stays DAMPED on its own.
  *
  * Every weight fades over P_WEIGHT_FADE_TIME towards its target, so neither a mode change nor a
  * profile switch steps the surface. When I has faded out, what it held is cleared, so a hold or

@@ -22,6 +22,7 @@ G = 9.80665
 
 MSP_STATUS, MSP_SET_RAW_RC, MSP_SET_MODE_RANGE, MSP_ACC_CAL = 101, 200, 35, 205
 MSP2_RF_CONFIG, MSP2_RF_SET_CONFIG, MSP2_RF_STATUS = 0x5F42, 0x5F43, 0x5F44
+MSP2_BASE_MODE_CONFIG, MSP2_SET_BASE_MODE_CONFIG = 0x5F3E, 0x5F3F
 RF_SETTINGS_SIZE, RF_CONFIG_SIZE = 21, 24   # what SET takes, what GET returns
 BOX_ARM, BOX_MANUAL, BOX_THRUST_VECTOR, BOX_RATE = 0, 59, 63, 66
 MSP_SET_MIXER_OVERRIDE = 191
@@ -314,6 +315,22 @@ def check_msp_config(msp):
     check("back to the saved settings", rf_config(msp) == cfg)
 
 
+def check_msp_rate_mode(msp):
+    """rate_mode at the end of MSP2_WING_BASE_MODE_CONFIG, optional in the SET."""
+    get = lambda: msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
+    put = lambda payload: msp.query(MSP2_SET_BASE_MODE_CONFIG, payload, v2=True)
+    cfg = get()
+    check("base mode reply: version 4, 12 bytes, RATE on every axis",
+          len(cfg) == 12 and cfg[0] == 4 and cfg[11] == 7, cfg.hex(" "))
+    ok = put(cfg[1:10] + b"\x05")
+    check("SET of 10 bytes takes rate_mode", ok is not None and get()[11] == 5)
+    ok = put(cfg[1:10])
+    check("SET of 9 bytes keeps rate_mode", ok is not None and get()[11] == 5)
+    check("SET refuses the reply's own length", put(cfg) is None)
+    put(cfg[1:10] + cfg[11:])
+    check("base mode settings restored", get()[:10] + get()[11:] == cfg[:10] + cfg[11:])
+
+
 def override(msp, index, value):
     msp.query(MSP_SET_MIXER_OVERRIDE, struct.pack("<Bh", index, value))
 
@@ -357,6 +374,7 @@ def do_test():
     check("disarmed state, factors 1", rf["state"] == "disarmed" and rf["vec"] == 1 and rf["surf"] == 1)
 
     check_msp_config(msp)
+    check_msp_rate_mode(msp)
     check_twin_roll(sim, msp)
 
     # ---- arming prerequisites: wait for sensors, calibrate acc ----
@@ -437,16 +455,18 @@ def do_test():
     check("ground: factors follow the latched direction", rf["vec"] == -1 and rf["surf"] == -1, str(rf))
 
     # ---- latch airborne: roll stick with a gyro that follows it ----
-    sim.set(thr=1800)
-    sim.gyro_follow = 2.0
-    for _ in range(30):
-        sim.set(roll=1800); time.sleep(0.4)
-        sim.set(roll=1200); time.sleep(0.4)
-        if rf_status(msp)["state"] != "ground":
-            break
-    sim.set(roll=1500)
-    sim.gyro_follow = 0.0
-    time.sleep(2.0)
+    def take_off():
+        sim.set(thr=1800)
+        sim.gyro_follow = 2.0
+        for _ in range(30):
+            sim.set(roll=1800); time.sleep(0.4)
+            sim.set(roll=1200); time.sleep(0.4)
+            if rf_status(msp)["state"] != "ground":
+                break
+        sim.set(roll=1500)
+        sim.gyro_follow = 0.0
+        time.sleep(2.0)
+    take_off()
     rf = rf_status(msp)
     check("airborne latched, forward flight", rf["state"] == "forward", str(rf))
     check("forward: gimbal and surface factor +1", rf["vec"] == 1 and rf["surf"] == 1, str(rf))
@@ -576,6 +596,37 @@ def do_test():
     time.sleep(1.5)
     armed, _ = status(msp)
     check("disarmed after failsafe / switch off", not armed)
+
+    # ---- pitch_rate_mode OFF: in RATE the pitch axis stays DAMPED, roll flies RATE ----
+    cfg = msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
+    msp.query(MSP2_SET_BASE_MODE_CONFIG, cfg[1:10] + b"\x05", v2=True)
+    for _ in range(40):
+        armed, flags = status(msp)
+        if not flags:
+            break
+        time.sleep(0.25)
+    sim.set(aux1=2000)
+    time.sleep(1.0)
+    armed, flags = status(msp)
+    check("armed again", armed, flags_str(flags))
+    take_off()
+    check("RATE is on", bool(msp.query(MSP2_BASE_MODE_CONFIG, v2=True)[10] & 1))
+    sim.set(aux2=2000, roll=1700, pitch=1700, thr=1862)
+    time.sleep(1.0)
+    manual = sim.servo(0), sim.servo(2)
+    sim.set(aux2=1000)
+    time.sleep(1.5)
+    rate = sim.servo(0), sim.servo(2)
+    sim.set(thr=1138)
+    time.sleep(2.0)
+    rate_r = sim.servo(2)
+    print(f"pitch damped in RATE: aileron {manual[0]:.0f} -> {rate[0]:.0f}, "
+          f"elevator {manual[1]:.0f} -> {rate[1]:.0f}, in reverse {rate_r:.0f}")
+    check("RATE: the damped pitch axis keeps MANUAL's throw", abs(rate[1] - manual[1]) <= 3)
+    check("RATE: the throw stays in reverse", abs(rate_r - manual[1]) <= 3)
+    check("RATE: roll is flown by the rate loop", abs(rate[0] - manual[0]) > 10)
+    sim.set(roll=1500, pitch=1500, thr=1500, aux1=1000)
+    time.sleep(0.5)
 
     sim.stop = True
 

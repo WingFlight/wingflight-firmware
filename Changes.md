@@ -226,6 +226,11 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   feedforward alone gives the throw at the full-stick rate, and P and I only
   correct towards the commanded rate. Stored F values are kept and read as
   percent (the default 65 gives 65 %); values above 200 are clamped on load.
+- **Per axis.** `roll_rate_mode`, `pitch_rate_mode`, `yaw_rate_mode` (PID
+  profile, default `ON`): `OFF` keeps that axis DAMPED while the RATE switch is
+  on, e.g. a damped roll with rate on pitch and yaw. Leveling, holds and the
+  fades work per axis as they did. The tune advisor skips such an axis, and
+  Trim Capture is still refused while the RATE switch is on.
 - `rate_default` is removed: RATE is selected only by the RATE switch, and
   DAMPED is always the base mode when it is off. The Configurator and Lua
   clients now enter the RATE full-stick rate in °/s and convert to the stored
@@ -266,13 +271,15 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
 Ported from `feature/4d` (without reverse flight): the damper (P on the gyro
 only with `gyro_authority`), `iterm_stick_limit`, F down to 0, the prop-hang
 vario smoothing and yaw I relax, and the ATT HOLD lost-target handling. The
-damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
+damper's `p_setpoint_weight` is not a setting here: it follows the base mode,
+which `rate_mode` below chooses per axis.
 
 | Setting | Scope | Range | Default |
 |---|---|---|---|
 | `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
 | `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
 | `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
+| `roll/pitch/yaw_rate_mode` | PID profile | OFF, ON | ON |
 | `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
 
 The default throws are the full-stick MANUAL travel of the default rates and F
@@ -283,11 +290,12 @@ MANUAL.
 
 **Storage.** New parameter group `PG_THROW_CONFIG` (1029, per rate profile);
 `PG_PID_AXIS_CONFIG` is 1028 (1027 on `feature/4d`, taken by
-`PG_SERVO_NAMES` here). `PG_BASE_MODE_CONFIG` (1030) was removed with
+`PG_SERVO_NAMES` here), version 2 with `rate_mode`: `gyro_authority` and
+`iterm_stick_limit` go back to their defaults once. `PG_BASE_MODE_CONFIG` (1030) was removed with
 `rate_default` and its ID is reserved. The rate simplification above bumps
 `PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting those
 settings. Blackbox header lines `throw`, `iterm_stick_limit`,
-`gyro_authority`; the DAMPED-era `base_mode` line (the old `rate_default`) is
+`gyro_authority`, `rate_mode`; the DAMPED-era `base_mode` line (the old `rate_default`) is
 gone.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
@@ -295,13 +303,16 @@ the retired TRADITIONAL and new RATE box, and the F range.
 `MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 4, U8 x3
 `throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
 `iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
-RATE flown, 1 RATE selected).
+RATE flown, 1 RATE selected), then U8 `rate_mode` of the current PID profile
+(bit 0 roll, 1 pitch, 2 yaw), appended without a new payload version.
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (9 bytes), and is refused while armed: these settings
+version byte and status (10 bytes, or 9 without `rate_mode`, which is then
+kept), and is refused while armed: these settings
 decide the base mode and MANUAL's travel. It writes the current rate and PID
 profile, so a client keeps the profile it read selected until it has written.
 `MSP_SET_PID_TUNING` clamps F to 0-200.
-`MSP_SET_RESET_CURR_PID` also resets `gyro_authority` and `iterm_stick_limit`.
+`MSP_SET_RESET_CURR_PID` also resets `gyro_authority`, `iterm_stick_limit` and
+`rate_mode`.
 The thrust vector loop is unchanged.
 
 ## In-Flight Trim Take-Over and Servo Trim Removal
