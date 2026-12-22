@@ -217,6 +217,8 @@ uint32_t telemetrySystemStatus(void)
 
 #ifdef USE_SERVOS
     status |= field(trimCaptureGetState(), TELEM_STATUS_TRIM_CAPTURE_MASK, TELEM_STATUS_TRIM_CAPTURE_SHIFT);
+    if (trimCaptureSaved())
+        status |= TELEM_STATUS_TRIM_SAVED;
 #endif
 
 #ifdef USE_BLACKBOX

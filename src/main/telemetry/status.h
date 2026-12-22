@@ -67,7 +67,9 @@
 #define TELEM_STATUS_LOGIC_SHIFT            25          // logic conditions 1-4, one bit each
 #define TELEM_STATUS_LOGIC_COUNT            4
 
-// Bits 29-30 spare, bit 31 reserved.
+#define TELEM_STATUS_TRIM_SAVED             (1u << 29)  // the CAPTURED trim capture state is a ground save
+
+// Bit 30 spare, bit 31 reserved.
 
 /** TELEM_SYSTEM_CONFIG: slow-changing configuration and hardware state **/
 

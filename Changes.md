@@ -3,6 +3,30 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Trim Capture ground save
+
+The TRIM CAPTURE switch request (off 0.2 s, then on 1 s) made **disarmed** now
+runs the same capture on the ground and saves it to EEPROM, as AegisV2's
+neutral recapture (spec §4.9). It needs receiver signal, no failsafe and no
+Configurator or CLI session (`ARMING_DISABLED_MSP` / `ARMING_DISABLED_CLI`);
+the same 1 s still window, 5 s limit and 0.30 deflection limit apply. The
+saved trim applies from start-up whenever no in-flight capture has replaced
+it, so the trim no longer has to be captured again after every restart.
+
+- New PG `PG_TRIM_CAPTURE_CONFIG` (1031, `pg/trim_capture.h`), version 0:
+  int16 roll/pitch/yaw offsets from `rc_center` in us, default 0 (no trim).
+  CLI settings `trim_capture_roll`, `trim_capture_pitch`, `trim_capture_yaw`
+  (-250 to 250).
+- System Status telemetry bit 29 (`TELEM_STATUS_TRIM_SAVED`) is set with the
+  CAPTURED (2) state while that capture was a ground save. A client that does
+  not know bit 29 hears an ordinary "captured".
+- A disarmed request was reported as refused (3, previous entry) and is now a
+  ground save; armed but not yet airborne is still refused.
+- A request is only taken with the receiver link up, so a switch left on at
+  power-up does not save a trim when the link comes up.
+
+No MSP changes.
+
 ## Trim Capture reports a refused request
 
 The Trim Capture state in the System Status telemetry (bits 22-23,

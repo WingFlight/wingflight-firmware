@@ -34,11 +34,15 @@ extern "C" {
 #include "flight/failsafe.h"
 #include "flight/trim_capture.h"
 
+#include "config/config.h"
+
 #include "pg/rx.h"
+#include "pg/trim_capture.h"
 
 #include "rx/rx.h"
 
 rcControlsConfig_t rcControlsConfig_System;
+trimCaptureConfig_t trimCaptureConfig_System;
 uint8_t armingFlags;
 uint16_t flightModeFlags;
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
@@ -49,6 +53,8 @@ static bool passthroughSwitch;
 static bool airborne;
 static bool receiving;
 static bool failsafe;
+static uint32_t armingDisabled;
+static int eepromWrites;
 
 bool IS_RC_MODE_ACTIVE(boxId_e boxId)
 {
@@ -63,6 +69,8 @@ bool isAirborne(void) { return airborne; }
 bool rxIsReceivingSignal(void) { return receiving; }
 bool failsafeIsActive(void) { return failsafe; }
 float rcOffsetDeflection(int, float offsetUs) { return offsetUs / 500.0f; }
+armingDisableFlags_e getArmingDisableFlags(void) { return (armingDisableFlags_e)armingDisabled; }
+void writeEEPROMDelayed(int) { eepromWrites++; }
 }
 
 // The capture state is static in trim_capture.c and has no reset: every test starts from IDLE
@@ -85,10 +93,28 @@ protected:
         trimSwitch = manualSwitch = passthroughSwitch = false;
         airborne = receiving = true;
         failsafe = false;
+        armingDisabled = 0;
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            trimCaptureConfigMutable()->offset[axis] = 0;
+        }
 
         now = clock;
         run(5000);              // switch off: armed for a request, any old state expired
         ASSERT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+        eepromWrites = 0;
+    }
+
+    // A ground save: disarmed on the bench, the switch held until the capture finishes
+    void groundSave(float roll, float pitch)
+    {
+        armingFlags = 0;
+        airborne = false;
+        rcInput[FD_ROLL] = roll;
+        rcInput[FD_PITCH] = pitch;
+        trimSwitch = true;
+        run(2200);
+        trimSwitch = false;
+        run(300);
     }
 
     // Runs the update every 10 ms (a 100 Hz RX) for this long
@@ -135,20 +161,21 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
     // Each reason a request is dropped reports REFUSED, and the trim is left as it was
     const float before = trimCaptureGetChannelOffsetUs(FD_ROLL);
 
-    struct { bool armed, flying, link, failsafe, passthrough; uint16_t modes; } cases[] = {
-        { false, true,  true,  false, false, 0 },
-        { true,  false, true,  false, false, 0 },
-        { true,  true,  false, false, false, 0 },
-        { true,  true,  true,  true,  false, 0 },
-        { true,  true,  true,  false, true,  0 },
-        { true,  true,  true,  false, false, ANGLE_MODE },
-        { true,  true,  true,  false, false, ATTHOLD_MODE },
+    struct { bool armed, flying, failsafe, passthrough; uint16_t modes; uint32_t disabled; } cases[] = {
+        { true,  false, false, false, 0, 0 },                     // armed, still on the ground
+        { true,  true,  true,  false, 0, 0 },
+        { true,  true,  false, true,  0, 0 },
+        { true,  true,  false, false, ANGLE_MODE, 0 },
+        { true,  true,  false, false, ATTHOLD_MODE, 0 },
+        { false, false, true,  false, 0, 0 },                     // ground save in failsafe
+        { false, false, false, false, 0, ARMING_DISABLED_MSP },   // ground save, Configurator
+        { false, false, false, false, 0, ARMING_DISABLED_CLI },   // ground save, CLI
     };
     for (const auto &c : cases) {
         armingFlags = c.armed ? ARMED : 0;
         airborne = c.flying;
-        receiving = c.link;
         failsafe = c.failsafe;
+        armingDisabled = c.disabled;
         passthroughSwitch = c.passthrough;
         flightModeFlags = c.modes;
 
@@ -163,6 +190,116 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
         run(5000);
         EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
     }
+    EXPECT_EQ(0, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, NoRequestWithoutLink)
+{
+    // Every switch reads off before the first frame: a switch left on at power-up is not an
+    // off-then-on request when the link comes up
+    armingFlags = 0;
+    airborne = false;
+    receiving = false;
+    run(1000);
+    trimSwitch = true;
+    run(500);
+    receiving = true;
+    run(5000);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(0, eepromWrites);
+
+    // A request made with the link down is not acted on either
+    trimSwitch = false;
+    run(1000);
+    receiving = false;
+    trimSwitch = true;
+    run(1500);
+    receiving = true;
+    run(3000);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+}
+
+TEST_F(TrimCaptureTest, GroundSaveWritesEeprom)
+{
+    armingFlags = 0;
+    airborne = false;
+    rcInput[FD_ROLL] = 1460;
+    rcInput[FD_PITCH] = 1530;
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+    EXPECT_FALSE(trimCaptureSaved());
+    run(1100);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_TRUE(trimCaptureSaved());
+    EXPECT_EQ(1, eepromWrites);
+    EXPECT_EQ(-40, trimCaptureConfig()->offset[FD_ROLL]);
+    EXPECT_EQ(30, trimCaptureConfig()->offset[FD_PITCH]);
+    EXPECT_EQ(0, trimCaptureConfig()->offset[FD_YAW]);
+    EXPECT_FLOAT_EQ(-40.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    EXPECT_FLOAT_EQ(30.0f, trimCaptureGetChannelOffsetUs(FD_PITCH));
+
+    run(3000);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_FALSE(trimCaptureSaved());
+    EXPECT_EQ(1, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, FlightCaptureIsNotSaved)
+{
+    rcInput[FD_ROLL] = 1450;
+    trimSwitch = true;
+    run(2200);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_FALSE(trimCaptureSaved());
+    EXPECT_EQ(0, eepromWrites);
+    EXPECT_EQ(0, trimCaptureConfig()->offset[FD_ROLL]);
+}
+
+TEST_F(TrimCaptureTest, SavedTrimAppliesUntilAFlightCapture)
+{
+    groundSave(1460, 1500);
+    EXPECT_FLOAT_EQ(-40.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+
+    // An in-flight capture replaces it in RAM, without touching the saved trim
+    armingFlags = ARMED;
+    airborne = true;
+    rcInput[FD_ROLL] = 1450;
+    trimSwitch = true;
+    run(2200);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_FLOAT_EQ(-50.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    EXPECT_EQ(-40, trimCaptureConfig()->offset[FD_ROLL]);
+    trimSwitch = false;
+    run(300);
+
+    // A later ground save is the trim again
+    groundSave(1520, 1500);
+    EXPECT_FLOAT_EQ(20.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    EXPECT_EQ(20, trimCaptureConfig()->offset[FD_ROLL]);
+    EXPECT_EQ(2, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, GroundSaveOverTheLimitIsNotSaved)
+{
+    groundSave(1500, 1700);     // 0.40 of full stick
+    EXPECT_EQ(0, eepromWrites);
+    EXPECT_EQ(0, trimCaptureConfig()->offset[FD_PITCH]);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+}
+
+TEST_F(TrimCaptureTest, ArmingDuringAGroundSaveCancelsIt)
+{
+    armingFlags = 0;
+    airborne = false;
+    trimSwitch = true;
+    run(1500);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+    armingFlags = ARMED;
+    run(10);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    run(2000);
+    EXPECT_EQ(0, eepromWrites);
 }
 
 TEST_F(TrimCaptureTest, ManualOverridesALevelingMode)
