@@ -34,6 +34,9 @@ void trimCaptureUpdate(timeUs_t currentTimeUs);
 
 trimCaptureState_e trimCaptureGetState(void);
 
-// Captured trim offset for an axis in RC channel microseconds, relative to rc_center.
-// Zero until a capture has succeeded; RAM only, cleared by a restart.
+// True while CAPTURED is reported for a ground save (the trim was written to EEPROM).
+bool trimCaptureSaved(void);
+
+// Trim offset for an axis in RC channel microseconds, relative to rc_center: the last in-flight
+// capture (RAM only, cleared by a restart), or else the ground-saved trim (zero if none).
 float trimCaptureGetChannelOffsetUs(int axis);

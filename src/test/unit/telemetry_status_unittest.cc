@@ -47,6 +47,7 @@ static struct {
     bool servoOverride, mixerOverride, motorOverride, modeOverride;
     bool attHold, tvHold, trainer;
     trimCaptureState_e trimCapture;
+    bool trimSaved;
     bool blackboxLogging, blackboxFull;
     bool logic[16];
     uint8_t pidProfile, ratesProfile, batteryProfile, tvProfile;
@@ -94,6 +95,7 @@ bool attHoldIsHolding(int axis) { return fc.attHold && axis == 0; }
 bool tvHoldIsHolding(int axis) { return fc.tvHold && axis == 1; }
 bool acroTrainerIsLimiting(int axis) { return fc.trainer && axis == 1; }
 trimCaptureState_e trimCaptureGetState(void) { return fc.trimCapture; }
+bool trimCaptureSaved(void) { return fc.trimSaved; }
 bool blackboxIsLogging(void) { return fc.blackboxLogging; }
 bool isBlackboxDeviceFull(void) { return fc.blackboxFull; }
 bool logicConditionGetValue(int index) { return index >= 0 && index < 16 && fc.logic[index]; }
@@ -194,6 +196,11 @@ TEST_F(TelemetryStatusTest, TrimCaptureField)
 
     // REFUSED (3) fills the field and nothing else
     EXPECT_EQ(3u << 22, telemetrySystemStatus());
+
+    // A ground save is CAPTURED (2) with bit 29
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
+    fc.trimSaved = true;
+    EXPECT_EQ((2u << 22) | (1u << 29), telemetrySystemStatus());
 }
 
 TEST_F(TelemetryStatusTest, GpsFixField)
@@ -318,7 +325,7 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
             &fc.gpsHealthy, &fc.canRth, &fc.canLoiter, &fc.rthSwitch, &fc.loiterSwitch, &fc.saturationLatch,
             &fc.gpsEnabled, &fc.rthMapped, &fc.loiterMapped,
             &fc.gyroOverflow, &fc.servoOverride, &fc.mixerOverride, &fc.motorOverride, &fc.modeOverride, &fc.attHold,
-            &fc.tvHold, &fc.trainer, &fc.blackboxLogging, &fc.blackboxFull,
+            &fc.tvHold, &fc.trainer, &fc.trimSaved, &fc.blackboxLogging, &fc.blackboxFull,
             &fc.dirty, &fc.saving, &fc.reboot, &fc.beeper, &fc.rpm}) {
         *flag = true;
     }

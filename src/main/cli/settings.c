@@ -105,6 +105,7 @@
 #include "pg/srxl2_esc.h"
 #endif
 #include "pg/bus_servo.h"
+#include "pg/trim_capture.h"
 
 #include "rx/a7105_flysky.h"
 #include "rx/cc2500_frsky_common.h"
@@ -1458,6 +1459,9 @@ const clivalue_t valueTable[] = {
 
 #ifdef USE_SERVOS
     { "servo_pwm_rate",             VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { SERVO_RATE_MIN, SERVO_RATE_MAX }, PG_SERVO_CONFIG, offsetof(servoConfig_t, pwmRate) },
+    { "trim_capture_roll",      VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_ROLL]) },
+    { "trim_capture_pitch",     VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_PITCH]) },
+    { "trim_capture_yaw",       VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_YAW]) },
 #endif
 
 #ifdef USE_SBUS_OUTPUT

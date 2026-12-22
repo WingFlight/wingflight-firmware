@@ -30,6 +30,8 @@
 #include "common/time.h"
 #include "common/utils.h"
 
+#include "config/config.h"
+
 #include "fc/rc.h"
 #include "fc/rc_controls.h"
 #include "fc/rc_modes.h"
@@ -40,6 +42,7 @@
 #include "flight/mixer.h"
 
 #include "pg/rx.h"
+#include "pg/trim_capture.h"
 
 #include "rx/rx.h"
 
@@ -55,7 +58,12 @@
 // The capture then needs all three stick channels still within 10 us for 1.0 s, has to finish
 // within 5.0 s of the request, and is dropped as soon as the switch, mode or link no longer
 // allows it. A capture larger than 0.30 of full stick travel on any axis is refused. The offset
-// stays in RAM until a restart or a later capture replaces it; nothing is written to EEPROM.
+// stays in RAM until a restart or a later capture replaces it.
+//
+// Ground save (AegisV2 §4.9's neutral recapture): the same switch request made disarmed, with the
+// link up and no Configurator or CLI session, runs the same capture on the ground and writes the
+// result to EEPROM (trimCaptureConfig). The saved trim applies from start-up whenever no in-flight
+// capture has replaced it, so a restart no longer loses the trim.
 
 #define TRIM_SWITCH_OFF_TIME_US   200000u   // off before a request
 #define TRIM_SWITCH_ON_TIME_US   1000000u   // on for a request
@@ -79,6 +87,9 @@ typedef struct {
     int         windowCount;
     float       ref[XYZ_AXIS_COUNT];
     float       sum[XYZ_AXIS_COUNT];
+
+    bool        ground;             // the capture running is a ground save
+    bool        saved;              // the CAPTURED being reported was a ground save
 
     bool        trimmed;
     float       channelOffsetUs[XYZ_AXIS_COUNT];
@@ -109,6 +120,19 @@ static bool captureAllowed(void)
 {
     return ARMING_FLAG(ARMED) && isAirborne() && rxIsReceivingSignal() &&
            !failsafeIsActive() && trimModeActive();
+}
+
+// Disarmed with the radio in control. Not with the Configurator or the CLI connected: they hold
+// their own copy of the settings, and a bench switch test should not write the EEPROM.
+static bool groundSaveAllowed(void)
+{
+    return !ARMING_FLAG(ARMED) && rxIsReceivingSignal() && !failsafeIsActive() &&
+           !(getArmingDisableFlags() & (ARMING_DISABLED_MSP | ARMING_DISABLED_CLI));
+}
+
+static bool requestAllowed(bool ground)
+{
+    return ground ? groundSaveAllowed() : captureAllowed();
 }
 
 static bool windowComplete(timeUs_t now)
@@ -163,11 +187,23 @@ static void takeTrim(timeUs_t now)
         }
     }
 
-    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
-        trimCapture.channelOffsetUs[axis] = offsets[axis];
+    if (trimCapture.ground) {
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            trimCaptureConfigMutable()->offset[axis] =
+                constrain(lrintf(offsets[axis]), -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US);
+        }
+        // The saved trim now applies; an in-flight capture from before the landing is replaced.
+        trimCapture.trimmed = false;
+        writeEEPROMDelayed(0);
+    }
+    else {
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            trimCapture.channelOffsetUs[axis] = offsets[axis];
+        }
+        trimCapture.trimmed = true;
     }
 
-    trimCapture.trimmed = true;
+    trimCapture.saved = trimCapture.ground;
     trimCapture.state = TRIM_CAPTURE_CAPTURED;
     trimCapture.reportedUs = now;
 }
@@ -177,10 +213,18 @@ trimCaptureState_e trimCaptureGetState(void)
     return trimCapture.state;
 }
 
+bool trimCaptureSaved(void)
+{
+    return trimCapture.state == TRIM_CAPTURE_CAPTURED && trimCapture.saved;
+}
+
 float trimCaptureGetChannelOffsetUs(int axis)
 {
-    if (axis < FD_ROLL || axis > FD_YAW || !trimCapture.trimmed)
+    if (axis < FD_ROLL || axis > FD_YAW)
         return 0.0f;
+
+    if (!trimCapture.trimmed)
+        return trimCaptureConfig()->offset[axis];
 
     return trimCapture.channelOffsetUs[axis];
 }
@@ -194,7 +238,13 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
         trimCapture.levelChangedUs = currentTimeUs;
     }
 
-    if (!switchOn && cmpTimeUs(currentTimeUs, trimCapture.levelChangedUs) >= (timeDelta_t)TRIM_SWITCH_OFF_TIME_US) {
+    // Off only counts with the link up: before the first frame every switch reads off, and a switch
+    // left on at power-up would otherwise make a request (a ground save) as soon as the link came up.
+    if (!rxIsReceivingSignal()) {
+        trimCapture.switchArmed = false;
+        trimCapture.levelChangedUs = currentTimeUs;
+    }
+    else if (!switchOn && cmpTimeUs(currentTimeUs, trimCapture.levelChangedUs) >= (timeDelta_t)TRIM_SWITCH_OFF_TIME_US) {
         trimCapture.switchArmed = true;
     }
 
@@ -206,22 +256,24 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
     }
 
     if (request) {
-        if (captureAllowed()) {
+        const bool ground = !captureAllowed() && groundSaveAllowed();
+        if (ground || captureAllowed()) {
+            trimCapture.ground = ground;
             trimCapture.capturing = true;
             trimCapture.captureStartUs = currentTimeUs;
             trimCapture.windowActive = false;
             trimCapture.state = TRIM_CAPTURE_CAPTURING;
         }
         else {
-            // Dropped, not kept for later (RATE, a leveling or GPS mode, disarmed, not yet airborne,
-            // no link): reported so the radio can say the switch did nothing. The trim is unchanged.
+            // Dropped, not kept for later (RATE, a leveling or GPS mode, armed but not yet airborne,
+            // no link, a Configurator or CLI session): reported so the radio can say the switch did nothing. The trim is unchanged.
             trimCapture.state = TRIM_CAPTURE_REFUSED;
             trimCapture.reportedUs = currentTimeUs;
         }
     }
 
     if (trimCapture.capturing) {
-        if (!switchOn || !captureAllowed() ||
+        if (!switchOn || !requestAllowed(trimCapture.ground) ||
             cmpTimeUs(currentTimeUs, trimCapture.captureStartUs) >= (timeDelta_t)TRIM_CAPTURE_RUN_US) {
             trimCapture.capturing = false;
             trimCapture.windowActive = false;
