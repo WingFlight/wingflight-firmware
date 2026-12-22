@@ -30,6 +30,7 @@
 #include "config/feature.h"
 
 #include "flight/pid.h"
+#include "flight/tv_pid.h"
 #include "flight/imu.h"
 #include "flight/position.h"
 #include "flight/airborne.h"
@@ -216,6 +217,19 @@ float getManualDeflection(int axis)
 float getTrimSurfaceOffset(int axis)
 {
     return getStickThrow(axis) * applyThrowExpo(axis, sp.trimDeflection[axis]);
+}
+
+// The stick for the thrust vector gimbal: full stick gives what the TV loop's feedforward gives at
+// the full-stick rate, shaped by the shared axis expo. Used by MANUAL with bidirectional (4D)
+// throttle, where the gimbal is the main control near the hover. Without the captured radio trim,
+// which belongs to the surfaces.
+#define TV_MANUAL_MIN_THROW     0.30f   // full-stick gimbal travel left with a TV F near 0
+
+float getTvManualDeflection(int axis)
+{
+    const float fullThrow = fmaxf(tvPidGetFeedforward(axis, getSetpointFullRate(axis)), TV_MANUAL_MIN_THROW);
+
+    return constrainf(applyThrowExpo(axis, sp.deflection[axis]) * fullThrow, -1.0f, 1.0f);
 }
 
 static float setpointResponseAccel(int axis, float value)

@@ -75,6 +75,7 @@
 #include "pg/blackbox.h"
 #include "pg/gps_nav.h"
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 #include "pg/rx.h"
 
 #include "rx/rx.h"
@@ -1753,6 +1754,28 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);
+        // mode, deadband, hysteresis, reverse limit, motor time, time constant, a fixed 100 (was a surface gain), fade, dwell,
+        // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
+        // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the
+        // axes whose stick reverses (bit 0 roll, 1 pitch, 2 yaw), then esc_neutral (us, 0 = middle)
+        BLACKBOX_PRINT_HEADER_LINE("reverse_flight", "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                                                                            reverseFlightConfig()->throttle_mode,
+                                                                            reverseFlightConfig()->throttle_deadband,
+                                                                            reverseFlightConfig()->throttle_reverse_hysteresis,
+                                                                            reverseFlightConfig()->throttle_reverse_limit,
+                                                                            reverseFlightConfig()->reverse_motor_time,
+                                                                            reverseFlightConfig()->reverse_time_constant,
+                                                                            100,
+                                                                            reverseFlightConfig()->reverse_fade,
+                                                                            reverseFlightConfig()->reverse_motor_dwell,
+                                                                            reverseFlightConfigThrustAxes(reverseFlightConfig()),
+                                                                            reverseFlightConfig()->reverse_vario_crossover,
+                                                                            reverseFlightConfig()->reverse_vario_fade,
+                                                                            reverseFlightConfig()->reverse_gyro[0],
+                                                                            reverseFlightConfig()->reverse_gyro[1],
+                                                                            reverseFlightConfig()->reverse_gyro[2],
+                                                                            reverseFlightConfigStickAxes(reverseFlightConfig()),
+                                                                            reverseFlightConfig()->esc_neutral);
         BLACKBOX_PRINT_HEADER_LINE("rollBW", "%d,%d,%d",                    currentPidProfile->gyro_cutoff[PID_ROLL],
                                                                             currentPidProfile->dterm_cutoff[PID_ROLL],
                                                                             currentPidProfile->bterm_cutoff[PID_ROLL]);

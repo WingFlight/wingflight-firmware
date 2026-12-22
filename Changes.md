@@ -3,6 +3,88 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Bidirectional (4D) Throttle and Reverse Flight
+
+`throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and
+reverse below, for airframes with a reversible motor, usually on a tilting
+(thrust vector) mount (`fc/rc.c`, `flight/reverse_flight.c`). `NORMAL`, the
+default, leaves every existing setup unchanged.
+
+| Setting | Default | |
+|---|---|---|
+| `throttle_mode` | `NORMAL` | `BIDIRECTIONAL` for 4D |
+| `throttle_deadband` | 40 us | motor stopped this far each side of mid stick |
+| `throttle_reverse_hysteresis` | 50 % | of the deadband, past which the direction flips |
+| `throttle_reverse_limit` | 100 % | largest reverse thrust |
+| `reverse_motor_time` | 80 ms | lag of the ESC, motor and prop reversing |
+| `reverse_time_constant` | 400 ms | lag of the aircraft's speed |
+| `reverse_fade` | 15 % | thrust or speed over which a gyro correction fades in |
+| `reverse_motor_dwell` | 0 ms | rest at zero before the motor may reverse |
+| `reverse_roll_gyro`, `_pitch_`, `_yaw_` | `MOTION` | when that axis reverses, see below |
+| `reverse_roll_stick`, `_pitch_`, `_yaw_` | `OFF` | `ON`: the stick reverses with the gyro |
+| `reverse_vario_crossover` | 3.0 m/s | nose-first speed where the surfaces flip in a vertical line, 0 = off |
+| `reverse_vario_fade` | 1.5 m/s | fade either side of it |
+| `esc_neutral` | 0 | pulse for zero thrust (us), 0 = middle of `min_throttle`..`max_throttle` |
+
+- **The stick does not reverse; the gyro does.** The sticks move every surface
+  and the gimbal the same way in both directions and keep their throw through a
+  reversal. Only the gyro's correction reverses, and fades out while it could
+  have the wrong sign. `reverse_*_stick ON` reverses the stick on that axis too.
+- **When it reverses.** The thrust vector loop follows the estimated real thrust.
+  A surface with `MOTION` follows the estimated direction of flight: its gyro is
+  off from the thrust reversal until the aircraft flies the other way. `THRUST`
+  is for an actuator that follows the thrust (in the prop wash, or a rudder
+  linked to the gimbal; drive that servo from the surface's stabilized input
+  only), `NONE` for one that never reverses (differential thrust). In a vertical
+  line without prop wash the vario decides instead of the estimate. A surface's
+  gyro never reverses while the throttle has not been below neutral.
+- **Base modes.** In DAMPED the stick flies the throw in both directions. In RATE
+  the rate loop holds I through the handover and starts each leg from the trim it
+  last learned in that direction (cleared on the ground). MANUAL is the same
+  stick travel without the gyro, and with 4D it also drives the gimbal from the
+  stick (with THRUST VECTOR on; the TV loop's feedforward at the full-stick rate,
+  at least 30 % travel). PASSTHROUGH is unchanged.
+- **Prop hang** relax also detects the tail-up hang on reverse thrust. **Trim
+  Capture** in flight works only while flying forward (new reason 12 in
+  `MSP2_WING_TRIM_CAPTURE`).
+- **Motors.** A bidirectional motor's mixer output stays on the side of the
+  throttle and is zero while the throttle is, whatever differential thrust adds.
+- **Arming and safety.** Arming needs the throttle inside the deadband, every
+  motor on `motor_control_mode = BIDIR`, and an ARM switch: the sticks never arm
+  or disarm in this mode. Without an ARM mode range arming is refused with
+  `NO_ARM_SWITCH` (arming disable flag bit 14, the never-set `CMS_MENU` until
+  now). Failsafe is zero thrust; GPS rescue falls back to landing; RTH and LOITER
+  do not engage. No auto-disarm in the deadband once airborne.
+- `rcCommand[THROTTLE]` and the throttle mixer inputs are signed in this mode;
+  `getThrottle()` stays the magnitude 0..1.
+
+**Bidirectional PWM/OneShot output, any throttle mode:** zero is now `esc_neutral`
+or the middle of `min_throttle`..`max_throttle`, not `min_command`, which a 3D ESC
+reads as full reverse. DShot is not affected. In SITL a bidirectional motor's
+`motor_speed` is the signed command -1..1, as `target.h` documents.
+
+New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026). Its version starts at 3:
+1 and 2 were used by test builds.
+
+MSP, payload version 1 each:
+
+- `MSP2_WING_REVERSE_FLIGHT_CONFIG` (0x5F42): the settings (21 bytes: U8 version,
+  U8 mode, U8 deadband, U8 hysteresis, U8 reverse limit, U16 motor time, U16 time
+  constant, U8 fade, U8 dwell, U16 vario crossover, U8 vario fade, U8 x3 gyro
+  mode, U8 stick mask, U16 `esc_neutral`, U8 mask of bidirectional motors), then
+  read only U16 throttle neutral and U8 motor count.
+- `MSP2_WING_SET_REVERSE_FLIGHT_CONFIG` (0x5F43): those 21 bytes. Refused while
+  armed. The motor mask applies after a reboot, `esc_neutral` at once.
+- `MSP2_WING_REVERSE_FLIGHT_STATUS` (0x5F44): U8 version, U8 enabled, U8 state,
+  S8 direction, U8 stick in deadband, U16 throttle channel, then S16 x1000 stick
+  thrust, motor command, thrust estimate, speed estimate, gimbal factor and
+  surface factor.
+
+Blackbox: header line `reverse_flight` (mode, deadband, hysteresis, reverse limit,
+motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
+vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
+`REVERSE_FLIGHT`.
+
 ## Trim Capture reports why a request failed
 
 `MSP2_WING_TRIM_CAPTURE` (0x5F40) is payload version 2: one byte is appended,

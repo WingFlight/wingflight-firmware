@@ -421,4 +421,9 @@
 // the saved trim. Both actions are refused (error) while armed.
 #define MSP2_WING_TRIM_CAPTURE                0x5F40
 #define MSP2_WING_SET_TRIM_CAPTURE            0x5F41
+
+// Bidirectional (4D) throttle and reverse flight (pg/reverse_flight.h), and its live state
+#define MSP2_WING_REVERSE_FLIGHT_CONFIG       0x5F42
+#define MSP2_WING_SET_REVERSE_FLIGHT_CONFIG   0x5F43
+#define MSP2_WING_REVERSE_FLIGHT_STATUS       0x5F44
 #define MSP_V2_FRAME                         255

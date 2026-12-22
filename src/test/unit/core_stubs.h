@@ -40,6 +40,7 @@ extern "C" {
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/position.h"
+#include "flight/reverse_flight.h"
 #include "flight/servos.h"
 #include "flight/setpoint.h"
 #include "flight/tv_hold.h"
@@ -65,6 +66,12 @@ bool cmsInMenu;
 struct pidProfile_s *currentPidProfile;
 gpsSolutionData_t gpsSol;
 gyro_t gyro;
+float rMat[3][3];
+
+float getVario(void) { return 0; }
+bool hasEstimatedAltitude(void) { return false; }
+void reverseFlightSetMotion(float, float, bool) {}
+void reverseFlightUpdate(float, bool, bool, float) {}
 
 void GPS_reset_home_position(void) {}
 bool baroIsCalibrationComplete(void) { return true; }
@@ -76,6 +83,7 @@ void blackboxFlush(timeUs_t) {}
 void blackboxLogEvent(FlightLogEvent, flightLogEventData_t *) {}
 void blackboxUpdate(timeUs_t) {}
 bool calculateRxChannelsAndUpdateFailsafe(timeUs_t) { return false; }
+bool failsafeIsActive(void) { return false; }
 bool failsafeIsMonitoring(void) { return false; }
 void failsafeStartMonitoring(void) {}
 bool featureIsEnabled(const uint32_t) { return false; }
@@ -110,9 +118,11 @@ void attHoldSetState(bool) {}
 void trimCaptureUpdate(timeUs_t) {}
 float getAltitude(void) { return 0; }
 float getThrottle(void) { return 0; }
+float getThrottleSigned(void) { return 0; }
 bool gpsIsEnabled(void) { return false; }
 bool gyroOverflowDetected(void) { return false; }
 bool mixerStabilizationBypassed(void) { return false; }
+bool mixerVectorBypassed(void) { return false; }
 float pidGetDT(void) { return 0.001f; }
 void tvHoldSetState(bool) {}
 void tvPidController(timeUs_t) {}

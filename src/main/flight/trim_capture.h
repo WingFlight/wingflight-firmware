@@ -45,6 +45,7 @@ typedef enum {
     TRIM_CAPTURE_REASON_MODE = 9,               // not MANUAL or DAMPED
     TRIM_CAPTURE_REASON_CLI = 10,               // the CLI is open
     TRIM_CAPTURE_REASON_CONFIGURATOR = 11,      // ground save from the switch: Configurator connected
+    TRIM_CAPTURE_REASON_REVERSE = 12,           // bidirectional (4D) throttle: not flying forward
 } trimCaptureReason_e;
 
 trimCaptureReason_e trimCaptureGetReason(void);

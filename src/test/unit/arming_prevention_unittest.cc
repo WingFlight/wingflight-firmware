@@ -37,6 +37,8 @@ extern "C" {
 #include "pg/governor.h"
 #include "pg/mixer.h"
 #include "pg/modes.h"
+#include "pg/motor.h"
+#include "pg/pg_ids.h"
 
 #include "fc/core.h"
 #include "fc/rc_modes.h"
@@ -64,11 +66,14 @@ static bool mixerOverride;
 static bool motorProtocolEnabled;
 static bool motorInitFailed;
 static uint8_t motorCount;
+static bool bidirectionalThrottle;
 
 static std::vector<beeperMode_e> beeps;
 static std::vector<uint8_t> warningBeeps;
 
 extern "C" {
+PG_REGISTER(motorConfig_t, motorConfig, PG_MOTOR_CONFIG, 0);
+
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 timeUs_t micros(void) { return nowUs; }
@@ -76,6 +81,7 @@ timeMs_t millis(void) { return nowUs / 1000; }
 
 bool rxIsReceivingSignal(void) { return haveRx; }
 bool isThrottleOff(void) { return throttleOff; }
+bool isThrottleBidirectional(void) { return bidirectionalThrottle; }
 bool isAttitudeEstimateReady(void) { return upright; } // isUpright() in Rotorflight
 bool gyroIsCalibrationComplete(void) { return gyroCalibrated; }
 bool accIsCalibrationComplete(void) { return true; }
@@ -128,6 +134,7 @@ class ArmingTest : public ::testing::Test {
         motorProtocolEnabled = true;
         motorInitFailed = false;
         motorCount = 1;
+        bidirectionalThrottle = false;
         beeps.clear();
         warningBeeps.clear();
 
@@ -283,6 +290,36 @@ TEST_F(ArmingTest, Overrides)
 TEST_F(ArmingTest, MotorProtocol)
 {
     motorProtocolEnabled = false;
+    update();
+    EXPECT_TRUE(blockedBy(ARMING_DISABLED_MOTOR_PROTOCOL));
+    EXPECT_FALSE(switchArm());
+}
+
+TEST_F(ArmingTest, BidirectionalThrottleNeedsAnArmSwitch)
+{
+    motorConfigMutable()->dev.motorControlMode[0] = MOTOR_CONTROL_BIDIR;
+    bidirectionalThrottle = true;
+    update();
+    EXPECT_FALSE(isArmingDisabled());
+
+    // No ARM range: refused with its own reason, only in this throttle mode
+    memset(modeActivationConditionsMutable(0), 0, sizeof(modeActivationCondition_t));
+    analyzeModeActivationConditions();
+    update();
+    EXPECT_TRUE(blockedBy(ARMING_DISABLED_NO_ARM_SWITCH));
+    bidirectionalThrottle = false;
+    update();
+    EXPECT_FALSE(blockedBy(ARMING_DISABLED_NO_ARM_SWITCH));
+}
+
+TEST_F(ArmingTest, BidirectionalThrottleNeedsBidirectionalMotors)
+{
+    motorCount = 2;
+    motorConfigMutable()->dev.motorControlMode[0] = MOTOR_CONTROL_BIDIR;
+    update();
+    EXPECT_FALSE(blockedBy(ARMING_DISABLED_MOTOR_PROTOCOL));
+
+    bidirectionalThrottle = true;
     update();
     EXPECT_TRUE(blockedBy(ARMING_DISABLED_MOTOR_PROTOCOL));
     EXPECT_FALSE(switchArm());

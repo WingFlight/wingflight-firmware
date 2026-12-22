@@ -58,6 +58,7 @@
 #include "flight/atthold.h"
 #include "flight/hold_engine.h"
 #include "flight/position.h"
+#include "flight/reverse_flight.h"
 #include "flight/rpm_filter.h"
 #include "flight/setpoint.h"
 #include "flight/speed_atten.h"
@@ -141,6 +142,46 @@ float pidGetSetpoint(int axis)
     return pid.data[axis].setPoint;
 }
 
+// The pilot's rate command in the stick's own sense, before reverse flight turns it into
+// the aircraft's frame. Zero in the leveling modes that take the stick as an angle
+// (ANGLE, failsafe, GPS), where there is no stick rate.
+float pidGetStickSetpoint(int axis)
+{
+    return pid.data[axis].stickSetPoint;
+}
+
+// The pilot's rate command in the stick's own sense, also in ANGLE: what the stick feed
+// puts back while a reverse flight factor fades (reverseFlightStickFeed()).
+float pidGetStickFeedSetpoint(int axis)
+{
+    return pid.data[axis].stickFeedSetPoint;
+}
+
+// What the leveling/hold layers add to the stick's rate command, in the aircraft's frame:
+// the final setpoint without the stick part. Lets the thrust vector loop rebuild the
+// setpoint with its own stick sign (tv_pid.c).
+float pidGetLevelingSetpoint(int axis)
+{
+    return pid.data[axis].setPoint - pid.data[axis].stickSetPoint * reverseFlightGetStickSign(axis);
+}
+
+// Reverse flight (4D): the loop output is scaled by the factor, which reverses and fades
+// the correction, and the stick part of the setpoint has already been turned by the
+// factor's sign (pidApplySetpoint()), so with the factor at +-1 the stick moves the
+// surface exactly as forward and only the gyro works the other way round. While the
+// factor fades (stopping, the handover, gliding slowly) the gyro fades with it, but the
+// stick must not: put back the part of the stick's feedforward the factor took away.
+// With reverse_*_stick ON the stick works in the aircraft's frame: put it back in the
+// direction the surface works (the held sign), so the stick keeps its throw in the
+// handover and the aircraft still answers it the same way. In ANGLE the stick sets an
+// angle, and the leveling fades with the factor: put back the stick's rate command, so
+// the stick still moves the surfaces while the leveling can't act.
+static float reverseFlightStickFeed(uint8_t axis, float factor, float kf)
+{
+    return (1.0f - fabsf(factor)) * kf * pid.data[axis].stickFeedSetPoint *
+           reverseFlightGetStickSign(axis) * reverseFlightGetAxisSign(axis);
+}
+
 float pidGetOutput(int axis)
 {
     return pid.data[axis].pidSum;
@@ -161,6 +202,7 @@ const pidAxisData_t * pidGetAxisData(void)
 void INIT_CODE pidReset(void)
 {
     memset(pid.data, 0, sizeof(pid.data));
+    memset(pid.reverseTrim, 0, sizeof(pid.reverseTrim));
 
     memset(pid.snapAboveTime, 0, sizeof(pid.snapAboveTime));
     pid.snapActive = false;
@@ -940,7 +982,8 @@ static void updateSnapRelax(void)
     else if (!pid.snapActive && first - last <= pid.snapRelaxWindow) {
         pid.snapActive = true;
         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-            // In setpoint sign: setpointUpdate() negates yaw, so yaw's stick sign is flipped.
+            // In the stick setpoint's sign: setpointUpdate() negates yaw, so yaw's stick sign
+            // is flipped. Turned into the aircraft's frame where it is used.
             const float deflection = (axis == FD_YAW) ? -getRcControlDeflection(axis) : getRcControlDeflection(axis);
             pid.snapDirection[axis] = (deflection > 0) ? 1.0f : -1.0f;
         }
@@ -966,13 +1009,16 @@ static void updateSnapRelax(void)
 // Scale for an error term: below 1 only while a snap is relaxed and the
 // error pushes against the snap direction. During the fade-out, a stick reversed
 // against the snap gets full feedback back, so the pilot can stop the rotation.
+// Error and setpoint are in the aircraft's frame: reverse flight (4D) turns the stick's
+// command with its stick sign (pidApplySetpoint()), so the direction is turned the same
+// way, at use so it follows a reversal during the snap.
 static float getSnapRelaxFactor(int axis, float error, float setpoint)
 {
     if (pid.snapRelax <= 0) {
         return 1.0f;
     }
 
-    const float direction = pid.snapDirection[axis];
+    const float direction = pid.snapDirection[axis] * reverseFlightGetStickSign(axis);
 
     if (error * direction >= 0 || setpoint * direction < 0) {
         return 1.0f;
@@ -996,7 +1042,8 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
  * up-line cannot be told from a hang, so nothing is relaxed. While hanging, roll I stops
  * building and what it holds bleeds off, so the prop is free to roll the airframe; P, D and F
  * are untouched, so the stick still rolls it and P still damps a gust. Roll only: in a hang
- * the rudder and elevator steer the nose. Once the hang ends, the relax fades out over the
+ * the rudder and elevator steer the nose. With reverse thrust (4D) the hang is tail up and
+ * counts the same. Once the hang ends, the relax fades out over the
  * fade time.
  *
  * The vertical speed is smoothed over about a second first. In hangs with the slipstream over
@@ -1034,12 +1081,14 @@ static void updatePropHangRelax(void)
     const bool rateFlight = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
                                          LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
 
-    // rMat[2][0] is the nose-up component of the body X axis: 1 pointing straight up
+    // rMat[2][0] is the nose-up component of the body X axis: 1 pointing straight up.
+    // Reverse flight (4D): with the thrust reversed the aircraft hangs tail up, nose down.
     const float noseUp = rMat[2][0];
+    const float hangUp = (reverseFlightGetDirection() < 0) ? -noseUp : noseUp;
     const float vario = hasEstimatedAltitude() ? pt1FilterApply(&pid.propHangVarioFilter, getVario()) : 0;
 
     const bool hanging = rateFlight && hasEstimatedAltitude() &&
-                         noseUp >= pid.propHangCosAngle &&
+                         hangUp >= pid.propHangCosAngle &&
                          fabsf(vario) <= PROP_HANG_VARIO_MAX;
 
     pid.propHangTime = hanging ? MIN(pid.propHangTime + pid.dT, PROP_HANG_ENTRY_TIME) : 0;
@@ -1071,7 +1120,18 @@ static float pidApplySetpoint(uint8_t axis)
     // Stick setpoint: the rate command in RATE, the throw in DAMPED (as a rate-like setpoint, see
     // getThrowSetpoint()), faded between the two
     const float blend = pid.rateBlend[axis];
-    float setpoint = getSetpoint(axis) * blend + getThrowSetpoint(axis) * (1.0f - blend);
+    const float stick = getSetpoint(axis) * blend + getThrowSetpoint(axis) * (1.0f - blend);
+
+    // Reverse flight (4D): the stick moves the surfaces the same way in both directions,
+    // so where they work the other way round it asks the aircraft to turn the other way.
+    // Turn the command into the aircraft's frame here, so the leveling layers and the
+    // gyro all work in that frame. With reverse_*_stick ON the stick already commands the
+    // aircraft's rotation and stays as it is. Exactly 1 with normal throttle.
+    float setpoint = stick * reverseFlightGetStickSign(axis);
+
+    // The stick's share of the setpoint, for the stick feed and the TV loop. ANGLE and the
+    // modes leveling with it take the stick as an angle and replace the rate command.
+    float stickSetpoint = stick;
 
 #ifdef USE_ACC
     // Apply leveling modes
@@ -1079,6 +1139,8 @@ static float pidApplySetpoint(uint8_t axis)
         // Failsafe/GPS rescue/GPS nav take priority over ATT HOLD and force recovery to level,
         // even while holding an off-level attitude -- a deliberate safety choice.
         setpoint = angleModeApply(axis, setpoint);
+        if (axis != FD_YAW)
+            stickSetpoint = 0;
     }
     else {
         // Next engagement starts the level target from the attitude at that moment
@@ -1097,6 +1159,8 @@ static float pidApplySetpoint(uint8_t axis)
 
     // Save setpoint
     pid.data[axis].setPoint = setpoint;
+    pid.data[axis].stickSetPoint = stickSetpoint;
+    pid.data[axis].stickFeedSetPoint = stick;
 
     return setpoint;
 }
@@ -1138,8 +1202,12 @@ static void pidApplyMode0(uint8_t axis)
 
   //// PID Sum
 
-    // Calculate PID sum
-    pid.data[axis].pidSum = pid.data[axis].F + getTrimSurfaceOffset(axis);
+    // Calculate PID sum. Reverse flight: correction reversed and faded, stick unchanged
+    // (see reverseFlightStickFeed()). Factor 1 and no stick feed with normal throttle.
+    const float factor = reverseFlightGetAxisFactor(axis);
+    pid.data[axis].pidSum = pid.data[axis].F * factor +
+                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis)) +
+                            getTrimSurfaceOffset(axis) * reverseFlightGetManualSign(axis);
 }
 
 
@@ -1280,6 +1348,44 @@ void pidGetRuntimeGains(pidRuntimeGains_t *runtimeGains)
     }
 }
 
+/*
+ * Reverse flight (4D): a trim per direction
+ *
+ * The motor torque reverses with the prop, so I is not carried across a reversal. Starting
+ * each leg from zero would let the torque roll the aircraft until roll I had built up again.
+ * The torque is the same every time, so each direction keeps a slow average of the I it
+ * settled at, and a reversal starts the new leg from the one learned for it.
+ *
+ * The average only follows I while it is building normally: not while held (handover, motor
+ * stopped, saturated, on the ground, PASSTHROUGH/MANUAL, DAMPED), so a transient that the hold or the
+ * saturation already caught does not end up in the trim, and with REVERSE_TRIM_TIME a short
+ * spike (a yaw drop-out at the end of a hang) only moves it a little. Every flight starts
+ * from zero: the trims are cleared until the aircraft is airborne.
+ */
+#define REVERSE_TRIM_TIME       1.0f    // s, time constant of the per-direction I average
+
+static inline int reverseTrimIndex(void)
+{
+    return (reverseFlightGetDirection() < 0) ? 1 : 0;
+}
+
+static void pidUpdateReverseTrim(uint8_t axis, bool held)
+{
+    const reverseFlightState_e state = reverseFlightGetState();
+
+    if (state == REVERSE_STATE_OFF || state == REVERSE_STATE_DISARMED || state == REVERSE_STATE_GROUND) {
+        pid.reverseTrim[axis][0] = 0;
+        pid.reverseTrim[axis][1] = 0;
+        return;
+    }
+
+    if (held || (state != REVERSE_STATE_FORWARD && state != REVERSE_STATE_REVERSE))
+        return;
+
+    float *trim = &pid.reverseTrim[axis][reverseTrimIndex()];
+    *trim += (pid.data[axis].axisError - *trim) * (pid.dT / (REVERSE_TRIM_TIME + pid.dT));
+}
+
 static void pidApplyMode1(uint8_t axis)
 {
     // Rate setpoint
@@ -1370,8 +1476,26 @@ static void pidApplyMode1(uint8_t axis)
     // leveling, an ATT HOLD axis holding or the trainer limiting.
     const bool dampedNoI = (pid.iWeight[axis] < 1.0f);
 
+    // Reverse flight (4D): while the surfaces have little or no authority (stopping, or
+    // gliding slowly with the motor stopped) the error says nothing about the trim the
+    // surfaces need, so hold the accumulation. The factor is 1 with normal throttle.
+    // The same holds on every axis while the thrust has reversed but the aircraft still moves
+    // the old way, including a coupled axis whose gimbal gyro is already back on: the error
+    // there is mostly the rotation left over from the old direction, which would wind I to its
+    // limit and leave the surface deflected after it stopped. P, D and F still stop it.
+    const bool reverseHold = fabsf(reverseFlightGetAxisFactor(axis)) < REVERSE_FLIGHT_ITERM_HOLD ||
+                             reverseFlightGetState() == REVERSE_STATE_HANDOVER;
+
+    // When the motor reverses, so does its torque, and the aircraft flies the other way:
+    // the I that trimmed out the old direction would push the wrong way. Start from the trim
+    // last learned in the new direction instead (see pidUpdateReverseTrim()), 0 the first time.
+    if (reverseFlightJustReversed()) {
+        pid.data[axis].axisError = pid.reverseTrim[axis][reverseTrimIndex()];
+    }
+
     // I-term change
-    const float itermDelta = (saturation || bypassed || onGround || dampedNoI) ? 0 : itermErrorRate * pid.dT;
+    const bool itermHeld = saturation || bypassed || onGround || dampedNoI || reverseHold;
+    const float itermDelta = itermHeld ? 0 : itermErrorRate * pid.dT;
 
     // Calculate I-component
     pid.data[axis].axisError = limitf(pid.data[axis].axisError + itermDelta, pid.errorLimit[axis]);
@@ -1380,6 +1504,8 @@ static void pidApplyMode1(uint8_t axis)
     if (axis == PID_ROLL && propHangRelax > 0) {
         pid.data[axis].axisError -= pid.data[axis].axisError * MIN(propHangRelax * pid.dT / PROP_HANG_BLEED_TIME, 1.0f);
     }
+    pidUpdateReverseTrim(axis, itermHeld);
+
     // Faded out in DAMPED, and what it held cleared once it is out (see updateBaseModeWeights())
     if (pid.iWeight[axis] <= 0) {
         pid.data[axis].axisError = 0;
@@ -1457,7 +1583,8 @@ static void pidApplyMode1(uint8_t axis)
     // shaping in) and fades with rateBlend. Off in DAMPED, where the stick reaches the surface
     // through the throw alone; not differentiating the blend itself, so a mode change adds no kick.
     const float blend = pid.rateBlend[axis];
-    const float rateSetpoint = setpoint + (1.0f - blend) * (getSetpoint(axis) - getThrowSetpoint(axis));
+    const float rateSetpoint = setpoint + (1.0f - blend) * (getSetpoint(axis) - getThrowSetpoint(axis)) *
+                                          reverseFlightGetStickSign(axis);
 
     // Calculate B-term with bandwidth limit
     const float bTerm = difFilterApply(&pid.btermFilter[axis], rateSetpoint);
@@ -1473,7 +1600,22 @@ static void pidApplyMode1(uint8_t axis)
     // stays trimmed while the control law reads a centred stick.
     const float trimSurface = atten * getTrimSurfaceOffset(axis);
     pid.data[axis].pidSum = pid.data[axis].P + pid.data[axis].I + pid.data[axis].D +
-                            pid.data[axis].F + pid.data[axis].B + trimSurface;
+                            pid.data[axis].F + pid.data[axis].B;
+
+    // Reverse flight (4D): the surfaces work the other way round once the aircraft flies
+    // backwards, and the gyro has no say while it stops (flight/reverse_flight.c). Applied
+    // to the sum, so the terms (and I in particular) stay in the aircraft's frame: a
+    // rotation demand, not a surface position. The stick part of the setpoint was turned
+    // with the same sign, so it cancels: the stick moves the surface as forward, and only
+    // the gyro's correction reverses. The stick feed keeps the stick at full throw while
+    // the factor fades. Each axis gets the factor of its reverse_*_gyro mode, and with
+    // reverse_*_stick ON the stick reverses with it. Factor 1 and no stick feed with
+    // normal throttle.
+    // The trim surface is stick, not gyro: it stays at any factor and turns only with the stick.
+    const float factor = reverseFlightGetAxisFactor(axis);
+    pid.data[axis].pidSum = pid.data[axis].pidSum * factor +
+                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis) * atten) +
+                            trimSurface * reverseFlightGetManualSign(axis);
 }
 
 

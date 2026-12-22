@@ -91,6 +91,8 @@ typedef struct {
     float setPoint;
     float gyroRate;
     float axisError;
+    float stickSetPoint;    // the stick's part of setPoint, in the stick's own sense (see pidApplySetpoint())
+    float stickFeedSetPoint; // the stick's rate command, also in ANGLE (see reverseFlightStickFeed())
 } pidAxisData_t;
 
 typedef struct {
@@ -157,6 +159,7 @@ typedef struct pid_s {
     float propHangRelax;                        // Current roll I relax, 0..propHangStrength
     float propHangYawRelax;                     // Current yaw I accumulation relax: propHangRelax while torque rolling fast
     pt1Filter_t propHangVarioFilter;            // Vario for the hang test, smoothed over about a second
+    float reverseTrim[PID_AXIS_COUNT][2];       // Reverse flight: slow average of each axis's I, [0] forward, [1] reverse
 
     float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see pidAxisConfig_t
     float rateBlend[PID_AXIS_COUNT];            // 0..1, DAMPED (0) to RATE (1) stick path and F, faded
@@ -200,6 +203,9 @@ float pidGetDT(void);
 float pidGetPidFrequency(void);
 
 float pidGetSetpoint(int axis);
+float pidGetStickSetpoint(int axis);
+float pidGetStickFeedSetpoint(int axis);
+float pidGetLevelingSetpoint(int axis);
 float pidGetOutput(int axis);
 float pidGetFeedforward(int axis, float rate);
 

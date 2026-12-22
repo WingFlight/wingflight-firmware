@@ -32,6 +32,7 @@ extern "C" {
 #include "sensors/gyro.h"
 #include "io/gps.h"
 #include "fc/runtime_config.h"
+#include "flight/reverse_flight.h"
 
 gpsSolutionData_t gpsSol;
 
@@ -86,13 +87,15 @@ pidProfile_t *currentPidProfile = mockPidProfile;
 float getSetpoint(int axis) { return g_mock->getDeflection(axis) * 360 * (axis == 2 ? -1 : 1); }
 // The throw path (setpoint.c): linear here (no expo), scaled to the same 360 deg/s full rate
 float mockThrow = 0.5f;
-float getThrowSetpoint(int axis) { return getSetpoint(axis); }
+float mockThrowScale = 1.0f;   // for a throw path that differs from the rate path
+float getThrowSetpoint(int axis) { return getSetpoint(axis) * mockThrowScale; }
 float getSetpointFullRate(int) { return 360; }
 float getStickThrow(int) { return mockThrow; }
 float getDeflection(int axis) { return g_mock->getDeflection(axis); }
 float getRcDeflection(int axis) { return g_mock ? g_mock->getDeflection(axis) : 0; }
 float getRcControlDeflection(int axis) { return getRcDeflection(axis); }
-float getTrimSurfaceOffset(int axis) { (void)axis; return 0.0f; }
+float mockTrim = 0;    // roll only
+float getTrimSurfaceOffset(int axis) { return axis == 0 ? mockTrim : 0.0f; }
 }
 
 TEST(Empty, BuildTest) {}
@@ -725,6 +728,582 @@ TEST_F(PIDPropHangFadeTest, ZeroFadeMidFadeEndsTheRelax)
     const std::array<float, 2> i = rollIAroundFadeChange(0);
     EXPECT_TRUE(std::isfinite(i[1]));
     EXPECT_GT(i[1], i[0]);
+}
+
+// Reverse flight (4D): the stick moves the surfaces the same way in both directions,
+// only the gyro's correction reverses, and the stick stays live while the gyro is off.
+class PIDReverseFlightTest : public PIDTestBase {
+  public:
+    void SetUp() override
+    {
+        PIDTestBase::SetUp();
+        reverseFlightConfig_t config = {};
+        config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+        config.throttle_deadband = 40;
+        config.throttle_reverse_hysteresis = 50;
+        config.throttle_reverse_limit = 100;
+        config.reverse_motor_time = 80;
+        config.reverse_time_constant = 400;
+            config.reverse_fade = 15;
+        reverseFlightInit(&config);
+    }
+    void TearDown() override
+    {
+        reverseFlightConfig_t config = {};
+        config.throttle_mode = THROTTLE_MODE_NORMAL;
+        reverseFlightInit(&config);
+        mockTrim = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            gyro.gyroADCf[axis] = 0;
+        }
+        PIDTestBase::TearDown();
+    }
+    // Armed and airborne, holding the throttle stick (us from neutral)
+    void fly(float stickUs, float seconds)
+    {
+        for (int i = 0; i < lrintf(seconds * 1000); i++) {
+            reverseFlightUpdate(reverseFlightMapStick(stickUs, 459), true, true, 0.001f);
+        }
+    }
+    void onlyRoll(uint16_t P, uint16_t F)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 0;
+            mockPidProfile->pid[axis].I = 0;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        mockPidProfile->pid[0].P = P;
+        mockPidProfile->pid[0].F = F;
+        pidInit(mockPidProfile);
+    }
+    // Roll, pitch and yaw at P, I and D 50, snap relax at this strength
+    void snapGains(uint8_t strength)
+    {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 50;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        snapRelaxConfigsMutable(0)->strength = strength;
+        pidInit(mockPidProfile);
+    }
+    // All three sticks at 0.8 (a snap) for ms, the roll gyro at gyroStart + gyroStep per ms
+    pidAxisData_t snapRoll(int ms, float gyroStart, float gyroStep)
+    {
+        uint32_t time = 0;
+        for (int i = 0; i < ms; i++) {
+            time += gyro.targetLooptime;
+            gyro.gyroADCf[0] = gyroStart + gyroStep * i;
+            for (int axis = 0; axis < 4; axis++) {
+                EXPECT_CALL(mock, getDeflection(axis))
+                    .WillRepeatedly(testing::Return(axis < 3 ? 0.8f : 0));
+            }
+            pidController(mockPidProfile, time);
+        }
+        return pidGetAxisData()[0];
+    }
+    // Steady roll output for a roll stick deflection and roll gyro rate
+    float rollOutput(float stick, float gyroRate)
+    {
+        gyro.gyroADCf[0] = gyroRate;
+        PIDIO input;
+        for (int i = 0; i < 300; i++) {
+            input[0].push_back(stick);
+            for (int axis = 1; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        return getResponse(input)[0].back();
+    }
+};
+
+TEST_F(PIDReverseFlightTest, StickMovesSurfaceTheSameWayInReverse)
+{
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_FORWARD);
+    const float forward = rollOutput(0.1f, 0);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    const float reverse = rollOutput(0.1f, 0);
+
+    EXPECT_GT(forward, 0);
+    EXPECT_NEAR(reverse, forward, fabsf(forward) * 1e-4f);
+}
+
+TEST_F(PIDReverseFlightTest, GyroCorrectionReversesInReverse)
+{
+    onlyRoll(100, 0);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0, 100);
+
+    fly(-300, 3.0f);
+    const float reverse = rollOutput(0, 100);
+
+    EXPECT_LT(forward, 0);      // against the rotation
+    EXPECT_NEAR(reverse, -forward, fabsf(forward) * 1e-3f);
+}
+
+TEST_F(PIDReverseFlightTest, StickAndGyroTogetherInReverse)
+{
+    // P sees the stick too: in reverse the stick part stays, the gyro part flips
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float stickOnly = rollOutput(0.1f, 0);
+    const float gyroOnly = rollOutput(0, 100);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0.1f, 100), stickOnly - gyroOnly, fabsf(stickOnly) * 1e-3f);
+}
+
+TEST_F(PIDReverseFlightTest, HandoverKeepsStickDropsGyro)
+{
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+
+    // Snap to reverse: the aircraft still moves forward, the surface factor is 0
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+
+    onlyRoll(100, 0);
+    EXPECT_FLOAT_EQ(rollOutput(0, 100), 0);
+}
+
+// In reverse the stick's command is turned into the aircraft's frame, so the snap direction
+// is too: feedback against an overspeeding snap is relaxed there as forward (P and I with the
+// gyro past the setpoint, D with it still speeding up), and helping feedback is kept.
+TEST_F(PIDReverseFlightTest, SnapRelaxInReverse)
+{
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    ASSERT_LT(reverseFlightGetStickSign(0), 0);
+    const float setpoint = -0.8f * 360;   // the roll stick's command in the aircraft's frame
+
+    snapGains(0);
+    const pidAxisData_t off = snapRoll(200, setpoint * 2, 0);
+    EXPECT_GT(off.P, 0);
+    EXPECT_GT(off.axisError, 0);
+    snapGains(0);
+    EXPECT_GT(snapRoll(200, setpoint * 2, setpoint * 0.01f).D, 0);
+
+    snapGains(100);
+    const pidAxisData_t on = snapRoll(200, setpoint * 2, 0);
+    EXPECT_FLOAT_EQ(on.P, 0);
+    EXPECT_FLOAT_EQ(on.axisError, 0);
+    snapGains(100);
+    EXPECT_FLOAT_EQ(snapRoll(200, setpoint * 2, setpoint * 0.01f).D, 0);
+
+    // Slower than commanded: feedback adds to the stick and stays
+    snapGains(100);
+    EXPECT_LT(snapRoll(200, setpoint * 0.5f, 0).P, 0);
+}
+
+// The direction is turned where it is used, so a snap held through a reversal stays relaxed
+TEST_F(PIDReverseFlightTest, SnapRelaxFollowsAReversal)
+{
+    fly(300, 2.0f);
+    snapGains(100);
+    EXPECT_FLOAT_EQ(snapRoll(200, 0.8f * 360 * 2, 0).P, 0);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    const pidAxisData_t after = snapRoll(200, -0.8f * 360 * 2, 0);
+    EXPECT_FLOAT_EQ(after.P, 0);
+    EXPECT_FLOAT_EQ(after.D, 0);
+}
+
+// ANGLE takes the stick as an angle, and its leveling fades with the factor. The stick
+// still moves the surface in the handover, as in rate flight.
+TEST_F(PIDReverseFlightTest, HandoverKeepsStickInAngleMode)
+{
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+    EXPECT_GT(forward, 0);
+
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+    EXPECT_FLOAT_EQ(rollOutput(0, 0), 0);
+}
+
+// With P on the rate error the stick loses P's share of its throw while the factor fades:
+// the stick feed puts back F's share only. In DAMPED the stick's throw is F's alone, the same forward, through the handover and in reverse.
+TEST_F(PIDReverseFlightTest, DamperKeepsStickThrowThroughHandover)
+{
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float rateForward = rollOutput(0.1f, 0);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_LT(rollOutput(0.1f, 0), rateForward * 0.9f);
+
+    reverseFlightReset();
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+}
+
+// In reverse only the damping reverses: the surface moves against the rotation in the
+// aircraft's frame, so the other way round than forward
+TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0, 100);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_LT(forward, 0);
+    EXPECT_NEAR(rollOutput(0, 100), -forward, fabsf(forward) * 1e-3f);
+}
+
+// Falling out of a reverse hang the aircraft still turns fast when the thrust goes forward
+// again. On a coupled axis (rudder linked to the gimbal yaw) the gyro is already back on in
+// the handover, and I used to integrate the left-over rotation to its limit.
+TEST_F(PIDReverseFlightTest, HandoverHoldsCoupledAxisI)
+{
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_gyro[0] = REVERSE_GYRO_THRUST;  // roll coupled, so the onlyRoll() helpers apply
+    reverseFlightInit(&config);
+
+    onlyRoll(0, 0);
+    mockPidProfile->pid[0].I = 100;
+    pidInit(mockPidProfile);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+
+    // Throttle forward: thrust follows within the motor time, the aircraft still moves backwards
+    fly(300, 0.1f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    ASSERT_GT(fabsf(reverseFlightGetAxisFactor(0)), REVERSE_FLIGHT_ITERM_HOLD);
+    rollOutput(0, 300);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+
+    // Once it flies forward, I builds as usual
+    fly(300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_FORWARD);
+    rollOutput(0, 300);
+    EXPECT_GT(fabsf(pidGetAxisData()[0].axisError), 10);
+}
+
+// The reverse prop torque is the same on every reverse leg: a reversal starts the new leg
+// from the I learned in that direction, not from zero
+TEST_F(PIDReverseFlightTest, ReversalRestoresTheTrimOfTheNewDirection)
+{
+    onlyRoll(0, 0);
+    mockPidProfile->pid[0].I = 100;
+    pidInit(mockPidProfile);
+
+    // Reverse leg: the torque rolls the aircraft, roll I builds against it
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    for (int i = 0; i < 10; i++) {
+        rollOutput(0, 100);
+    }
+    const float reverseI = pidGetAxisData()[0].axisError;
+    ASSERT_GT(fabsf(reverseI), 10);
+
+    // Forward: nothing learned for forward yet, so it starts from zero
+    fly(300, 0.001f);
+    ASSERT_TRUE(reverseFlightJustReversed());
+    rollOutput(0, 0);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+
+    // A forward trim the other way
+    fly(300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_FORWARD);
+    for (int i = 0; i < 10; i++) {
+        rollOutput(0, -100);
+    }
+    const float forwardI = pidGetAxisData()[0].axisError;
+    ASSERT_LT(forwardI * reverseI, 0);
+
+    // Back to reverse: starts from the reverse trim (a 1 s average of the 3 s leg)
+    fly(-300, 0.001f);
+    ASSERT_TRUE(reverseFlightJustReversed());
+    rollOutput(0, 0);
+    const float restored = pidGetAxisData()[0].axisError;
+    EXPECT_GT(restored * reverseI, 0);
+    EXPECT_GT(fabsf(restored), fabsf(reverseI) * 0.5f);
+    EXPECT_LE(fabsf(restored), fabsf(reverseI) + 1e-3f);
+
+    // And forward again from the forward trim
+    fly(300, 0.001f);
+    rollOutput(0, 0);
+    EXPECT_GT(pidGetAxisData()[0].axisError * forwardI, 0);
+
+    // A new flight starts from zero
+    for (int i = 0; i < 10; i++) {
+        reverseFlightUpdate(0, false, false, 0.001f);
+    }
+    rollOutput(0, 0);
+    fly(-300, 3.0f);
+    fly(300, 0.001f);
+    rollOutput(0, 0);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+}
+
+// With reverse thrust the aircraft hangs tail up: the prop-hang relax releases roll I there too
+TEST_F(PIDReverseFlightTest, ReverseHangReleasesRollI)
+{
+    auto rollIAfterHang = [this](uint8_t strength, float noseUp) {
+        mockPidProfile->pid_mode = 1;
+        for (int axis = 0; axis < 3; axis++) {
+            mockPidProfile->pid[axis].P = 50;
+            mockPidProfile->pid[axis].I = 50;
+            mockPidProfile->pid[axis].D = 0;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = 0;
+        }
+        propHangConfigsMutable(0)->strength = strength;
+        pidInit(mockPidProfile);
+        rMat[2][0] = noseUp;
+        mockVario = 0;
+        gyro.gyroADCf[0] = -100;
+        PIDIO input;
+        for (int i = 0; i < 2000; i++) {
+            for (int axis = 0; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        getResponse(input);
+        rMat[2][0] = 0;
+        return pidGetAxisData()[0].axisError;
+    };
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetDirection(), -1);
+
+    // Tail up: a hang
+    const float off = rollIAfterHang(0, -1.0f);
+    EXPECT_GT(fabsf(off), 10);
+    EXPECT_LT(fabsf(rollIAfterHang(100, -1.0f)), fabsf(off) * 0.1f);
+
+    // Nose up on reverse thrust is no hang (sliding down tail first)
+    EXPECT_FLOAT_EQ(rollIAfterHang(100, 1.0f), rollIAfterHang(0, 1.0f));
+}
+
+TEST_F(PIDReverseFlightTest, GroundInReverseReversesGyroOnly)
+{
+    onlyRoll(100, 100);
+    const float stickForward = rollOutput(0.1f, 0);
+    const float gyroForward = rollOutput(0, 100);
+
+    // Armed, on the ground, stick past the flip point below neutral
+    for (int i = 0; i < 100; i++) {
+        reverseFlightUpdate(reverseFlightMapStick(-75, 459), true, false, 0.001f);
+    }
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_GROUND);
+    ASSERT_EQ(reverseFlightGetDirection(), -1);
+
+    EXPECT_NEAR(rollOutput(0.1f, 0), stickForward, fabsf(stickForward) * 1e-3f);
+    EXPECT_NEAR(rollOutput(0, 100), -gyroForward, fabsf(gyroForward) * 1e-3f);
+}
+
+// reverse_roll_stick ON: the aircraft answers the stick the same way in both directions,
+// so the surface moves the other way flying backwards
+TEST_F(PIDReverseFlightTest, ReversedStickMovesSurfaceTheOtherWayInReverse)
+{
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+
+    onlyRoll(0, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 0);
+
+    // Handover: gyro off, the stick still works the way the surface does (still forward)
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.1f, 0), forward, fabsf(forward) * 1e-4f);
+
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_GT(forward, 0);
+    EXPECT_NEAR(rollOutput(0.1f, 0), -forward, fabsf(forward) * 1e-4f);
+
+    // The gyro still reverses as without the stick setting
+    onlyRoll(100, 0);
+    fly(300, 3.0f);
+    const float gyroForward = rollOutput(0, 100);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0, 100), -gyroForward, fabsf(gyroForward) * 1e-3f);
+}
+
+// reverse_roll_gyro NONE (differential thrust): nothing reverses, stick or gyro
+TEST_F(PIDReverseFlightTest, NoneAxisKeepsStickAndGyroInReverse)
+{
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_gyro[0] = REVERSE_GYRO_NONE;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    const float forward = rollOutput(0.1f, 100);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0.1f, 100), forward, fabsf(forward) * 1e-3f);
+}
+
+// DAMPED flies the throw, whatever F is, in every phase of a reversal
+TEST_F(PIDReverseFlightTest, DampedKeepsThrowThroughReversal)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    onlyRoll(50, 20);
+    const float throwOutput = mockThrow * 0.4f;
+
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
+}
+
+// B follows the stick, so it kicks the surface the same way in both directions
+TEST_F(PIDReverseFlightTest, BoostKeepsStickDirectionInReverse)
+{
+    auto kick = [this]() {
+        onlyRoll(0, 0);
+        mockPidProfile->pid[0].B = 100;
+        pidInit(mockPidProfile);
+        PIDIO input;
+        for (int i = 0; i < 60; i++) {
+            input[0].push_back(i < 50 ? 0 : 0.01f);
+            for (int axis = 1; axis < 4; axis++) {
+                input[axis].push_back(0);
+            }
+        }
+        return getResponse(input)[0][51];
+    };
+
+    fly(300, 2.0f);
+    const float forward = kick();
+    EXPECT_GT(forward, 0);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(kick(), forward, fabsf(forward) * 1e-3f);
+
+    // Changing to DAMPED mid-stick fades B out without a kick of its own, in reverse too
+    pidInit(mockPidProfile);
+    rollOutput(0.5f, 0);
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    mockThrowScale = 0.5f;
+    PIDIO held;
+    for (int i = 0; i < 200; i++) {
+        held[0].push_back(0.5f);
+        for (int axis = 1; axis < 4; axis++) {
+            held[axis].push_back(0);
+        }
+    }
+    getResponse(held);
+    EXPECT_NEAR(pidGetAxisData()[0].B, 0, 1e-5f);
+    mockThrowScale = 1.0f;
+}
+
+// The captured trim is stick, not gyro: it holds the surface through every phase, and turns
+// only where the stick does
+TEST_F(PIDReverseFlightTest, TrimSurfaceFollowsTheStick)
+{
+    onlyRoll(0, 0);
+    mockTrim = 0.1f;
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
+    fly(-300, 3.0f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
+
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0, 0), -0.1f, 1e-6f);
+}
+
+// DAMPED has no I, so a reversal there loads no learned trim, and the trims learned in RATE
+// survive it
+TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
+{
+    onlyRoll(0, 0);
+    mockPidProfile->pid[0].I = 100;
+    pidInit(mockPidProfile);
+
+    fly(-300, 3.0f);
+    for (int i = 0; i < 10; i++) {
+        rollOutput(0, 100);
+    }
+    const float reverseI = pidGetAxisData()[0].axisError;
+    ASSERT_GT(fabsf(reverseI), 10);
+
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    rollOutput(0, 100);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+    fly(300, 3.0f);
+    fly(-300, 0.001f);
+    ASSERT_TRUE(reverseFlightJustReversed());
+    rollOutput(0, 100);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+    EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
+
+    // Back in RATE, the next reversal into reverse starts from the trim learned there
+    ENABLE_FLIGHT_MODE(RATE_MODE);
+    fly(300, 3.0f);
+    rollOutput(0, 0);
+    fly(-300, 0.001f);
+    rollOutput(0, 0);
+    EXPECT_GT(pidGetAxisData()[0].axisError * reverseI, 0);
+    EXPECT_GT(fabsf(pidGetAxisData()[0].axisError), fabsf(reverseI) * 0.5f);
 }
 
 class PIDItermStickTest : public PIDTestBase {
