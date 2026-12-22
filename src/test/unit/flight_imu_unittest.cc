@@ -75,6 +75,11 @@ bool accGetAccumulationAverage(float *average)
     return accHasData;
 }
 
+static bool throttleOff = true;
+static uint8_t motorCount = 1;
+bool isThrottleOff(void) { return throttleOff; }
+uint8_t getMotorCount(void) { return motorCount; }
+
 bool compassIsHealthy(void) { return false; }
 bool gpsRescueDisableMag(void) { return false; }
 void schedulerIgnoreTaskStateTime(void) {}
@@ -294,7 +299,7 @@ TEST_F(ImuEstimatorTest, IntegratesGyro)
     EXPECT_EQ(0, attitude.values.pitch);
 }
 
-/** Accelerometer gain: disarmed gain only while still **/
+/** Accelerometer gain: disarmed gain only while at rest **/
 
 class ImuKpGainTest : public ::testing::Test {
   protected:
@@ -304,6 +309,8 @@ class ImuKpGainTest : public ::testing::Test {
         imuConfigure();
         imuInit();
         armingFlags = 0;
+        throttleOff = true;
+        motorCount = 1;
         t = 1000000;
         kp = imuConfig()->dcm_kp / 10000.0f;
     }
@@ -329,37 +336,57 @@ class ImuKpGainTest : public ::testing::Test {
     float kp;
 };
 
-TEST_F(ImuKpGainTest, NotStillAtPowerUp)
+TEST_F(ImuKpGainTest, NotAtRestAtPowerUp)
 {
-    // Still updates from power-up: armed gain until 0.25 s have passed
+    // At rest from power-up: armed gain until 0.25 s have passed
     EXPECT_FLOAT_EQ(kp, step());
     EXPECT_FLOAT_EQ(kp, hold(249));
     EXPECT_FLOAT_EQ(10 * kp, step());
     EXPECT_FLOAT_EQ(10 * kp, hold(1000));
 }
 
-TEST_F(ImuKpGainTest, GyroAtLimitIsStill)
+TEST_F(ImuKpGainTest, GyroAtLimitIsAtRest)
 {
-    hold(250, 15);
-    EXPECT_FLOAT_EQ(10 * kp, step(15));
+    hold(250, 5);
+    EXPECT_FLOAT_EQ(10 * kp, step(5));
 }
 
-TEST_F(ImuKpGainTest, MovingEndsStillAtOnce)
+TEST_F(ImuKpGainTest, MovingEndsAtRestAtOnce)
 {
     hold(500);
     EXPECT_FLOAT_EQ(10 * kp, step());
 
-    // One update above 15 deg/s drops to the armed gain and restarts the 0.25 s
-    EXPECT_FLOAT_EQ(kp, step(16));
+    // One update above 5 deg/s drops to the armed gain and restarts the 0.25 s
+    EXPECT_FLOAT_EQ(kp, step(6));
     EXPECT_FLOAT_EQ(kp, hold(250));
     EXPECT_FLOAT_EQ(10 * kp, step());
 }
 
-TEST_F(ImuKpGainTest, AccOutsideOneGEndsStill)
+TEST_F(ImuKpGainTest, AccOutsideOneGEndsAtRest)
 {
     hold(500);
     EXPECT_FLOAT_EQ(kp, step(0, false));
     EXPECT_FLOAT_EQ(kp, hold(250));
+    EXPECT_FLOAT_EQ(10 * kp, step());
+}
+
+TEST_F(ImuKpGainTest, ThrottleUpEndsAtRest)
+{
+    hold(500);
+    throttleOff = false;
+    EXPECT_FLOAT_EQ(kp, step());
+    EXPECT_FLOAT_EQ(kp, hold(1000));
+
+    throttleOff = true;
+    EXPECT_FLOAT_EQ(kp, hold(250));
+    EXPECT_FLOAT_EQ(10 * kp, step());
+}
+
+TEST_F(ImuKpGainTest, NoMotorCountsAsThrottleLow)
+{
+    motorCount = 0;
+    throttleOff = false;
+    hold(250);
     EXPECT_FLOAT_EQ(10 * kp, step());
 }
 
@@ -384,7 +411,7 @@ TEST_F(ImuKpGainTest, ReLevelAfterDisarmUnchanged)
     hold(100);
     DISABLE_ARMING_FLAG(ARMED);
 
-    // Still since the 0.1 s armed: armed gain until 0.25 s still, then the disarmed gain
+    // At rest since the 0.1 s armed: armed gain until 0.25 s at rest, then the disarmed gain
     EXPECT_FLOAT_EQ(kp, hold(150));
     EXPECT_FLOAT_EQ(10 * kp, hold(101));
     // After 0.25 s quiet from disarm, the high reset gain for 0.5 s, then the disarmed still gain

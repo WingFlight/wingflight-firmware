@@ -35,11 +35,13 @@
 
 #include "drivers/time.h"
 
+#include "fc/rc.h"
 #include "fc/runtime_config.h"
 
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/motors.h"
 #include "flight/pid.h"
 
 #include "io/gps.h"
@@ -84,9 +86,9 @@ static bool imuUpdated = false;
 #define ATTITUDE_RESET_GYRO_LIMIT 15       // 15 deg/sec - gyro limit for quiet period
 #define ATTITUDE_RESET_KP_GAIN    25.0     // dcmKpGain value to use during attitude reset
 #define ATTITUDE_RESET_ACTIVE_TIME 500000  // 500ms - Time to wait for attitude to converge at high gain
-#define DISARMED_KP_SCALE         10.0f    // dcm_kp scale while disarmed and still
-#define STILL_TIME                ATTITUDE_RESET_QUIET_TIME  // still once this long with every update quiet
-#define STILL_GYRO_LIMIT          ATTITUDE_RESET_GYRO_LIMIT  // deg/s, every axis at or below this
+#define DISARMED_KP_SCALE         10.0f    // dcm_kp scale while disarmed and at rest
+#define AT_REST_TIME              250000   // 250ms - at rest once this long with every update quiet
+#define AT_REST_GYRO_LIMIT        5        // 5 deg/sec - every axis within this
 #define GPS_COG_MIN_GROUNDSPEED 500        // 500cm/s minimum groundspeed for a gps heading to be considered valid
 
 float accAverage[XYZ_AXIS_COUNT];
@@ -101,9 +103,9 @@ float rMat[3][3];
 
 STATIC_UNIT_TESTED bool attitudeIsEstablished = false;
 
-// Stillness for the disarmed gain (imuUpdateStillness())
-static bool stillTracking;
-static timeUs_t stillSinceUs;
+// At rest, for the disarmed gain (imuUpdateAtRest())
+static bool atRestTracking;
+static timeUs_t atRestSinceUs;
 
 // Attitude reset after disarm (imuCalcKpGain())
 static bool lastArmState;
@@ -179,9 +181,9 @@ void imuInit(void)
 
     imuComputeRotationMatrix();
 
-    // The model starts as not still
-    stillTracking = false;
-    stillSinceUs = 0;
+    // The model starts as not at rest
+    atRestTracking = false;
+    atRestSinceUs = 0;
 
     lastArmState = false;
     gyroQuietPeriodTimeEnd = 0;
@@ -353,33 +355,36 @@ static bool imuIsAccelerometerHealthy(float *accAverage)
     return (0.81f < accMagnitudeSq) && (accMagnitudeSq < 1.21f);
 }
 
-// The model is still once every update for the last STILL_TIME had every gyro axis at or below
-// STILL_GYRO_LIMIT and the accelerometer magnitude within 0.9-1.1 g (useAcc). Any update that
-// breaks this ends "still" at once and restarts the period. Tracked armed and disarmed.
-static bool imuUpdateStillness(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage)
+// The model is at rest once every update for the last AT_REST_TIME had every gyro axis within
+// AT_REST_GYRO_LIMIT, the accelerometer magnitude within 0.9-1.1 g (useAcc) and the throttle at
+// its low end, judged as arming does (isThrottleOff(); reads low before the receiver has sent
+// anything). A model without a motor counts as throttle low. The first update that breaks any of
+// these ends "at rest" at once, and the period starts again when all hold. Tracked armed and disarmed.
+static bool imuUpdateAtRest(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage)
 {
-    const bool quiet = useAcc
-        && fabsf(gyroAverage[X]) <= STILL_GYRO_LIMIT
-        && fabsf(gyroAverage[Y]) <= STILL_GYRO_LIMIT
-        && fabsf(gyroAverage[Z]) <= STILL_GYRO_LIMIT;
+    const bool throttleLow = (getMotorCount() == 0) || isThrottleOff();
+    const bool quiet = useAcc && throttleLow
+        && fabsf(gyroAverage[X]) <= AT_REST_GYRO_LIMIT
+        && fabsf(gyroAverage[Y]) <= AT_REST_GYRO_LIMIT
+        && fabsf(gyroAverage[Z]) <= AT_REST_GYRO_LIMIT;
 
     if (!quiet) {
-        stillTracking = false;
+        atRestTracking = false;
         return false;
     }
 
-    if (!stillTracking) {
-        stillTracking = true;
-        stillSinceUs = currentTimeUs;
+    if (!atRestTracking) {
+        atRestTracking = true;
+        atRestSinceUs = currentTimeUs;
     }
 
-    return cmpTimeUs(currentTimeUs, stillSinceUs) >= STILL_TIME;
+    return cmpTimeUs(currentTimeUs, atRestSinceUs) >= AT_REST_TIME;
 }
 
 // Calculate the dcmKpGain to use. When armed, the gain is imuRuntimeConfig.dcm_kp.
-// When disarmed, the gain is scaled by DISARMED_KP_SCALE only while the model is still
-// (imuUpdateStillness()): a model carried, waved or launched while disarmed would otherwise have
-// its attitude pulled towards the acceleration it is being moved with. Not still, it uses dcm_kp.
+// When disarmed, the gain is scaled by DISARMED_KP_SCALE only while the model is at rest
+// (imuUpdateAtRest()): a model carried, waved or launched while disarmed would otherwise have
+// its attitude pulled towards the acceleration it is being moved with. Not at rest, it uses dcm_kp.
 // After disarming we want to quickly reestablish convergence to deal with the attitude estimation being incorrect due to a crash.
 //   - wait for a 250ms period of low gyro activity to ensure the craft is not moving
 //   - use a large dcmKpGain value for 500ms to allow the attitude estimate to quickly converge
@@ -390,7 +395,7 @@ STATIC_UNIT_TESTED float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, cons
     bool attitudeResetActive = false;
 
     const bool armState = ARMING_FLAG(ARMED);
-    const bool still = imuUpdateStillness(currentTimeUs, useAcc, gyroAverage);
+    const bool atRest = imuUpdateAtRest(currentTimeUs, useAcc, gyroAverage);
 
     if (!armState) {
         if (lastArmState) {   // Just disarmed; start the gyro quiet period
@@ -432,8 +437,8 @@ STATIC_UNIT_TESTED float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, cons
         ret = ATTITUDE_RESET_KP_GAIN;
     } else {
        ret = imuRuntimeConfig.dcm_kp;
-       if (!armState && still) {
-          ret = ret * DISARMED_KP_SCALE; // Converge faster while disarmed and still
+       if (!armState && atRest) {
+          ret = ret * DISARMED_KP_SCALE; // Converge faster while disarmed and at rest
        }
     }
 
@@ -503,7 +508,7 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     UNUSED(courseOverGround);
     UNUSED(deltaT);
     UNUSED(imuCalcKpGain);
-    UNUSED(imuUpdateStillness);
+    UNUSED(imuUpdateAtRest);
 #else
 
 #if defined(SIMULATOR_BUILD) && defined(SIMULATOR_IMU_SYNC)
