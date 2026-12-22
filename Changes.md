@@ -3,6 +3,18 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Trim Capture reports why a request failed
+
+`MSP2_WING_TRIM_CAPTURE` (0x5F40) is payload version 2: one byte is appended,
+U8 reason (`trimCaptureReason_e`, `flight/trim_capture.h`) why the last
+request was refused or ended without a trim: 0 none (a trim was taken, or no
+request yet), 1 sticks not still for 1 s within 5 s, 2 a stick more than 30 %
+from centre, 3 switch released, 4 armed (ground save), 5 disarmed (in-flight
+capture), 6 not yet airborne, 7 no receiver signal, 8 failsafe, 9 not MANUAL or
+DAMPED, 10 CLI open, 11 Configurator connected (ground save from the switch).
+Clients reading version 1 stop before it. Behaviour is unchanged. No PG,
+telemetry or MSP API version change.
+
 ## Trim Capture ground save over MSP
 
 Two new commands let a client (the Ethos Lua suite's Save trim button) do the

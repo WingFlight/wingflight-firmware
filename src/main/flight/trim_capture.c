@@ -97,6 +97,7 @@ typedef struct {
     float       sum[XYZ_AXIS_COUNT];
 
     trimRequestSource_e source;     // what started the capture running
+    trimCaptureReason_e reason;     // why the last request was refused or ended without a trim
     bool        saved;              // the CAPTURED being reported was a ground save
 
     bool        trimmed;
@@ -124,41 +125,75 @@ static bool trimModeActive(void)
     return true;
 }
 
-static bool captureAllowed(void)
+// Each returns TRIM_CAPTURE_REASON_NONE when that kind of request is allowed, or the first
+// condition that blocks it.
+
+// In flight: armed, airborne, link, no failsafe, MANUAL or DAMPED.
+static trimCaptureReason_e flightBlock(void)
 {
-    return ARMING_FLAG(ARMED) && isAirborne() && rxIsReceivingSignal() &&
-           !failsafeIsActive() && trimModeActive();
+    if (!ARMING_FLAG(ARMED))
+        return TRIM_CAPTURE_REASON_DISARMED;
+    if (!isAirborne())
+        return TRIM_CAPTURE_REASON_NOT_AIRBORNE;
+    if (!rxIsReceivingSignal())
+        return TRIM_CAPTURE_REASON_NO_LINK;
+    if (failsafeIsActive())
+        return TRIM_CAPTURE_REASON_FAILSAFE;
+    if (!trimModeActive())
+        return TRIM_CAPTURE_REASON_MODE;
+    return TRIM_CAPTURE_REASON_NONE;
 }
 
-// Disarmed with the radio in control. Not with the Configurator or the CLI connected: they hold
-// their own copy of the settings, and a bench switch test should not write the EEPROM.
-static bool groundSaveAllowed(void)
+// Ground save from the switch: disarmed with the radio in control. Not with the Configurator or
+// the CLI connected: they hold their own copy of the settings, and a bench switch test should not
+// write the EEPROM. The MSP save (mspSave = true) comes from the connected client, so a
+// Configurator session does not block it; the CLI still does (it holds the settings it will save).
+static trimCaptureReason_e groundBlock(bool mspSave)
 {
-    return !ARMING_FLAG(ARMED) && rxIsReceivingSignal() && !failsafeIsActive() &&
-           !(getArmingDisableFlags() & (ARMING_DISABLED_MSP | ARMING_DISABLED_CLI));
+    if (ARMING_FLAG(ARMED))
+        return TRIM_CAPTURE_REASON_ARMED;
+    if (!rxIsReceivingSignal())
+        return TRIM_CAPTURE_REASON_NO_LINK;
+    if (failsafeIsActive())
+        return TRIM_CAPTURE_REASON_FAILSAFE;
+    if (getArmingDisableFlags() & ARMING_DISABLED_CLI)
+        return TRIM_CAPTURE_REASON_CLI;
+    if (!mspSave && (getArmingDisableFlags() & ARMING_DISABLED_MSP))
+        return TRIM_CAPTURE_REASON_CONFIGURATOR;
+    return TRIM_CAPTURE_REASON_NONE;
 }
 
-// The client asking is the one connected, so a Configurator session does not block it; the CLI
-// still does (it holds the settings it will save).
-static bool mspSaveAllowed(void)
-{
-    return !ARMING_FLAG(ARMED) && rxIsReceivingSignal() && !failsafeIsActive() &&
-           !(getArmingDisableFlags() & ARMING_DISABLED_CLI);
-}
-
-static bool requestAllowed(trimRequestSource_e source)
+static trimCaptureReason_e requestBlock(trimRequestSource_e source)
 {
     switch (source) {
-        case TRIM_REQUEST_FLIGHT: return captureAllowed();
-        case TRIM_REQUEST_GROUND: return groundSaveAllowed();
-        case TRIM_REQUEST_MSP:    return mspSaveAllowed();
+        case TRIM_REQUEST_FLIGHT: return flightBlock();
+        case TRIM_REQUEST_GROUND: return groundBlock(false);
+        case TRIM_REQUEST_MSP:    return groundBlock(true);
     }
-    return false;
+    return TRIM_CAPTURE_REASON_NONE;
+}
+
+static void refuse(trimCaptureReason_e reason, timeUs_t now)
+{
+    trimCapture.reason = reason;
+    trimCapture.state = TRIM_CAPTURE_REFUSED;
+    trimCapture.reportedUs = now;
+}
+
+// A capture that ended without a trim; the previous trim is kept.
+static void endWithoutTrim(trimCaptureReason_e reason)
+{
+    trimCapture.capturing = false;
+    trimCapture.windowActive = false;
+    trimCapture.reason = reason;
+    if (trimCapture.state == TRIM_CAPTURE_CAPTURING)
+        trimCapture.state = TRIM_CAPTURE_IDLE;
 }
 
 static void startCapture(trimRequestSource_e source, timeUs_t now)
 {
     trimCapture.source = source;
+    trimCapture.reason = TRIM_CAPTURE_REASON_NONE;
     trimCapture.capturing = true;
     trimCapture.captureStartUs = now;
     trimCapture.windowActive = false;
@@ -212,7 +247,7 @@ static void takeTrim(timeUs_t now)
         // Written so a non-number is refused as well.
         const float deflection = rcOffsetDeflection(axis, offsets[axis]);
         if (!(fabsf(deflection) <= TRIM_LIMIT_DEFLECTION)) {
-            trimCapture.state = TRIM_CAPTURE_IDLE;
+            endWithoutTrim(TRIM_CAPTURE_REASON_TOO_FAR);
             return;
         }
     }
@@ -244,6 +279,11 @@ trimCaptureState_e trimCaptureGetState(void)
     return trimCapture.state;
 }
 
+trimCaptureReason_e trimCaptureGetReason(void)
+{
+    return trimCapture.reason;
+}
+
 bool trimCaptureSaved(void)
 {
     return trimCapture.state == TRIM_CAPTURE_CAPTURED && trimCapture.saved;
@@ -265,9 +305,9 @@ bool trimCaptureRequestSave(timeUs_t currentTimeUs)
     if (trimCapture.capturing)
         return false;
 
-    if (!mspSaveAllowed()) {
-        trimCapture.state = TRIM_CAPTURE_REFUSED;
-        trimCapture.reportedUs = currentTimeUs;
+    const trimCaptureReason_e block = groundBlock(true);
+    if (block != TRIM_CAPTURE_REASON_NONE) {
+        refuse(block, currentTimeUs);
         return false;
     }
 
@@ -321,30 +361,32 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
     }
 
     if (request && !trimCapture.capturing) {
-        if (captureAllowed()) {
-            startCapture(TRIM_REQUEST_FLIGHT, currentTimeUs);
-        }
-        else if (groundSaveAllowed()) {
-            startCapture(TRIM_REQUEST_GROUND, currentTimeUs);
+        // Armed asks for an in-flight capture, disarmed for a ground save.
+        const trimRequestSource_e source = ARMING_FLAG(ARMED) ? TRIM_REQUEST_FLIGHT : TRIM_REQUEST_GROUND;
+        const trimCaptureReason_e block = requestBlock(source);
+        if (block == TRIM_CAPTURE_REASON_NONE) {
+            startCapture(source, currentTimeUs);
         }
         else {
             // Dropped, not kept for later (RATE, a leveling or GPS mode, armed but not yet
             // airborne, no link, a Configurator or CLI session): reported so the radio can say the
             // switch did nothing. The trim is unchanged.
-            trimCapture.state = TRIM_CAPTURE_REFUSED;
-            trimCapture.reportedUs = currentTimeUs;
+            refuse(block, currentTimeUs);
         }
     }
 
     if (trimCapture.capturing) {
         // A switch request is cancelled by letting go of the switch; an MSP one ignores it.
-        const bool switchCancelled = trimCapture.source != TRIM_REQUEST_MSP && !switchOn;
-        if (switchCancelled || !requestAllowed(trimCapture.source) ||
-            cmpTimeUs(currentTimeUs, trimCapture.captureStartUs) >= (timeDelta_t)TRIM_CAPTURE_RUN_US) {
-            trimCapture.capturing = false;
-            trimCapture.windowActive = false;
-            if (trimCapture.state == TRIM_CAPTURE_CAPTURING)
-                trimCapture.state = TRIM_CAPTURE_IDLE;
+        const trimCaptureReason_e block = requestBlock(trimCapture.source);
+        if (trimCapture.source != TRIM_REQUEST_MSP && !switchOn) {
+            endWithoutTrim(TRIM_CAPTURE_REASON_SWITCH_RELEASED);
+        }
+        else if (block != TRIM_CAPTURE_REASON_NONE) {
+            endWithoutTrim(block);
+        }
+        else if (cmpTimeUs(currentTimeUs, trimCapture.captureStartUs) >= (timeDelta_t)TRIM_CAPTURE_RUN_US) {
+            // The sticks never stayed still for a whole second.
+            endWithoutTrim(TRIM_CAPTURE_REASON_NOT_STILL);
         }
         else if (windowComplete(currentTimeUs)) {
             trimCapture.capturing = false;

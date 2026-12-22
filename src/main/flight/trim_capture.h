@@ -29,6 +29,26 @@ typedef enum {
     TRIM_CAPTURE_REFUSED = 3,       // a switch request came while a capture was not allowed
 } trimCaptureState_e;
 
+// Why the last request was refused (REFUSED) or ended without a trim (CAPTURING back to IDLE),
+// in MSP2_WING_TRIM_CAPTURE. NONE after a trim was taken, and before any request. The radio Lua
+// decodes these values: add new ones at the end.
+typedef enum {
+    TRIM_CAPTURE_REASON_NONE = 0,
+    TRIM_CAPTURE_REASON_NOT_STILL = 1,          // the sticks did not stay still for 1 s within 5 s
+    TRIM_CAPTURE_REASON_TOO_FAR = 2,            // a stick more than 0.30 of its travel from centre
+    TRIM_CAPTURE_REASON_SWITCH_RELEASED = 3,    // the switch went off before the capture finished
+    TRIM_CAPTURE_REASON_ARMED = 4,              // ground save: armed
+    TRIM_CAPTURE_REASON_DISARMED = 5,           // in-flight capture: disarmed
+    TRIM_CAPTURE_REASON_NOT_AIRBORNE = 6,       // armed, not yet flying
+    TRIM_CAPTURE_REASON_NO_LINK = 7,            // no receiver signal
+    TRIM_CAPTURE_REASON_FAILSAFE = 8,
+    TRIM_CAPTURE_REASON_MODE = 9,               // not MANUAL or DAMPED
+    TRIM_CAPTURE_REASON_CLI = 10,               // the CLI is open
+    TRIM_CAPTURE_REASON_CONFIGURATOR = 11,      // ground save from the switch: Configurator connected
+} trimCaptureReason_e;
+
+trimCaptureReason_e trimCaptureGetReason(void);
+
 // In-flight trim capture, run once per RX frame after updateRcCommands()/baseModeUpdate().
 void trimCaptureUpdate(timeUs_t currentTimeUs);
 
