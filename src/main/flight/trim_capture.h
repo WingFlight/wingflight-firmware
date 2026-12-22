@@ -26,6 +26,7 @@ typedef enum {
     TRIM_CAPTURE_IDLE = 0,
     TRIM_CAPTURE_CAPTURING = 1,
     TRIM_CAPTURE_CAPTURED = 2,
+    TRIM_CAPTURE_REFUSED = 3,       // a switch request came while a capture was not allowed
 } trimCaptureState_e;
 
 // In-flight trim capture, run once per RX frame after updateRcCommands()/baseModeUpdate().

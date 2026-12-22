@@ -182,6 +182,20 @@ TEST_F(TelemetryStatusTest, BackupRxOnlyInControlWhenMainLinkIsDown)
     EXPECT_EQ(TELEM_STATUS_RX_LINK_UP, telemetrySystemStatus());
 }
 
+TEST_F(TelemetryStatusTest, TrimCaptureField)
+{
+    auto trim = [] { return statusField(TELEM_STATUS_TRIM_CAPTURE_SHIFT, TELEM_STATUS_TRIM_CAPTURE_MASK); };
+
+    for (trimCaptureState_e state : {TRIM_CAPTURE_IDLE, TRIM_CAPTURE_CAPTURING, TRIM_CAPTURE_CAPTURED,
+                                     TRIM_CAPTURE_REFUSED}) {
+        fc.trimCapture = state;
+        EXPECT_EQ((uint32_t)state, trim());
+    }
+
+    // REFUSED (3) fills the field and nothing else
+    EXPECT_EQ(3u << 22, telemetrySystemStatus());
+}
+
 TEST_F(TelemetryStatusTest, GpsFixField)
 {
     EXPECT_EQ(TELEM_GPS_FIX_NONE, statusField(TELEM_STATUS_GPS_FIX_SHIFT, TELEM_STATUS_GPS_FIX_MASK));

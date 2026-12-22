@@ -61,7 +61,7 @@
 #define TRIM_SWITCH_ON_TIME_US   1000000u   // on for a request
 #define TRIM_CAPTURE_TIME_US     1000000u   // sticks still for this long
 #define TRIM_CAPTURE_RUN_US      5000000u   // request has to complete within this
-#define TRIM_STORED_TIME_US      3000000u   // "captured" status shown for this long
+#define TRIM_STORED_TIME_US      3000000u   // "captured" or "refused" status shown for this long
 #define TRIM_HOLD_STILL_US           10.0f  // channel movement that restarts the window
 #define TRIM_LIMIT_DEFLECTION         0.30f // largest captured |deflection| per axis
 
@@ -82,7 +82,7 @@ typedef struct {
 
     bool        trimmed;
     float       channelOffsetUs[XYZ_AXIS_COUNT];
-    timeUs_t    capturedUs;
+    timeUs_t    reportedUs;         // when CAPTURED or REFUSED was set
 } trimCapture_t;
 
 static FAST_DATA_ZERO_INIT trimCapture_t trimCapture;
@@ -169,7 +169,7 @@ static void takeTrim(timeUs_t now)
 
     trimCapture.trimmed = true;
     trimCapture.state = TRIM_CAPTURE_CAPTURED;
-    trimCapture.capturedUs = now;
+    trimCapture.reportedUs = now;
 }
 
 trimCaptureState_e trimCaptureGetState(void)
@@ -205,11 +205,19 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
         request = true;
     }
 
-    if (request && captureAllowed()) {
-        trimCapture.capturing = true;
-        trimCapture.captureStartUs = currentTimeUs;
-        trimCapture.windowActive = false;
-        trimCapture.state = TRIM_CAPTURE_CAPTURING;
+    if (request) {
+        if (captureAllowed()) {
+            trimCapture.capturing = true;
+            trimCapture.captureStartUs = currentTimeUs;
+            trimCapture.windowActive = false;
+            trimCapture.state = TRIM_CAPTURE_CAPTURING;
+        }
+        else {
+            // Dropped, not kept for later (RATE, a leveling or GPS mode, disarmed, not yet airborne,
+            // no link): reported so the radio can say the switch did nothing. The trim is unchanged.
+            trimCapture.state = TRIM_CAPTURE_REFUSED;
+            trimCapture.reportedUs = currentTimeUs;
+        }
     }
 
     if (trimCapture.capturing) {
@@ -226,8 +234,8 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
         }
     }
 
-    if (trimCapture.state == TRIM_CAPTURE_CAPTURED &&
-        cmpTimeUs(currentTimeUs, trimCapture.capturedUs) >= (timeDelta_t)TRIM_STORED_TIME_US) {
+    if ((trimCapture.state == TRIM_CAPTURE_CAPTURED || trimCapture.state == TRIM_CAPTURE_REFUSED) &&
+        cmpTimeUs(currentTimeUs, trimCapture.reportedUs) >= (timeDelta_t)TRIM_STORED_TIME_US) {
         trimCapture.state = TRIM_CAPTURE_IDLE;
     }
 }
