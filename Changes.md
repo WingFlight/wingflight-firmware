@@ -3,6 +3,19 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Trim Capture reports a refused request
+
+The Trim Capture state in the System Status telemetry (bits 22-23,
+`TELEM_STATUS_TRIM_CAPTURE_SHIFT`) has a fourth value, **3 = refused**
+(`TRIM_CAPTURE_REFUSED`, `flight/trim_capture.h`). It is reported for 3 s
+when the TRIM CAPTURE switch asks for a capture while one is not allowed:
+not MANUAL or DAMPED (RATE, a leveling, hold or GPS mode, PASSTHROUGH),
+disarmed, not yet airborne, no receiver signal or failsafe. Until now such a
+request was dropped with no trace, so the radio said nothing. The request is
+still dropped and the captured trim is unchanged. The field already had two
+bits, so no other bit moves; a client that knows only 0-2 sees an unknown
+value for 3 s. No MSP or PG changes.
+
 ## Master Gain up to 300 %
 
 `MASTER_GAIN_MAX` (`flight/pid.h`) is 300 (was 200), for the main and

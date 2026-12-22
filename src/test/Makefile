@@ -577,6 +577,9 @@ rc_modes_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c
 
+trim_capture_unittest_SRC := \
+		$(USER_DIR)/flight/trim_capture.c
+
 base_mode_unittest_SRC := \
 		$(USER_DIR)/flight/base_mode.c \
 		$(USER_DIR)/fc/runtime_config.c \
