@@ -137,6 +137,7 @@ TEST_F(TrimCaptureTest, CapturesInDamped)
     EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
     EXPECT_FLOAT_EQ(-50.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
     EXPECT_FLOAT_EQ(0.0f, trimCaptureGetChannelOffsetUs(FD_PITCH));
+    EXPECT_EQ(TRIM_CAPTURE_REASON_NONE, trimCaptureGetReason());
 }
 
 TEST_F(TrimCaptureTest, RefusedInRateAndShownFor3s)
@@ -145,6 +146,7 @@ TEST_F(TrimCaptureTest, RefusedInRateAndShownFor3s)
     trimSwitch = true;
     run(1050);
     EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_MODE, trimCaptureGetReason());
 
     // Holding the switch does not start a capture later, even once the mode allows it
     flightModeFlags = 0;
@@ -161,15 +163,15 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
     // Each reason a request is dropped reports REFUSED, and the trim is left as it was
     const float before = trimCaptureGetChannelOffsetUs(FD_ROLL);
 
-    struct { bool armed, flying, failsafe, passthrough; uint16_t modes; uint32_t disabled; } cases[] = {
-        { true,  false, false, false, 0, 0 },                     // armed, still on the ground
-        { true,  true,  true,  false, 0, 0 },
-        { true,  true,  false, true,  0, 0 },
-        { true,  true,  false, false, ANGLE_MODE, 0 },
-        { true,  true,  false, false, ATTHOLD_MODE, 0 },
-        { false, false, true,  false, 0, 0 },                     // ground save in failsafe
-        { false, false, false, false, 0, ARMING_DISABLED_MSP },   // ground save, Configurator
-        { false, false, false, false, 0, ARMING_DISABLED_CLI },   // ground save, CLI
+    struct { bool armed, flying, failsafe, passthrough; uint16_t modes; uint32_t disabled; trimCaptureReason_e reason; } cases[] = {
+        { true,  false, false, false, 0, 0, TRIM_CAPTURE_REASON_NOT_AIRBORNE },          // armed, still on the ground
+        { true,  true,  true,  false, 0, 0, TRIM_CAPTURE_REASON_FAILSAFE },
+        { true,  true,  false, true,  0, 0, TRIM_CAPTURE_REASON_MODE },
+        { true,  true,  false, false, ANGLE_MODE, 0, TRIM_CAPTURE_REASON_MODE },
+        { true,  true,  false, false, ATTHOLD_MODE, 0, TRIM_CAPTURE_REASON_MODE },
+        { false, false, true,  false, 0, 0, TRIM_CAPTURE_REASON_FAILSAFE },              // ground save in failsafe
+        { false, false, false, false, 0, ARMING_DISABLED_MSP, TRIM_CAPTURE_REASON_CONFIGURATOR },
+        { false, false, false, false, 0, ARMING_DISABLED_CLI, TRIM_CAPTURE_REASON_CLI },
     };
     for (const auto &c : cases) {
         armingFlags = c.armed ? ARMED : 0;
@@ -183,6 +185,7 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
         rcInput[FD_ROLL] = 1400;
         run(1050);
         EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+        EXPECT_EQ(c.reason, trimCaptureGetReason());
         run(2000);
         EXPECT_FLOAT_EQ(before, trimCaptureGetChannelOffsetUs(FD_ROLL));
 
@@ -283,6 +286,7 @@ TEST_F(TrimCaptureTest, SavedTrimAppliesUntilAFlightCapture)
 TEST_F(TrimCaptureTest, GroundSaveOverTheLimitIsNotSaved)
 {
     groundSave(1500, 1700);     // 0.40 of full stick
+    EXPECT_EQ(TRIM_CAPTURE_REASON_TOO_FAR, trimCaptureGetReason());
     EXPECT_EQ(0, eepromWrites);
     EXPECT_EQ(0, trimCaptureConfig()->offset[FD_PITCH]);
     EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
@@ -308,11 +312,11 @@ TEST_F(TrimCaptureTest, MspSaveIgnoresTheSwitch)
 TEST_F(TrimCaptureTest, MspSaveRefused)
 {
     // Armed (even on the ground), no link, failsafe or the CLI open: REFUSED, nothing written
-    struct { bool armed, link, failsafe; uint32_t disabled; } cases[] = {
-        { true,  true,  false, 0 },
-        { false, false, false, 0 },
-        { false, true,  true,  0 },
-        { false, true,  false, ARMING_DISABLED_CLI },
+    struct { bool armed, link, failsafe; uint32_t disabled; trimCaptureReason_e reason; } cases[] = {
+        { true,  true,  false, 0, TRIM_CAPTURE_REASON_ARMED },
+        { false, false, false, 0, TRIM_CAPTURE_REASON_NO_LINK },
+        { false, true,  true,  0, TRIM_CAPTURE_REASON_FAILSAFE },
+        { false, true,  false, ARMING_DISABLED_CLI, TRIM_CAPTURE_REASON_CLI },
     };
     for (const auto &c : cases) {
         armingFlags = c.armed ? ARMED : 0;
@@ -322,6 +326,7 @@ TEST_F(TrimCaptureTest, MspSaveRefused)
         armingDisabled = c.disabled;
         EXPECT_FALSE(trimCaptureRequestSave(now));
         EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+        EXPECT_EQ(c.reason, trimCaptureGetReason());
         run(3100);
         EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
     }
@@ -333,10 +338,12 @@ TEST_F(TrimCaptureTest, MspSaveCancelledByArming)
     armingFlags = 0;
     airborne = false;
     EXPECT_TRUE(trimCaptureRequestSave(now));
+    EXPECT_EQ(TRIM_CAPTURE_REASON_NONE, trimCaptureGetReason());
     run(500);
     armingFlags = ARMED;
     run(10);
     EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_ARMED, trimCaptureGetReason());
     EXPECT_EQ(0, eepromWrites);
 }
 
@@ -398,6 +405,31 @@ TEST_F(TrimCaptureTest, SwitchOffDuringCaptureCancels)
     trimSwitch = false;
     run(10);
     EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_SWITCH_RELEASED, trimCaptureGetReason());
+}
+
+TEST_F(TrimCaptureTest, SticksNotStillEndsAfter5s)
+{
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+    for (int t = 0; t < 5000 && trimCaptureGetState() == TRIM_CAPTURE_CAPTURING; t += 500) {
+        rcInput[FD_PITCH] = (t / 500) % 2 ? 1480 : 1520;    // a stick moving every half second
+        run(500);
+    }
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_NOT_STILL, trimCaptureGetReason());
+}
+
+TEST_F(TrimCaptureTest, FlightCaptureEndedByDisarm)
+{
+    trimSwitch = true;
+    run(1500);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+    armingFlags = 0;
+    run(10);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_DISARMED, trimCaptureGetReason());
 }
 
 TEST_F(TrimCaptureTest, OnePressOneCapture)

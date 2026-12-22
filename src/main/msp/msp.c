@@ -1475,15 +1475,17 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
 #ifdef USE_SERVOS
     case MSP2_WING_TRIM_CAPTURE: {
-        // U8 payload version (1), U8 state (trimCaptureState_e), U8 flags (bit 0 the CAPTURED
+        // U8 payload version (2), U8 state (trimCaptureState_e), U8 flags (bit 0 the CAPTURED
         // shown is a ground save, bit 1 an in-flight capture is in use instead of the saved
-        // trim), S16 x3 saved trim (us from rc_center, roll/pitch/yaw), S16 x3 trim in use now.
+        // trim), S16 x3 saved trim (us from rc_center, roll/pitch/yaw), S16 x3 trim in use now,
+        // then from version 2 U8 reason (trimCaptureReason_e) the last request was refused or
+        // ended without a trim.
         uint8_t flags = 0;
         if (trimCaptureSaved())
             flags |= BIT(0);
         if (trimCaptureFlightActive())
             flags |= BIT(1);
-        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, 2);
         sbufWriteU8(dst, trimCaptureGetState());
         sbufWriteU8(dst, flags);
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
@@ -1492,6 +1494,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
             sbufWriteU16(dst, (uint16_t)(int16_t)lrintf(trimCaptureGetChannelOffsetUs(axis)));
         }
+        sbufWriteU8(dst, trimCaptureGetReason());
         break;
     }
 #endif
