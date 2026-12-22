@@ -414,4 +414,10 @@
 // expo (MSP_RC_TUNING). Set: the same settings without the version byte and status, 9 bytes.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
+// Trim Capture (flight/trim_capture.c). Read: U8 payload version (1), U8 state, U8 flags (bit 0
+// ground save being reported, bit 1 in-flight capture in use), S16 x3 saved trim, S16 x3 trim in
+// use (us from rc_center). Set: U8 action, 1 ground save (disarmed, sticks still 1 s), 2 clear
+// the saved trim. Both actions are refused (error) while armed.
+#define MSP2_WING_TRIM_CAPTURE                0x5F40
+#define MSP2_WING_SET_TRIM_CAPTURE            0x5F41
 #define MSP_V2_FRAME                         255

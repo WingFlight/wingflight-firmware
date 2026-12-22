@@ -3,6 +3,26 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Trim Capture ground save over MSP
+
+Two new commands let a client (the Ethos Lua suite's Save trim button) do the
+Trim Capture ground save without the switch, or clear the saved trim:
+
+- `MSP2_WING_TRIM_CAPTURE` (0x5F40, read): U8 payload version (1), U8 state
+  (`trimCaptureState_e`), U8 flags (bit 0 the CAPTURED shown is a ground save,
+  bit 1 an in-flight capture is in use instead of the saved trim), S16 x3 saved
+  trim, S16 x3 trim in use now (us from `rc_center`, roll/pitch/yaw).
+- `MSP2_WING_SET_TRIM_CAPTURE` (0x5F41): U8 action. 1 starts a ground save:
+  the same capture as the switch disarmed (sticks still for 1 s, within 5 s,
+  0.30 limit, then written to EEPROM); the result shows in the state above and
+  in the System Status telemetry ("Trim saved" bit 29). 2 clears the saved trim
+  and any in-flight capture, and writes EEPROM. Both reply with an error while
+  armed; a save also without receiver signal, in failsafe, with the CLI open
+  or while a capture runs (a refused save reports REFUSED as the switch does).
+  A Configurator/MSP session does not block it, unlike the switch.
+
+No PG or telemetry changes; the MSP API version is unchanged.
+
 ## Trim Capture ground save
 
 The TRIM CAPTURE switch request (off 0.2 s, then on 1 s) made **disarmed** now
