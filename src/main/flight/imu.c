@@ -84,6 +84,9 @@ static bool imuUpdated = false;
 #define ATTITUDE_RESET_GYRO_LIMIT 15       // 15 deg/sec - gyro limit for quiet period
 #define ATTITUDE_RESET_KP_GAIN    25.0     // dcmKpGain value to use during attitude reset
 #define ATTITUDE_RESET_ACTIVE_TIME 500000  // 500ms - Time to wait for attitude to converge at high gain
+#define DISARMED_KP_SCALE         10.0f    // dcm_kp scale while disarmed and still
+#define STILL_TIME                ATTITUDE_RESET_QUIET_TIME  // still once this long with every update quiet
+#define STILL_GYRO_LIMIT          ATTITUDE_RESET_GYRO_LIMIT  // deg/s, every axis at or below this
 #define GPS_COG_MIN_GROUNDSPEED 500        // 500cm/s minimum groundspeed for a gps heading to be considered valid
 
 float accAverage[XYZ_AXIS_COUNT];
@@ -97,6 +100,16 @@ static imuRuntimeConfig_t imuRuntimeConfig;
 float rMat[3][3];
 
 STATIC_UNIT_TESTED bool attitudeIsEstablished = false;
+
+// Stillness for the disarmed gain (imuUpdateStillness())
+static bool stillTracking;
+static timeUs_t stillSinceUs;
+
+// Attitude reset after disarm (imuCalcKpGain())
+static bool lastArmState;
+static timeUs_t gyroQuietPeriodTimeEnd;
+static timeUs_t attitudeResetTimeEnd;
+static bool attitudeResetCompleted;
 
 // quaternion of sensor frame relative to earth frame
 STATIC_UNIT_TESTED quaternion q = QUATERNION_INITIALIZE;
@@ -165,6 +178,15 @@ void imuInit(void)
 #endif
 
     imuComputeRotationMatrix();
+
+    // The model starts as not still
+    stillTracking = false;
+    stillSinceUs = 0;
+
+    lastArmState = false;
+    gyroQuietPeriodTimeEnd = 0;
+    attitudeResetTimeEnd = 0;
+    attitudeResetCompleted = false;
 
 #if defined(SIMULATOR_BUILD) && defined(SIMULATOR_MULTITHREAD)
     if (pthread_mutex_init(&imuUpdateLock, NULL) != 0) {
@@ -331,22 +353,44 @@ static bool imuIsAccelerometerHealthy(float *accAverage)
     return (0.81f < accMagnitudeSq) && (accMagnitudeSq < 1.21f);
 }
 
-// Calculate the dcmKpGain to use. When armed, the gain is imuRuntimeConfig.dcm_kp * 1.0 scaling.
-// When disarmed after initial boot, the scaling is set to 10.0 for the first 20 seconds to speed up initial convergence.
+// The model is still once every update for the last STILL_TIME had every gyro axis at or below
+// STILL_GYRO_LIMIT and the accelerometer magnitude within 0.9-1.1 g (useAcc). Any update that
+// breaks this ends "still" at once and restarts the period. Tracked armed and disarmed.
+static bool imuUpdateStillness(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage)
+{
+    const bool quiet = useAcc
+        && fabsf(gyroAverage[X]) <= STILL_GYRO_LIMIT
+        && fabsf(gyroAverage[Y]) <= STILL_GYRO_LIMIT
+        && fabsf(gyroAverage[Z]) <= STILL_GYRO_LIMIT;
+
+    if (!quiet) {
+        stillTracking = false;
+        return false;
+    }
+
+    if (!stillTracking) {
+        stillTracking = true;
+        stillSinceUs = currentTimeUs;
+    }
+
+    return cmpTimeUs(currentTimeUs, stillSinceUs) >= STILL_TIME;
+}
+
+// Calculate the dcmKpGain to use. When armed, the gain is imuRuntimeConfig.dcm_kp.
+// When disarmed, the gain is scaled by DISARMED_KP_SCALE only while the model is still
+// (imuUpdateStillness()): a model carried, waved or launched while disarmed would otherwise have
+// its attitude pulled towards the acceleration it is being moved with. Not still, it uses dcm_kp.
 // After disarming we want to quickly reestablish convergence to deal with the attitude estimation being incorrect due to a crash.
 //   - wait for a 250ms period of low gyro activity to ensure the craft is not moving
 //   - use a large dcmKpGain value for 500ms to allow the attitude estimate to quickly converge
 //   - reset the gain back to the standard setting
-static float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage)
+STATIC_UNIT_TESTED float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage)
 {
-    static bool lastArmState = false;
-    static timeUs_t gyroQuietPeriodTimeEnd = 0;
-    static timeUs_t attitudeResetTimeEnd = 0;
-    static bool attitudeResetCompleted = false;
     float ret;
     bool attitudeResetActive = false;
 
     const bool armState = ARMING_FLAG(ARMED);
+    const bool still = imuUpdateStillness(currentTimeUs, useAcc, gyroAverage);
 
     if (!armState) {
         if (lastArmState) {   // Just disarmed; start the gyro quiet period
@@ -388,8 +432,8 @@ static float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, const float *gyr
         ret = ATTITUDE_RESET_KP_GAIN;
     } else {
        ret = imuRuntimeConfig.dcm_kp;
-       if (!armState) {
-          ret = ret * 10.0f; // Scale the kP to generally converge faster when disarmed.
+       if (!armState && still) {
+          ret = ret * DISARMED_KP_SCALE; // Converge faster while disarmed and still
        }
     }
 
@@ -459,6 +503,7 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     UNUSED(courseOverGround);
     UNUSED(deltaT);
     UNUSED(imuCalcKpGain);
+    UNUSED(imuUpdateStillness);
 #else
 
 #if defined(SIMULATOR_BUILD) && defined(SIMULATOR_IMU_SYNC)

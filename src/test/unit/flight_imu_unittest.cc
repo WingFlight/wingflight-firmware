@@ -42,6 +42,7 @@ extern "C" {
 
 void imuComputeRotationMatrix(void);
 void imuUpdateEulerAngles(void);
+float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, const float *gyroAverage);
 
 extern quaternion q;
 extern bool attitudeIsEstablished;
@@ -291,6 +292,104 @@ TEST_F(ImuEstimatorTest, IntegratesGyro)
     EXPECT_NEAR(2700, attitude.values.yaw, 5);
     EXPECT_EQ(0, attitude.values.roll);
     EXPECT_EQ(0, attitude.values.pitch);
+}
+
+/** Accelerometer gain: disarmed gain only while still **/
+
+class ImuKpGainTest : public ::testing::Test {
+  protected:
+    void SetUp() override
+    {
+        pgResetAll();
+        imuConfigure();
+        imuInit();
+        armingFlags = 0;
+        t = 1000000;
+        kp = imuConfig()->dcm_kp / 10000.0f;
+    }
+
+    // One update at 1 kHz
+    float step(float gyroDps = 0, bool accHealthy = true)
+    {
+        const float g[XYZ_AXIS_COUNT] = { gyroDps, -gyroDps, gyroDps };
+        t += 1000;
+        return imuCalcKpGain(t, accHealthy, g);
+    }
+
+    // Updates for the given time, returning the gain of the last one
+    float hold(int ms, float gyroDps = 0, bool accHealthy = true)
+    {
+        float k = 0;
+        for (int i = 0; i < ms; i++)
+            k = step(gyroDps, accHealthy);
+        return k;
+    }
+
+    timeUs_t t;
+    float kp;
+};
+
+TEST_F(ImuKpGainTest, NotStillAtPowerUp)
+{
+    // Still updates from power-up: armed gain until 0.25 s have passed
+    EXPECT_FLOAT_EQ(kp, step());
+    EXPECT_FLOAT_EQ(kp, hold(249));
+    EXPECT_FLOAT_EQ(10 * kp, step());
+    EXPECT_FLOAT_EQ(10 * kp, hold(1000));
+}
+
+TEST_F(ImuKpGainTest, GyroAtLimitIsStill)
+{
+    hold(250, 15);
+    EXPECT_FLOAT_EQ(10 * kp, step(15));
+}
+
+TEST_F(ImuKpGainTest, MovingEndsStillAtOnce)
+{
+    hold(500);
+    EXPECT_FLOAT_EQ(10 * kp, step());
+
+    // One update above 15 deg/s drops to the armed gain and restarts the 0.25 s
+    EXPECT_FLOAT_EQ(kp, step(16));
+    EXPECT_FLOAT_EQ(kp, hold(250));
+    EXPECT_FLOAT_EQ(10 * kp, step());
+}
+
+TEST_F(ImuKpGainTest, AccOutsideOneGEndsStill)
+{
+    hold(500);
+    EXPECT_FLOAT_EQ(kp, step(0, false));
+    EXPECT_FLOAT_EQ(kp, hold(250));
+    EXPECT_FLOAT_EQ(10 * kp, step());
+}
+
+TEST_F(ImuKpGainTest, KeepsMovingKeepsArmedGain)
+{
+    // Carried around: the gyro keeps exceeding the limit every now and then
+    for (int i = 0; i < 20; i++) {
+        EXPECT_FLOAT_EQ(kp, hold(200));
+        EXPECT_FLOAT_EQ(kp, step(30));
+    }
+}
+
+TEST_F(ImuKpGainTest, ArmedUsesArmedGain)
+{
+    ENABLE_ARMING_FLAG(ARMED);
+    EXPECT_FLOAT_EQ(kp, hold(1000));
+}
+
+TEST_F(ImuKpGainTest, ReLevelAfterDisarmUnchanged)
+{
+    ENABLE_ARMING_FLAG(ARMED);
+    hold(100);
+    DISABLE_ARMING_FLAG(ARMED);
+
+    // Still since the 0.1 s armed: armed gain until 0.25 s still, then the disarmed gain
+    EXPECT_FLOAT_EQ(kp, hold(150));
+    EXPECT_FLOAT_EQ(10 * kp, hold(101));
+    // After 0.25 s quiet from disarm, the high reset gain for 0.5 s, then the disarmed still gain
+    EXPECT_FLOAT_EQ(25.0f, hold(499));
+    EXPECT_FLOAT_EQ(10 * kp, hold(2));
 }
 
 TEST_F(ImuEstimatorTest, NoAccelerometer)
