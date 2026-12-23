@@ -36,7 +36,7 @@ extern "C" {
 #include "sensors/battery.h"
 
 uint8_t armingFlags;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 uint8_t stateFlags;
 float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 gpsSolutionData_t gpsSol;

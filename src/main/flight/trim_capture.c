@@ -118,8 +118,9 @@ static bool trimModeActive(void)
     if (IS_RC_MODE_ACTIVE(BOXMANUAL))
         return true;
 
+    // AAL_MODE flies on RATE whatever the RATE switch says (see pidRateAxis() in flight/pid.c)
     if (FLIGHT_MODE(RATE_MODE | ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE |
-                    FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
+                    FAILSAFE_MODE | LOITER_MODE | RTH_MODE | AAL_MODE))
         return false;
 
     return true;

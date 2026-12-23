@@ -44,7 +44,7 @@ extern "C" {
 rcControlsConfig_t rcControlsConfig_System;
 trimCaptureConfig_t trimCaptureConfig_System;
 uint8_t armingFlags;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 static bool trimSwitch;
@@ -163,12 +163,13 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
     // Each reason a request is dropped reports REFUSED, and the trim is left as it was
     const float before = trimCaptureGetChannelOffsetUs(FD_ROLL);
 
-    struct { bool armed, flying, failsafe, passthrough; uint16_t modes; uint32_t disabled; trimCaptureReason_e reason; } cases[] = {
+    struct { bool armed, flying, failsafe, passthrough; uint32_t modes; uint32_t disabled; trimCaptureReason_e reason; } cases[] = {
         { true,  false, false, false, 0, 0, TRIM_CAPTURE_REASON_NOT_AIRBORNE },          // armed, still on the ground
         { true,  true,  true,  false, 0, 0, TRIM_CAPTURE_REASON_FAILSAFE },
         { true,  true,  false, true,  0, 0, TRIM_CAPTURE_REASON_MODE },
         { true,  true,  false, false, ANGLE_MODE, 0, TRIM_CAPTURE_REASON_MODE },
         { true,  true,  false, false, ATTHOLD_MODE, 0, TRIM_CAPTURE_REASON_MODE },
+        { true,  true,  false, false, AAL_MODE, 0, TRIM_CAPTURE_REASON_MODE },
         { false, false, true,  false, 0, 0, TRIM_CAPTURE_REASON_FAILSAFE },              // ground save in failsafe
         { false, false, false, false, 0, ARMING_DISABLED_MSP, TRIM_CAPTURE_REASON_CONFIGURATOR },
         { false, false, false, false, 0, ARMING_DISABLED_CLI, TRIM_CAPTURE_REASON_CLI },

@@ -1144,6 +1144,16 @@ const clivalue_t valueTable[] = {
     { "atthold_deadband",           VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, atthold.deadband) },
     { "atthold_max_rate",           VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 1800 }, PG_PID_PROFILE, offsetof(pidProfile_t, atthold.max_rate) },
 
+    // ADAPTIVE ATTITUDE LOCK (see flight/aal.c). aal_gain (roll, pitch, yaw): deg/s of
+    // correction per degree of error, x10, clamped on load. aal_relax_time in 10 ms.
+    { "aal_gain",                   VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_AAL_CONFIG, offsetof(aalConfig_t, gain) },
+    { "aal_deadband",               VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_AAL_CONFIG, offsetof(aalConfig_t, deadband) },
+    { "aal_authority_min",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_AAL_CONFIG, offsetof(aalConfig_t, authority_min) },
+    { "aal_max_error",              VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { AAL_MAX_ERROR_MIN, AAL_MAX_ERROR_MAX }, PG_AAL_CONFIG, offsetof(aalConfig_t, max_error) },
+    { "aal_relax_time",             VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { AAL_RELAX_TIME_MIN, 250 }, PG_AAL_CONFIG, offsetof(aalConfig_t, relax_time) },
+    { "aal_capture_time",           VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, AAL_CAPTURE_TIME_MAX }, PG_AAL_CONFIG, offsetof(aalConfig_t, capture_time) },
+    { "aal_max_rate",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { AAL_MAX_RATE_MIN, AAL_MAX_RATE_MAX }, PG_AAL_CONFIG, offsetof(aalConfig_t, max_rate) },
+
 
 // PG_THRUST_VECTOR_PROFILE
     { "tv_master_gain",             VAR_UINT16 | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = PID_AXIS_COUNT, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, master_gain) },

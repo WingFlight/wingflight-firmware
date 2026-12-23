@@ -470,6 +470,14 @@ crsf_sniffer_unittest_DEFINES := \
 tune_advisor_unittest_DEFINES := \
         USE_TUNE_ADVISOR=
 
+aal_unittest_SRC := \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/flight/aal.c \
+		$(USER_DIR)/pg/pid.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
 trainer_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c \

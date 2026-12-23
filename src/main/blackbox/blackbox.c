@@ -1750,6 +1750,15 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[2]);
+        BLACKBOX_PRINT_HEADER_LINE("aal", "%d,%d,%d,%d,%d,%d,%d,%d,%d", aalConfigs(getCurrentPidProfileIndex())->gain[0],
+                                                                            aalConfigs(getCurrentPidProfileIndex())->gain[1],
+                                                                            aalConfigs(getCurrentPidProfileIndex())->gain[2],
+                                                                            aalConfigs(getCurrentPidProfileIndex())->deadband,
+                                                                            aalConfigs(getCurrentPidProfileIndex())->authority_min,
+                                                                            aalConfigs(getCurrentPidProfileIndex())->max_error,
+                                                                            aalConfigs(getCurrentPidProfileIndex())->relax_time,
+                                                                            aalConfigs(getCurrentPidProfileIndex())->capture_time,
+                                                                            aalConfigs(getCurrentPidProfileIndex())->max_rate);
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);

@@ -3,6 +3,37 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Adaptive Attitude Lock
+
+New flight mode box ADAPTIVE ATT LOCK (`BOXAAL`, permanent ID 67, flight
+mode bit 16 `AAL_MODE`). The stick moves a quaternion reference attitude by
+the rate command; a spring adds a correction rate towards it, at full
+authority inside `aal_deadband` and fading to `aal_authority_min` at full
+stick, where the reference also relaxes onto the aircraft with time constant
+`aal_relax_time`. The stored error is bounded by `aal_max_error` and relaxes
+on the ground and while the mixer is saturated; the correction is clamped to
+`aal_max_rate` and fades in over `aal_capture_time` after engaging. While
+engaged the base mode is RATE on all axes and the rate loop's I-term is off.
+ATT HOLD, ANGLE and TRAINER switches override it; failsafe, GPS modes,
+PASSTHROUGH and MANUAL preempt it (`flight/aal.c`, `flight/pid.c`,
+`fc/core.c`).
+
+- New per-profile PG `PG_AAL_CONFIG` (1032), so existing PID profiles keep
+  their settings. CLI: `aal_gain` (roll, pitch, yaw, deg/s per degree x10,
+  default 40), `aal_deadband` (5 %), `aal_authority_min` (0 %),
+  `aal_max_error` (30°, 5-80), `aal_relax_time` (20 x 10 ms),
+  `aal_capture_time` (300 ms), `aal_max_rate` (300 deg/s).
+- MSP: 11 bytes appended to `MSP_PID_PROFILE` / `MSP_SET_PID_PROFILE` after
+  prop-hang relax, in the order above (gains U8 x3, deadband, authority_min,
+  max_error, relax_time U8, capture_time, max_rate U16). The set handler reads
+  them only if all 11 are present. Part of the next MSP API version.
+- `flightModeFlags` is widened to 32 bits. The CRSF flight-mode string shows
+  "AAL"; the 16-bit custom flight-mode sensor (0x1201) cannot carry bit 16.
+- New debug mode `AAL` and Blackbox header `aal`.
+- `MSP2_WING_BASE_MODE_CONFIG` bit 0 ("RATE flown now") is also set while
+  AAL is engaged. Trim Capture is refused and the Tune Advisor does not
+  sample while AAL is on, as for ATT HOLD.
+
 ## Loiter radius 50 m, widened to what the bank limit holds
 
 `nav_loiter_radius` now defaults to 50 m instead of 100 m (range still

@@ -146,6 +146,7 @@ bool isModeOverrideAllowed(boxId_e boxId)
     switch (boxId) {
         case BOXANGLE:
         case BOXATTHOLD:
+        case BOXAAL:
         case BOXPASSTHROUGH:
         case BOXMANUAL:
             return true;

@@ -492,6 +492,8 @@ static void crsfFlightModeInfo(char *buf)
         flightMode = "MANUAL";
     } else if (FLIGHT_MODE(ATTHOLD_MODE)) {
         flightMode = "ATT HOLD";
+    } else if (FLIGHT_MODE(AAL_MODE)) {
+        flightMode = "AAL";
     } else if (FLIGHT_MODE(TRIM_CAPTURE_MODE)) {
         flightMode = "TRIM CAPTURE";
     } else if (FLIGHT_MODE(ANGLE_MODE)) {

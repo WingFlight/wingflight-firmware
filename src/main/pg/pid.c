@@ -213,6 +213,28 @@ void pgResetFn_propHangConfigs(propHangConfig_t *configs)
     }
 }
 
+PG_REGISTER_ARRAY_WITH_RESET_FN(aalConfig_t, PID_PROFILE_COUNT, aalConfigs, PG_AAL_CONFIG, 0);
+
+void resetAalConfig(aalConfig_t *config)
+{
+    RESET_CONFIG(aalConfig_t, config,
+        .gain = { 40, 40, 40 },
+        .deadband = 5,
+        .authority_min = 0,
+        .max_error = 30,
+        .relax_time = 20,
+        .capture_time = 300,
+        .max_rate = 300,
+    );
+}
+
+void pgResetFn_aalConfigs(aalConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetAalConfig(&configs[i]);
+    }
+}
+
 // v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
 PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 1);
 

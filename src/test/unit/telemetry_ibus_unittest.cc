@@ -45,7 +45,7 @@ extern "C" {
 extern "C" {
     uint8_t armingFlags = 0;
     uint8_t stateFlags = 0;
-    uint16_t flightModeFlags = 0;
+    uint32_t flightModeFlags = 0;
     uint8_t testBatteryCellCount =3;
     float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
     telemetryConfig_t telemetryConfig_System;

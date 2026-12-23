@@ -31,7 +31,7 @@ extern "C" {
 
 uint8_t armingFlags;
 uint8_t stateFlags;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 
 // Everything status.c reads, reset per test.
 static struct {

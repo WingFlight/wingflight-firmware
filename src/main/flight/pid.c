@@ -56,6 +56,7 @@
 #include "flight/trainer.h"
 #include "flight/leveling.h"
 #include "flight/atthold.h"
+#include "flight/aal.h"
 #include "flight/hold_engine.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
@@ -87,6 +88,13 @@ static bool pidRateAxis(int axis)
         return true;
 
 #ifdef USE_ACC
+    // ADAPTIVE ATTITUDE LOCK flies on RATE whatever the RATE switch says: its reference moves by
+    // the rate command, so the stick has to be one (see flight/aal.c)
+    if (aalIsActive())
+        return true;
+#endif
+
+#ifdef USE_ACC
     if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
         return true;
 #endif
@@ -111,6 +119,19 @@ static float pidClosedLoopTarget(int axis)
 #endif
 
     return 0.0f;
+}
+
+// I on: wherever P and I close the loop (pidClosedLoopTarget()), except under ADAPTIVE ATTITUDE
+// LOCK, where the spring and the rate PD are the only feedback so no hidden integral can wind up
+// behind the lock's bounded error (see flight/aal.c)
+static float pidItermTarget(int axis)
+{
+#ifdef USE_ACC
+    if (aalIsActive())
+        return 0.0f;
+#endif
+
+    return pidClosedLoopTarget(axis);
 }
 
 // Kf in use, per deg/s: the throw at the full-stick rate. In RATE scaled by the feedforward
@@ -681,6 +702,7 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
 #ifdef USE_ACC
     levelingInit(pidProfile);
     attHoldInit(pidProfile);
+    aalInit(aalConfigs(getCurrentPidProfileIndex()));
 #endif
 #ifdef USE_ACRO_TRAINER
     acroTrainerInit(pidProfile);
@@ -705,7 +727,8 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
     // fades towards
     for (int i = 0; i < PID_AXIS_COUNT; i++) {
         pid.rateBlend[i] = pidRateAxis(i) ? 1.0f : 0.0f;
-        pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
+        pid.pWeight[i] = pidClosedLoopTarget(i);
+        pid.iWeight[i] = pidItermTarget(i);
     }
 }
 
@@ -720,6 +743,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
         memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
+        memcpy(aalConfigsMutable(dstPidProfileIndex), aalConfigs(srcPidProfileIndex), sizeof(aalConfig_t));
     }
 }
 
@@ -850,7 +874,7 @@ static void updateBaseModeWeights(int axis)
 
     pid.rateBlend[axis] = fadeWeight(pid.rateBlend[axis], pidRateAxis(axis) ? 1.0f : 0.0f);
     pid.pWeight[axis] = fadeWeight(pid.pWeight[axis], closedLoop);
-    pid.iWeight[axis] = fadeWeight(pid.iWeight[axis], closedLoop);
+    pid.iWeight[axis] = fadeWeight(pid.iWeight[axis], pidItermTarget(axis));
 
     DEBUG_AXIS(ITERM_RELAX, axis, 7, pid.pWeight[axis] * 1000);
 }
@@ -1031,8 +1055,12 @@ static void updatePropHangRelax(void)
     }
 
     // Leveling and hold layers need roll I to hold their target, so only in plain rate flight
-    const bool rateFlight = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                                         LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+    // (and not under ADAPTIVE ATTITUDE LOCK, which runs with no I to hold back)
+    bool rateFlight = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
+                                   LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+#ifdef USE_ACC
+    rateFlight = rateFlight && !aalIsActive();
+#endif
 
     // rMat[2][0] is the nose-up component of the body X axis: 1 pointing straight up
     const float noseUp = rMat[2][0];
@@ -1086,6 +1114,9 @@ static float pidApplySetpoint(uint8_t axis)
 
         if (FLIGHT_MODE(ATTHOLD_MODE)) {
             setpoint = attHoldApply(axis, setpoint);
+        }
+        else if (aalIsActive()) {
+            setpoint = aalApply(axis, setpoint);
         }
 #ifdef USE_ACRO_TRAINER
         else if (FLIGHT_MODE(TRAINER_MODE)) {

@@ -65,7 +65,7 @@ static timeMs_t nowMs;
 
 extern "C" {
 uint8_t armingFlags;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 timeMs_t millis(void) { return nowMs; }

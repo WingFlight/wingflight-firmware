@@ -86,6 +86,7 @@
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
+#include "flight/aal.h"
 #include "flight/failsafe.h"
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
@@ -1509,7 +1510,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, axisConfig->gyro_authority[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
-        sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
+        // Bit 0: RATE is flown now, also while ADAPTIVE ATTITUDE LOCK forces it (flight/pid.c)
+        bool rateFlown = FLIGHT_MODE(RATE_MODE);
+#ifdef USE_ACC
+        rateFlown = rateFlown || aalIsActive();
+#endif
+        sbufWriteU8(dst, (rateFlown ? BIT(0) : 0) |
                          (baseModeRateSelected() ? BIT(1) : 0));
         break;
     }
@@ -2468,6 +2474,19 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, propHangConfigs(getCurrentPidProfileIndex())->strength);
         sbufWriteU8(dst, propHangConfigs(getCurrentPidProfileIndex())->angle);
         sbufWriteU16(dst, propHangConfigs(getCurrentPidProfileIndex())->fade);
+        /* ADAPTIVE ATTITUDE LOCK (separate per-profile storage) */
+        {
+            const aalConfig_t *aal = aalConfigs(getCurrentPidProfileIndex());
+            sbufWriteU8(dst, aal->gain[PID_ROLL]);
+            sbufWriteU8(dst, aal->gain[PID_PITCH]);
+            sbufWriteU8(dst, aal->gain[PID_YAW]);
+            sbufWriteU8(dst, aal->deadband);
+            sbufWriteU8(dst, aal->authority_min);
+            sbufWriteU8(dst, aal->max_error);
+            sbufWriteU8(dst, aal->relax_time);
+            sbufWriteU16(dst, aal->capture_time);
+            sbufWriteU16(dst, aal->max_rate);
+        }
         break;
 
     case MSP_SENSOR_CONFIG:
@@ -3685,6 +3704,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
         resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
+        resetAalConfig(aalConfigsMutable(getCurrentPidProfileIndex()));
         tuneAdvisorTuneChanged();
         break;
 
@@ -3881,6 +3901,19 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             hang->strength = MIN(sbufReadU8(src), 100);
             hang->angle = constrain(sbufReadU8(src), PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX);
             hang->fade = MIN(sbufReadU16(src), PROP_HANG_FADE_MAX);
+        }
+        /* ADAPTIVE ATTITUDE LOCK extension; older clients omit it and leave the lock untouched. */
+        if (sbufBytesRemaining(src) >= 11) {
+            aalConfig_t *aal = aalConfigsMutable(getCurrentPidProfileIndex());
+            aal->gain[PID_ROLL] = MIN(sbufReadU8(src), AAL_GAIN_MAX);
+            aal->gain[PID_PITCH] = MIN(sbufReadU8(src), AAL_GAIN_MAX);
+            aal->gain[PID_YAW] = MIN(sbufReadU8(src), AAL_GAIN_MAX);
+            aal->deadband = MIN(sbufReadU8(src), 100);
+            aal->authority_min = MIN(sbufReadU8(src), 100);
+            aal->max_error = constrain(sbufReadU8(src), AAL_MAX_ERROR_MIN, AAL_MAX_ERROR_MAX);
+            aal->relax_time = MAX(sbufReadU8(src), AAL_RELAX_TIME_MIN);
+            aal->capture_time = MIN(sbufReadU16(src), AAL_CAPTURE_TIME_MAX);
+            aal->max_rate = constrain(sbufReadU16(src), AAL_MAX_RATE_MIN, AAL_MAX_RATE_MAX);
         }
         /* Load new values */
         pidLoadProfile(currentPidProfile);

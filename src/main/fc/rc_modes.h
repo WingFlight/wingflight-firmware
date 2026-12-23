@@ -89,6 +89,8 @@ typedef enum {
     BOXTRADITIONAL,     // reserved (TRADITIONAL retired: DAMPED, the default base mode, has no
                          // I-term) -- kept to avoid renumbering later ids
     BOXRATE,            // RATE: fly the rate base mode instead of DAMPED. See flight/base_mode.c
+    BOXAAL,             // ADAPTIVE ATTITUDE LOCK: the stick moves a quaternion reference
+                         // attitude and a bounded spring holds the aircraft to it. See flight/aal.c
 
     CHECKBOX_ITEM_COUNT,
 

@@ -123,6 +123,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
     BOXITEM(BOXTVHOLD, "THRUST VECTOR ATTITUDE HOLD", 64),
 //    BOXITEM(BOXTRADITIONAL, "TRADITIONAL", 65), // reserved (retired: DAMPED has no I-term)
     BOXITEM(BOXRATE, "RATE", 66),
+    BOXITEM(BOXAAL, "ADAPTIVE ATT LOCK", 67),
 };
 
 // mask of enabled IDs, calculated on startup based on enabled features. boxId_e is used as bit index
@@ -214,6 +215,7 @@ void initActiveBoxIds(void)
     if (sensors(SENSOR_ACC)) {
         BME(BOXANGLE);
         BME(BOXATTHOLD);
+        BME(BOXAAL);
 #ifdef USE_ACRO_TRAINER
         BME(BOXTRAINER);
 #endif
@@ -310,7 +312,7 @@ bool getBoxIdState(boxId_e boxid)
     if (boxid == BOXARM) {
         return ARMING_FLAG(ARMED);
     } else if (boxid <= BOXID_FLIGHTMODE_LAST) {
-        return FLIGHT_MODE(1 << boxIdToFlightModeMap[boxid]);
+        return FLIGHT_MODE(1U << boxIdToFlightModeMap[boxid]);
     } else {
         return IS_RC_MODE_ACTIVE(boxid);
     }

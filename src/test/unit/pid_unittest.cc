@@ -66,6 +66,11 @@ float attHoldApply(int, float pidSetpoint) { return pidSetpoint; }
 float attHoldIDecayScale(int) { return 1.0f; }
 bool mockAttHoldHolding = false;
 bool attHoldIsHolding(int) { return mockAttHoldHolding; }
+void aalInit(const aalConfig_t *) {}
+bool mockAalActive = false;
+bool aalIsActive(void) { return mockAalActive; }
+float mockAalCorrection = 0.0f;
+float aalApply(int, float pidSetpoint) { return pidSetpoint + mockAalCorrection; }
 uint8_t getCurrentPidProfileIndex(void) { return 0; }
 void changePidProfile(uint8_t) {}
 } // extern "C"
@@ -983,6 +988,8 @@ class PIDBaseModeITest : public PIDTestBase {
     {
         gyro.gyroADCf[0] = 0;
         mockAttHoldHolding = false;
+        mockAalActive = false;
+        mockAalCorrection = 0;
         PIDTestBase::TearDown();
     }
     void setupRollI(bool rate)
@@ -1059,4 +1066,32 @@ TEST_F(PIDBaseModeITest, HoldOnDampedHasIWhileHolding)
 
     mockAttHoldHolding = false;
     EXPECT_FLOAT_EQ(run(0, 300).axisError, 0);
+}
+
+// ADAPTIVE ATTITUDE LOCK runs with no I, even on RATE, and drops the I that RATE had built
+TEST_F(PIDBaseModeITest, AalHasNoI)
+{
+    setupRollI(true);
+    EXPECT_GT(fabsf(run(-20, 1000).axisError), 1);
+
+    mockAalActive = true;
+    run(0, 200);    // I fades out and is cleared
+    const pidAxisData_t locked = run(-20, 1000);
+    EXPECT_FLOAT_EQ(locked.axisError, 0);
+    EXPECT_FLOAT_EQ(locked.I, 0);
+}
+
+// On DAMPED the lock still flies the rate loop: its correction reaches P as a rate setpoint
+TEST_F(PIDBaseModeITest, AalClosesRateLoopOnDamped)
+{
+    setupRollI(false);
+    mockPidProfile->pid[0].P = 100;
+    pidInit(mockPidProfile);
+    EXPECT_FLOAT_EQ(run(0, 300).P, 0);
+
+    mockAalActive = true;
+    mockAalCorrection = 50;
+    const pidAxisData_t locked = run(0, 300);
+    EXPECT_FLOAT_EQ(locked.setPoint, 50);
+    EXPECT_GT(locked.P, 0);
 }

@@ -558,7 +558,7 @@ static bool plainRateFlight(void)
 {
     return ARMING_FLAG(ARMED) && isAirborne() && FLIGHT_MODE(RATE_MODE) &&
         !FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE);
+                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE | AAL_MODE);
 }
 
 void tuneAdvisorTuneChanged(void)

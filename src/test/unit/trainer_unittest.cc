@@ -35,7 +35,7 @@ static uint8_t profileIndex;
 static float stick[3];
 static controlRateConfig_t rates;
 controlRateConfig_t *currentControlRateProfile = &rates;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 uint8_t getCurrentPidProfileIndex(void) { return profileIndex; }
 float getDeflection(int axis) { return stick[axis]; }
 bool isUpsidedown(void) { return false; }

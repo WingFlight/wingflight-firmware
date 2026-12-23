@@ -441,7 +441,7 @@ extern "C" {
     rssiSource_e rssiSource;
     uint8_t armingFlags;
     uint8_t stateFlags;
-    uint16_t flightModeFlags;
+    uint32_t flightModeFlags;
 
     uint32_t microsISR(void) {return 0; }
 

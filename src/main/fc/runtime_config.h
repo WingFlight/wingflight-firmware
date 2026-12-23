@@ -105,6 +105,7 @@ typedef enum {
     RTH_MODE_BIT         = 13,
     // bit 14 reserved (was TRADITIONAL_MODE, retired) -- do not reuse, telemetry and logs still carry it
     RATE_MODE_BIT        = 15,
+    AAL_MODE_BIT         = 16,
 } flightModeBits_e;
 
 typedef enum {
@@ -146,9 +147,12 @@ typedef enum {
     // RATE: the base mode is RATE (stick = rate command, P/I/D/F/B) instead of DAMPED (stick =
     // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch.
     RATE_MODE            = BIT(RATE_MODE_BIT),
+    // ADAPTIVE ATTITUDE LOCK: set from BOXAAL in fc/core.c, see flight/aal.c. Bit 16, so
+    // 16-bit consumers of the raw flags (the CRSF custom flight mode sensor) do not see it.
+    AAL_MODE             = BIT(AAL_MODE_BIT),
 } flightModeFlags_e;
 
-extern uint16_t flightModeFlags;
+extern uint32_t flightModeFlags;
 
 #define DISABLE_FLIGHT_MODE(mask) disableFlightMode(mask)
 #define ENABLE_FLIGHT_MODE(mask) enableFlightMode(mask)
@@ -180,8 +184,8 @@ typedef enum {
 
 extern uint8_t stateFlags;
 
-uint16_t enableFlightMode(flightModeFlags_e mask);
-uint16_t disableFlightMode(flightModeFlags_e mask);
+uint32_t enableFlightMode(flightModeFlags_e mask);
+uint32_t disableFlightMode(flightModeFlags_e mask);
 
 bool sensors(uint32_t mask);
 void sensorsSet(uint32_t mask);

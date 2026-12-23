@@ -236,5 +236,29 @@ PG_DECLARE_ARRAY(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs);
 
 void resetPidAxisConfig(pidAxisConfig_t *config);
 
+// Adaptive Attitude Lock (flight/aal.c), one per PID profile. Separate storage, like
+// pidAxisConfig_t, so adding it did not reset existing PID profiles.
+#define AAL_GAIN_MAX              250
+#define AAL_MAX_ERROR_MIN         5
+#define AAL_MAX_ERROR_MAX         80
+#define AAL_RELAX_TIME_MIN        1
+#define AAL_CAPTURE_TIME_MAX      2000
+#define AAL_MAX_RATE_MIN          10
+#define AAL_MAX_RATE_MAX          1800
+
+typedef struct {
+    uint8_t  gain[PID_AXIS_COUNT];  // Spring: deg/s of correction per degree of attitude error, x10
+    uint8_t  deadband;              // Stick deflection, percent, inside which the spring has full authority
+    uint8_t  authority_min;         // Spring authority kept at full stick, percent
+    uint8_t  max_error;             // deg: the most attitude error the reference may store
+    uint8_t  relax_time;            // 10 ms: time constant of the reference relaxing to the attitude at full stick
+    uint16_t capture_time;          // ms: the spring fades in over this after the mode engages
+    uint16_t max_rate;              // deg/s: clamp on the correction rate
+} aalConfig_t;
+
+PG_DECLARE_ARRAY(aalConfig_t, PID_PROFILE_COUNT, aalConfigs);
+
+void resetAalConfig(aalConfig_t *config);
+
 // Positive axis overrides use the SAFE-style range; zero preserves the legacy shared value.
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis);

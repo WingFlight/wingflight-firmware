@@ -44,7 +44,7 @@ static int sensorValue;
 static bool crsfActive = true;
 static std::vector<std::vector<uint8_t>> crsfFrames;
 static timeUs_t crsfTestTime;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 uint8_t stateFlags;
 attitudeEulerAngles_t attitude;
 acc_t acc;

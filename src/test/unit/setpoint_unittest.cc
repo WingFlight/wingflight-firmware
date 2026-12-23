@@ -34,7 +34,7 @@ void airborneUpdate(const float *) {}
 }
 // Dummy variables.
 uint8_t armingFlags = 0;
-uint16_t flightModeFlags = 0;
+uint32_t flightModeFlags = 0;
 
 // Mock interface and their C function stubs
 class MockInterface {

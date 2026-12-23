@@ -77,6 +77,7 @@
 #include "flight/pid.h"
 #include "flight/trainer.h"
 #include "flight/atthold.h"
+#include "flight/aal.h"
 #include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
@@ -836,27 +837,39 @@ void processRxModes(timeUs_t currentTimeUs)
         }
 #endif
 
+        // ADAPTIVE ATTITUDE LOCK comes last: any other attitude mode switch overrides it, which
+        // gives the pilot an immediate way out of it
         if (IS_RC_MODE_ACTIVE(BOXATTHOLD)) {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
             ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
+            DISABLE_FLIGHT_MODE(AAL_MODE);
         }
         else if (IS_RC_MODE_ACTIVE(BOXANGLE)) {
             ENABLE_FLIGHT_MODE(ANGLE_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+            DISABLE_FLIGHT_MODE(AAL_MODE);
         }
 #ifdef USE_ACRO_TRAINER
         else if (IS_RC_MODE_ACTIVE(BOXTRAINER)) {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
             ENABLE_FLIGHT_MODE(TRAINER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+            DISABLE_FLIGHT_MODE(AAL_MODE);
         }
 #endif
+        else if (IS_RC_MODE_ACTIVE(BOXAAL)) {
+            DISABLE_FLIGHT_MODE(ANGLE_MODE);
+            DISABLE_FLIGHT_MODE(TRAINER_MODE);
+            DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+            ENABLE_FLIGHT_MODE(AAL_MODE);
+        }
         else {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+            DISABLE_FLIGHT_MODE(AAL_MODE);
         }
     }
 
@@ -932,6 +945,9 @@ void processRxModes(timeUs_t currentTimeUs)
     // the release re-captures the current attitude instead of slewing back at max_rate.
     const bool safetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
     attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
+    // Same gating for ADAPTIVE ATTITUDE LOCK: preempted or bypassed, its state is discarded, and
+    // it starts again from the current attitude when it is back in charge
+    aalSetState(FLIGHT_MODE(AAL_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
 #endif // USE_ACC
 
     if (!IS_RC_MODE_ACTIVE(BOXPREARM) && ARMING_FLAG(WAS_ARMED_WITH_PREARM)) {

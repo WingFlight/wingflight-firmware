@@ -11,7 +11,7 @@ extern "C" {
 
 rcControlsConfig_t rcControlsConfig_System;
 uint8_t armingFlags;
-uint16_t flightModeFlags;
+uint32_t flightModeFlags;
 gyro_t gyro;
 uint8_t debugMode;
 uint8_t debugAxis;

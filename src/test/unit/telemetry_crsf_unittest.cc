@@ -284,6 +284,7 @@ TEST(TelemetryCrsfTest, TestFlightMode)
         { TRAINER_MODE, "TRAINER*" },
         { ANGLE_MODE, "ANGLE*" },
         { TRIM_CAPTURE_MODE, "TRIM CAPTURE*" },
+        { AAL_MODE, "AAL*" },
         { ATTHOLD_MODE, "ATT HOLD*" },
         { MANUAL_MODE, "MANUAL*" },
         { PASSTHROUGH_MODE, "PASSTHROUGH*" },
