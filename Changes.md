@@ -3,6 +3,18 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock no longer resists turns
+
+The DAMPED lock now holds bank and nose angle only, not heading. It held the
+full attitude before, so in a banked turn with the rudder centred it pushed
+rudder and elevator against the turn, up to its cap, for as long as the turn
+lasted (the turn adds error as fast as the leak removes it). Each loop the held
+attitude now takes on the aircraft's heading change, its twist about the earth
+vertical. A gust that only swings the heading is left to the gyro damping. On a
+near-vertical line the body roll axis is the earth vertical, so the release
+fades out between 60° and 80° of nose angle and roll stays held there. No
+setting, MSP or PG change (`flight/damped_lock.c`).
+
 ## DAMPED lock
 
 A light attitude lock on top of the DAMPED base mode, set per PID profile by
