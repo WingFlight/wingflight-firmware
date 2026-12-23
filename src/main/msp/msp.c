@@ -1502,7 +1502,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 4); // payload version -- 4 drops rate_default (RATE is the RATE switch)
+        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default (RATE is the RATE switch), 5 adds the DAMPED lock
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
@@ -1511,6 +1511,14 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
         sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
                          (baseModeRateSelected() ? BIT(1) : 0));
+        // Version 5: DAMPED lock (flight/damped_lock.c)
+        {
+            const dampedLockConfig_t *lock = dampedLockConfigs(getCurrentPidProfileIndex());
+            sbufWriteU8(dst, lock->strength);
+            sbufWriteU8(dst, lock->leak_time);
+            sbufWriteU8(dst, lock->deadband);
+            sbufWriteU8(dst, lock->relax_time);
+        }
         break;
     }
 
@@ -3685,6 +3693,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
         resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
+        resetDampedLockConfig(dampedLockConfigsMutable(getCurrentPidProfileIndex()));
         tuneAdvisorTuneChanged();
         break;
 
@@ -4969,11 +4978,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
-        // Exact length, so a GET-format payload is refused. Throws are clamped where
-        // they are used, the axis settings on load (pidLoadProfile()).
+        // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients) or 13
+        // with the DAMPED lock (version 5). Throws are clamped where they are used, the axis
+        // settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
-        // on the ground, not changed in flight.
-        if (dataSize != 9 || ARMING_FLAG(ARMED)) {
+        // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
+        if ((dataSize != 9 && dataSize != 13) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -4984,6 +4994,13 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
         for (int i = 0; i < 3; i++)
             axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
+        if (dataSize == 13) {
+            dampedLockConfig_t *lock = dampedLockConfigsMutable(getCurrentPidProfileIndex());
+            lock->strength = MIN(sbufReadU8(src), DAMPED_LOCK_MAX);
+            lock->leak_time = MAX(sbufReadU8(src), DAMPED_LOCK_LEAK_TIME_MIN);
+            lock->deadband = MIN(sbufReadU8(src), 100);
+            lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
+        }
         pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();
         break;

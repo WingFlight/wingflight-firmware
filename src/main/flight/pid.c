@@ -56,6 +56,7 @@
 #include "flight/trainer.h"
 #include "flight/leveling.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
 #include "flight/hold_engine.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
@@ -681,6 +682,7 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
 #ifdef USE_ACC
     levelingInit(pidProfile);
     attHoldInit(pidProfile);
+    dampedLockInit(dampedLockConfigs(getCurrentPidProfileIndex()));
 #endif
 #ifdef USE_ACRO_TRAINER
     acroTrainerInit(pidProfile);
@@ -720,6 +722,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
         memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
+        memcpy(dampedLockConfigsMutable(dstPidProfileIndex), dampedLockConfigs(srcPidProfileIndex), sizeof(dampedLockConfig_t));
     }
 }
 
@@ -1472,8 +1475,18 @@ static void pidApplyMode1(uint8_t axis)
     // a surface offset, not a rate command: it is added here outside the gains so the surface
     // stays trimmed while the control law reads a centred stick.
     const float trimSurface = atten * getTrimSurfaceOffset(axis);
+
+    // DAMPED lock: a capped surface correction towards a held attitude that slowly lets go, so
+    // the radio trim keeps the steady state. Attenuated like P and D, and only as far as the axis
+    // is flown on plain DAMPED: P's setpoint weight is 1 where RATE, leveling or a hold already
+    // closes the loop (see flight/damped_lock.c)
+    float lockSurface = 0;
+#ifdef USE_ACC
+    lockSurface = atten * dampedLockApply(axis, 1.0f - pWeight);
+#endif
+
     pid.data[axis].pidSum = pid.data[axis].P + pid.data[axis].I + pid.data[axis].D +
-                            pid.data[axis].F + pid.data[axis].B + trimSurface;
+                            pid.data[axis].F + pid.data[axis].B + trimSurface + lockSurface;
 }
 
 

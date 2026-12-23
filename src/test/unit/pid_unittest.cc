@@ -66,6 +66,10 @@ float attHoldApply(int, float pidSetpoint) { return pidSetpoint; }
 float attHoldIDecayScale(int) { return 1.0f; }
 bool mockAttHoldHolding = false;
 bool attHoldIsHolding(int) { return mockAttHoldHolding; }
+void dampedLockInit(const dampedLockConfig_t *) {}
+float mockDampedLockSurface = 0;
+float mockDampedLockWeight[3] = { -1, -1, -1 };
+float dampedLockApply(int axis, float weight) { mockDampedLockWeight[axis] = weight; return mockDampedLockSurface; }
 uint8_t getCurrentPidProfileIndex(void) { return 0; }
 void changePidProfile(uint8_t) {}
 } // extern "C"
@@ -798,6 +802,8 @@ class PIDDamperTest : public PIDTestBase {
     {
         gyro.gyroADCf[0] = 0;
         mockAttHoldHolding = false;
+        mockDampedLockSurface = 0;
+        mockDampedLockWeight[0] = mockDampedLockWeight[1] = mockDampedLockWeight[2] = -1;
         DISABLE_FLIGHT_MODE(ANGLE_MODE);
         DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         PIDTestBase::TearDown();
@@ -975,6 +981,27 @@ TEST_F(PIDDamperTest, BoostOnlyInRate)
     pidInit(mockPidProfile);
     roll(0, 0, 10);
     EXPECT_GT(fabsf(roll(0.5f, 0, 50)[0]), 1e-3f);
+}
+
+// The DAMPED lock's surface adds on top of the throw, at full weight in DAMPED; where P closes
+// the loop (RATE) its weight goes to 0 so it steps aside
+TEST_F(PIDDamperTest, DampedLockAddsSurfaceInDamped)
+{
+    setup(0, 0, 0);
+    const float base = roll(0.5f, 0, 10).back();
+    mockDampedLockSurface = -0.05f;
+    EXPECT_NEAR(roll(0.5f, 0, 10).back(), base - 0.05f, 1e-6f);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[FD_ROLL], 1.0f);
+
+    setup(0, 0, 100);
+    roll(0.5f, 0, 10);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[FD_ROLL], 0.0f);
+
+    // Leveling closes the loop on DAMPED too
+    setup(0, 0, 0);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    roll(0.5f, 0, 200);
+    EXPECT_NEAR(mockDampedLockWeight[FD_ROLL], 0.0f, 1e-6f);
 }
 
 class PIDBaseModeITest : public PIDTestBase {

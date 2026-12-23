@@ -1750,6 +1750,10 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[2]);
+        BLACKBOX_PRINT_HEADER_LINE("damped_lock", "%d,%d,%d,%d",           dampedLockConfigs(getCurrentPidProfileIndex())->strength,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->leak_time,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->deadband,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->relax_time);
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);

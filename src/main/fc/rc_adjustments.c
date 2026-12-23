@@ -46,6 +46,7 @@
 #include "flight/trainer.h"
 #include "flight/leveling.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
 #include "flight/tune_advisor.h"
 
 #include "io/beeper.h"
@@ -226,6 +227,8 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     // ADJUSTMENT_OSD_PROFILE above.
 
     ADJ_ENTRY(ATTHOLD_GAIN,                 0, 250),
+
+    ADJ_ENTRY(DAMPED_LOCK,                  0, DAMPED_LOCK_MAX),
 
     // ADJUSTMENT_SERVO_TRIM_ROLL/PITCH/YAW (89-91) intentionally have no entry --
     // reserved (servo trim adjustments removed).
