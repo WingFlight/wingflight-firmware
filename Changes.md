@@ -3,6 +3,89 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Bidirectional (4D) Throttle and Reverse Flight
+
+`throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and
+reverse below, for airframes with a reversible motor, usually on a tilting
+(thrust vector) mount (`fc/rc.c`, `flight/reverse_flight.c`). `NORMAL`, the
+default, leaves every existing setup unchanged.
+
+| Setting | Default | |
+|---|---|---|
+| `throttle_mode` | `NORMAL` | `BIDIRECTIONAL` for 4D |
+| `throttle_deadband` | 40 us | motor stopped this far each side of mid stick |
+| `throttle_reverse_hysteresis` | 50 % | of the deadband, past which the direction flips |
+| `throttle_reverse_limit` | 100 % | largest reverse thrust |
+| `reverse_motor_time` | 80 ms | lag of the ESC, motor and prop reversing |
+| `reverse_time_constant` | 400 ms | lag of the aircraft's speed |
+| `reverse_fade` | 15 % | thrust or speed over which a gyro correction fades in |
+| `reverse_motor_dwell` | 0 ms | rest at zero before the motor may reverse |
+| `reverse_roll_gyro`, `_pitch_`, `_yaw_` | `MOTION` | when that axis reverses, see below |
+| `reverse_roll_stick`, `_pitch_`, `_yaw_` | `OFF` | `ON`: the stick reverses with the gyro |
+| `reverse_vario_crossover` | 3.0 m/s | nose-first speed where the surfaces flip in a vertical line, 0 = off |
+| `reverse_vario_fade` | 1.5 m/s | fade either side of it |
+| `esc_neutral` | 0 | pulse for zero thrust (us), 0 = middle of `min_throttle`..`max_throttle` |
+
+- **The stick does not reverse; the gyro does.** The sticks move every surface
+  and the gimbal the same way in both directions and keep their throw through a
+  reversal. Only the gyro's correction reverses, and fades out while it could
+  have the wrong sign. `reverse_*_stick ON` reverses the stick on that axis too.
+- **When it reverses.** The thrust vector loop follows the estimated real thrust.
+  A surface with `MOTION` follows the estimated direction of flight: its gyro is
+  off from the thrust reversal until the aircraft flies the other way. `THRUST`
+  is for an actuator that follows the thrust (in the prop wash, or a rudder
+  linked to the gimbal; drive that servo from the surface's stabilized input
+  only), `NONE` for one that never reverses (differential thrust). In a vertical
+  line without prop wash the vario decides instead of the estimate. A surface's
+  gyro never reverses while the throttle has not been below neutral.
+- **Base modes.** In DAMPED the stick flies the throw in both directions. In RATE
+  the rate loop holds I through the handover and starts each leg from the trim it
+  last learned in that direction (cleared on the ground). MANUAL is the same
+  stick travel without the gyro, and with 4D it also drives the gimbal from the
+  stick (with THRUST VECTOR on; the TV loop's feedforward at the full-stick rate,
+  at least 30 % travel). PASSTHROUGH is unchanged.
+- **DAMPED lock.** Its correction reverses and fades with the gyro's.
+- **Prop hang** relax also detects the tail-up hang on reverse thrust. **Trim
+  Capture** in flight works only while flying forward (new reason 12 in
+  `MSP2_WING_TRIM_CAPTURE`).
+- **Motors.** A bidirectional motor's mixer output stays on the side of the
+  throttle and is zero while the throttle is, whatever differential thrust adds.
+- **Arming and safety.** Arming needs the throttle inside the deadband, every
+  motor on `motor_control_mode = BIDIR`, and an ARM switch: the sticks never arm
+  or disarm in this mode. Without an ARM mode range arming is refused with
+  `NO_ARM_SWITCH` (arming disable flag bit 14, the never-set `CMS_MENU` until
+  now). Failsafe is zero thrust; GPS rescue falls back to landing; RTH and LOITER
+  do not engage. No auto-disarm in the deadband once airborne.
+- `rcCommand[THROTTLE]` and the throttle mixer inputs are signed in this mode;
+  `getThrottle()` stays the magnitude 0..1.
+
+**Bidirectional PWM/OneShot output, any throttle mode:** zero is now `esc_neutral`
+or the middle of `min_throttle`..`max_throttle`, not `min_command`, which a 3D ESC
+reads as full reverse. DShot is not affected. In SITL a bidirectional motor's
+`motor_speed` is the signed command -1..1, as `target.h` documents.
+
+New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026). Its version starts at 3:
+1 and 2 were used by test builds.
+
+MSP, payload version 1 each:
+
+- `MSP2_WING_REVERSE_FLIGHT_CONFIG` (0x5F42): the settings (21 bytes: U8 version,
+  U8 mode, U8 deadband, U8 hysteresis, U8 reverse limit, U16 motor time, U16 time
+  constant, U8 fade, U8 dwell, U16 vario crossover, U8 vario fade, U8 x3 gyro
+  mode, U8 stick mask, U16 `esc_neutral`, U8 mask of bidirectional motors), then
+  read only U16 throttle neutral and U8 motor count.
+- `MSP2_WING_SET_REVERSE_FLIGHT_CONFIG` (0x5F43): those 21 bytes. Refused while
+  armed. The motor mask applies after a reboot, `esc_neutral` at once.
+- `MSP2_WING_REVERSE_FLIGHT_STATUS` (0x5F44): U8 version, U8 enabled, U8 state,
+  S8 direction, U8 stick in deadband, U16 throttle channel, then S16 x1000 stick
+  thrust, motor command, thrust estimate, speed estimate, gimbal factor and
+  surface factor.
+
+Blackbox: header line `reverse_flight` (mode, deadband, hysteresis, reverse limit,
+motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
+vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
+`REVERSE_FLIGHT`.
+
 ## DAMPED lock follows stick rotation immediately
 
 `src/main/flight/damped_lock.c` integrates filtered body rates and releases
@@ -214,6 +297,11 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
   feedforward alone gives the throw at the full-stick rate, and P and I only
   correct towards the commanded rate. Stored F values are kept and read as
   percent (the default 65 gives 65 %); values above 200 are clamped on load.
+- **Per axis.** `roll_rate_mode`, `pitch_rate_mode`, `yaw_rate_mode` (PID
+  profile, default `ON`): `OFF` keeps that axis DAMPED while the RATE switch is
+  on, e.g. a damped roll with rate on pitch and yaw. Leveling, holds and the
+  fades work per axis as they did. The tune advisor skips such an axis, and
+  Trim Capture is still refused while the RATE switch is on.
 - `rate_default` is removed: RATE is selected only by the RATE switch, and
   DAMPED is always the base mode when it is off. The Configurator and Lua
   clients now enter the RATE full-stick rate in °/s and convert to the stored
@@ -254,13 +342,15 @@ changed how far the surfaces moved. Now the base mode is **DAMPED**, and
 Ported from `feature/4d` (without reverse flight): the damper (P on the gyro
 only with `gyro_authority`), `iterm_stick_limit`, F down to 0, the prop-hang
 vario smoothing and yaw I relax, and the ATT HOLD lost-target handling. The
-damper's `p_setpoint_weight` is not a setting here: it follows the base mode.
+damper's `p_setpoint_weight` is not a setting here: it follows the base mode,
+which `rate_mode` below chooses per axis.
 
 | Setting | Scope | Range | Default |
 |---|---|---|---|
 | `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
 | `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
 | `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
+| `roll/pitch/yaw_rate_mode` | PID profile | OFF, ON | ON |
 | `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
 
 The default throws are the full-stick MANUAL travel of the default rates and F
@@ -271,25 +361,30 @@ MANUAL.
 
 **Storage.** New parameter group `PG_THROW_CONFIG` (1029, per rate profile);
 `PG_PID_AXIS_CONFIG` is 1028 (1027 on `feature/4d`, taken by
-`PG_SERVO_NAMES` here). `PG_BASE_MODE_CONFIG` (1030) was removed with
+`PG_SERVO_NAMES` here), version 2 with `rate_mode`: `gyro_authority` and
+`iterm_stick_limit` go back to their defaults once. `PG_BASE_MODE_CONFIG` (1030) was removed with
 `rate_default` and its ID is reserved. The rate simplification above bumps
 `PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting those
 settings. Blackbox header lines `throw`, `iterm_stick_limit`,
-`gyro_authority`; the DAMPED-era `base_mode` line (the old `rate_default`) is
+`gyro_authority`, `rate_mode`; the DAMPED-era `base_mode` line (the old `rate_default`) is
 gone.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 4, U8 x3
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 5, U8 x3
 `throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
 `iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
-RATE flown, 1 RATE selected).
+RATE flown, 1 RATE selected), then the four DAMPED lock bytes (version 5, see
+above), then U8 `rate_mode` of the current PID profile (bit 0 roll, 1 pitch,
+2 yaw), appended without a new payload version.
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (9 bytes), and is refused while armed: these settings
+version byte and status (14 bytes, 13 without `rate_mode`, or 9 without the lock
+too; what is left out is kept), and is refused while armed: these settings
 decide the base mode and MANUAL's travel. It writes the current rate and PID
 profile, so a client keeps the profile it read selected until it has written.
 `MSP_SET_PID_TUNING` clamps F to 0-200.
-`MSP_SET_RESET_CURR_PID` also resets `gyro_authority` and `iterm_stick_limit`.
+`MSP_SET_RESET_CURR_PID` also resets `gyro_authority`, `iterm_stick_limit` and
+`rate_mode`.
 The thrust vector loop is unchanged.
 
 ## In-Flight Trim Take-Over and Servo Trim Removal

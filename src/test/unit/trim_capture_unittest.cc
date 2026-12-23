@@ -32,6 +32,7 @@ extern "C" {
 
 #include "flight/airborne.h"
 #include "flight/failsafe.h"
+#include "flight/reverse_flight.h"
 #include "flight/trim_capture.h"
 
 #include "config/config.h"
@@ -53,6 +54,8 @@ static bool passthroughSwitch;
 static bool airborne;
 static bool receiving;
 static bool failsafe;
+static bool reverseFlight;
+static bool surfacesForward;
 static uint32_t armingDisabled;
 static int eepromWrites;
 
@@ -71,6 +74,8 @@ bool failsafeIsActive(void) { return failsafe; }
 float rcOffsetDeflection(int, float offsetUs) { return offsetUs / 500.0f; }
 armingDisableFlags_e getArmingDisableFlags(void) { return (armingDisableFlags_e)armingDisabled; }
 void writeEEPROMDelayed(int) { eepromWrites++; }
+bool reverseFlightIsEnabled(void) { return reverseFlight; }
+bool reverseFlightSurfacesForward(void) { return surfacesForward; }
 }
 
 // The capture state is static in trim_capture.c and has no reset: every test starts from IDLE
@@ -93,6 +98,7 @@ protected:
         trimSwitch = manualSwitch = passthroughSwitch = false;
         airborne = receiving = true;
         failsafe = false;
+        reverseFlight = surfacesForward = false;
         armingDisabled = 0;
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
             trimCaptureConfigMutable()->offset[axis] = 0;
@@ -194,6 +200,38 @@ TEST_F(TrimCaptureTest, RefusedWhenNotAllowed)
         EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
     }
     EXPECT_EQ(0, eepromWrites);
+}
+
+// Bidirectional (4D) throttle: only while flying forward
+TEST_F(TrimCaptureTest, RefusedInReverseFlight)
+{
+    reverseFlight = true;
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_REVERSE, trimCaptureGetReason());
+
+    trimSwitch = false;
+    run(5000);
+    surfacesForward = true;
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+
+    // Reversing during the capture ends it
+    surfacesForward = false;
+    run(100);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_REVERSE, trimCaptureGetReason());
+
+    // The ground save is made disarmed, where the direction says nothing
+    trimSwitch = false;
+    run(1000);
+    armingFlags = 0;
+    airborne = false;
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
 }
 
 TEST_F(TrimCaptureTest, NoRequestWithoutLink)

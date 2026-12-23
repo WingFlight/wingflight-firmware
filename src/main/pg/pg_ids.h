@@ -184,7 +184,7 @@
 // 1024 was PG_SERVO_TRIMS (removed with the servo trim system) -- do not reuse
 #define PG_TRIM_CAPTURE_CONFIG       1031
 #define PG_FBUS_MUX_FPGA_CONFIG      1025
-// 1026 is taken by PG_REVERSE_FLIGHT_CONFIG on an open branch (feature/4d)
+#define PG_REVERSE_FLIGHT_CONFIG     1026
 #define PG_SERVO_NAMES               1027
 #define PG_PID_AXIS_CONFIG           1028   // 1027 on feature/4d, taken by PG_SERVO_NAMES here
 #define PG_THROW_CONFIG              1029

@@ -590,6 +590,9 @@ void tuneAdvisorUpdate(float dT)
     ta.accValid = ta.accValid && plainRateFlight();
     acc->throttle += getThrottle();
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+        // An axis kept DAMPED in RATE has no rate command to compare with: it reads as at rest
+        if (!pidRateAxis(axis))
+            continue;
         acc->setpoint[axis] += pd[axis].setPoint;
         acc->gyro[axis] += pd[axis].gyroRate;
         acc->iterm[axis] += pd[axis].I;

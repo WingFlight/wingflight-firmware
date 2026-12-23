@@ -31,6 +31,7 @@ uint8_t getCurrentControlRateProfileIndex(void) { return 0; }
 // Flight detection is tested in airborne_unittest.
 void airborneInit(void) {}
 void airborneUpdate(const float *) {}
+float tvPidGetFeedforward(int, float rate) { return feedforwardGain * rate; }
 }
 // Dummy variables.
 uint8_t armingFlags = 0;
@@ -211,4 +212,19 @@ TEST_F(ManualDeflectionTest, ThrowSetpointIsShapeAtFullRate)
     hold(1.0f, 0, 0);
     EXPECT_GT(getSetpointFullRate(0), 0);
     EXPECT_NEAR(getThrowSetpoint(0) * getStickThrow(0) / getSetpointFullRate(0), 0.5f, 1e-3f);
+}
+
+// MANUAL with bidirectional (4D) throttle: the gimbal gets the TV loop's own full-stick travel,
+// and at least 30 % when that is near nothing
+TEST_F(ManualDeflectionTest, GimbalFollowsTvFeedforward)
+{
+    hold(1.0f, 400, 0.002f);
+    EXPECT_NEAR(getTvManualDeflection(0), 0.8f, 1e-3f);
+    hold(-0.5f, 400, 0.002f);
+    EXPECT_NEAR(getTvManualDeflection(0), -0.4f, 1e-3f);
+    hold(1.0f, 400, 0);
+    EXPECT_NEAR(getTvManualDeflection(0), 0.3f, 1e-3f);
+    setThrow(50, 100);
+    hold(0.5f, 400, 0.002f);
+    EXPECT_NEAR(getTvManualDeflection(0), 0.8f * 0.125f, 1e-3f);
 }

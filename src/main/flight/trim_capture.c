@@ -40,6 +40,7 @@
 #include "flight/airborne.h"
 #include "flight/failsafe.h"
 #include "flight/mixer.h"
+#include "flight/reverse_flight.h"
 
 #include "pg/rx.h"
 #include "pg/trim_capture.h"
@@ -141,6 +142,10 @@ static trimCaptureReason_e flightBlock(void)
         return TRIM_CAPTURE_REASON_FAILSAFE;
     if (!trimModeActive())
         return TRIM_CAPTURE_REASON_MODE;
+    // Bidirectional (4D) throttle: the stick that trims reverse flight or a hang on the prop
+    // is not the trim of forward flight.
+    if (reverseFlightIsEnabled() && !reverseFlightSurfacesForward())
+        return TRIM_CAPTURE_REASON_REVERSE;
     return TRIM_CAPTURE_REASON_NONE;
 }
 

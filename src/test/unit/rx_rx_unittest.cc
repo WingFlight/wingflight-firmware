@@ -66,6 +66,8 @@ timeUs_t micros(void) { return nowUs; }
 timeMs_t millis(void) { return nowUs / 1000; }
 
 uint16_t getFailsafeThrottle(void) { return 1000; }
+bool isThrottleBidirectional(void) { return false; }
+uint16_t getThrottleNeutral(void) { return 1500; }
 uint16_t getFailsafeCenter(void) { return 1500; }
 
 void failsafeOnValidDataReceived(void) { validDataCount++; }

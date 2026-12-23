@@ -97,6 +97,7 @@
 #include "flight/tv_pid.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
+#include "flight/reverse_flight.h"
 #include "flight/servos.h"
 #include "flight/tune_advisor.h"
 #include "flight/base_mode.h"
@@ -138,6 +139,7 @@
 #include "pg/logic_condition.h"
 #include "pg/servo_name.h"
 #include "pg/trim_capture.h"
+#include "pg/reverse_flight.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
 #endif
@@ -1521,6 +1523,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, lock->deadband);
             sbufWriteU8(dst, lock->relax_time);
         }
+        // The axes the RATE switch applies to. Last and still version 5, as clients refuse a
+        // version they don't know but read past an extra byte.
+        uint8_t rateAxes = 0;
+        for (int i = 0; i < 3; i++)
+            rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
+        sbufWriteU8(dst, rateAxes);
         break;
     }
 
@@ -1536,6 +1544,63 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, srxl2escConfig()->motor2_channel); // 0 = off, 2..32
         break;
 #endif
+
+    case MSP2_WING_REVERSE_FLIGHT_CONFIG: {
+        // Settings, 21 bytes, the same as MSP2_WING_SET_REVERSE_FLIGHT_CONFIG takes: U8 payload
+        // version (1), U8 throttle_mode, U8 throttle_deadband, U8 throttle_reverse_hysteresis,
+        // U8 throttle_reverse_limit, U16 reverse_motor_time, U16 reverse_time_constant,
+        // U8 reverse_fade, U8 reverse_motor_dwell, U16 reverse_vario_crossover,
+        // U8 reverse_vario_fade, U8 x3 reverse_*_gyro (roll, pitch, yaw; reverseGyroMode_e),
+        // U8 reverse_*_stick mask (bit 0 roll, 1 pitch, 2 yaw), U16 esc_neutral (us, 0 = middle
+        // of the motor range), U8 motor control mode mask (bit n set = motor n+1 bidirectional).
+        // Then read only: U16 throttle channel value for zero thrust in bidirectional mode
+        // (follows rc_center / rc_min_throttle / rc_max_throttle), U8 motor count.
+        const reverseFlightConfig_t *cfg = reverseFlightConfig();
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, cfg->throttle_mode);
+        sbufWriteU8(dst, cfg->throttle_deadband);
+        sbufWriteU8(dst, cfg->throttle_reverse_hysteresis);
+        sbufWriteU8(dst, cfg->throttle_reverse_limit);
+        sbufWriteU16(dst, cfg->reverse_motor_time);
+        sbufWriteU16(dst, cfg->reverse_time_constant);
+        sbufWriteU8(dst, cfg->reverse_fade);
+        sbufWriteU8(dst, cfg->reverse_motor_dwell);
+        sbufWriteU16(dst, cfg->reverse_vario_crossover);
+        sbufWriteU8(dst, cfg->reverse_vario_fade);
+        for (int axis = 0; axis < 3; axis++) {
+            sbufWriteU8(dst, cfg->reverse_gyro[axis]);
+        }
+        sbufWriteU8(dst, reverseFlightConfigStickAxes(cfg));
+        sbufWriteU16(dst, cfg->esc_neutral);
+        uint8_t bidirMask = 0;
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            if (motorConfig()->dev.motorControlMode[i] == MOTOR_CONTROL_BIDIR) {
+                bidirMask |= BIT(i);
+            }
+        }
+        sbufWriteU8(dst, bidirMask);
+        sbufWriteU16(dst, getThrottleNeutral());
+        sbufWriteU8(dst, getMotorCount());
+        break;
+    }
+
+    case MSP2_WING_REVERSE_FLIGHT_STATUS:
+        // Payload version 1: U8 enabled, U8 state (reverseFlightState_e), S8 motor direction,
+        // U8 stick in deadband, U16 throttle channel (us), then S16 x1000: stick thrust, motor
+        // command, thrust estimate, speed estimate, gimbal factor, surface factor.
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, reverseFlightIsEnabled());
+        sbufWriteU8(dst, reverseFlightGetState());
+        sbufWriteS8(dst, reverseFlightGetDirection());
+        sbufWriteU8(dst, isThrottleBidirectional() && isThrottleOff());
+        sbufWriteU16(dst, lrintf(rcInput[THROTTLE]));
+        sbufWriteS16(dst, lrintf(getThrottleSigned() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetThrottle() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetThrustEstimate() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetSpeedEstimate() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetVectorFactor() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetSurfaceFactor() * 1000));
+        break;
 
 #ifdef USE_FBUS_MUX_FPGA
     case MSP2_WING_FBUS_MUX_CONFIG: {
@@ -4986,12 +5051,13 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
-        // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients) or 13
-        // with the DAMPED lock (version 5). Throws are clamped where they are used, the axis
+        // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
+        // with the DAMPED lock (version 5) or 14 with rate_mode too; what is left out
+        // keeps its value. Throws are clamped where they are used, the axis
         // settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
         // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
-        if ((dataSize != 9 && dataSize != 13) || ARMING_FLAG(ARMED)) {
+        if ((dataSize != 9 && dataSize != 13 && dataSize != 14) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -5002,12 +5068,17 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
         for (int i = 0; i < 3; i++)
             axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
-        if (dataSize == 13) {
+        if (dataSize >= 13) {
             dampedLockConfig_t *lock = dampedLockConfigsMutable(getCurrentPidProfileIndex());
             lock->strength = MIN(sbufReadU8(src), DAMPED_LOCK_MAX);
             lock->leak_time = MAX(sbufReadU8(src), DAMPED_LOCK_LEAK_TIME_MIN);
             lock->deadband = MIN(sbufReadU8(src), 100);
             lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
+        }
+        if (dataSize >= 14) {
+            const uint8_t rateAxes = sbufReadU8(src);
+            for (int i = 0; i < 3; i++)
+                axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
         }
         pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();
@@ -5039,6 +5110,40 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
     }
 #endif
+
+    case MSP2_WING_SET_REVERSE_FLIGHT_CONFIG: {
+        // The settings part of MSP2_WING_REVERSE_FLIGHT_CONFIG, version byte included. Not while
+        // armed: switching the throttle mode in flight would move the motor's zero point. The
+        // settings take effect with the EEPROM write that follows (activateConfig()), the motor
+        // control modes after a reboot (motor driver init). esc_neutral applies at once: the
+        // motor driver reads it on every write, so the ESC sees the new pulse while disarmed
+        // (the Configurator's neutral slider relies on that).
+        if (dataSize != 21 || sbufReadU8(src) != 1 || ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+        reverseFlightConfig_t *cfg = reverseFlightConfigMutable();
+        cfg->throttle_mode = MIN(sbufReadU8(src), THROTTLE_MODE_COUNT - 1);
+        cfg->throttle_deadband = MIN(sbufReadU8(src), THROTTLE_DEADBAND_MAX);
+        cfg->throttle_reverse_hysteresis = MIN(sbufReadU8(src), THROTTLE_REVERSE_HYSTERESIS_MAX);
+        cfg->throttle_reverse_limit = constrain(sbufReadU8(src), THROTTLE_REVERSE_LIMIT_MIN, 100);
+        cfg->reverse_motor_time = constrain(sbufReadU16(src), REVERSE_MOTOR_TIME_MIN, REVERSE_MOTOR_TIME_MAX);
+        cfg->reverse_time_constant = constrain(sbufReadU16(src), REVERSE_TIME_CONSTANT_MIN, REVERSE_TIME_CONSTANT_MAX);
+        cfg->reverse_fade = constrain(sbufReadU8(src), REVERSE_FADE_MIN, REVERSE_FADE_MAX);
+        cfg->reverse_motor_dwell = MIN(sbufReadU8(src), 250);
+        cfg->reverse_vario_crossover = MIN(sbufReadU16(src), REVERSE_VARIO_CROSSOVER_MAX);
+        cfg->reverse_vario_fade = constrain(sbufReadU8(src), REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX);
+        for (int axis = 0; axis < 3; axis++) {
+            cfg->reverse_gyro[axis] = MIN(sbufReadU8(src), REVERSE_GYRO_COUNT - 1);
+        }
+        reverseFlightConfigSetStickAxes(cfg, sbufReadU8(src) & REVERSE_AXES_MASK);
+        cfg->esc_neutral = MIN(sbufReadU16(src), ESC_NEUTRAL_MAX);
+        const uint8_t bidirMask = sbufReadU8(src);
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            motorConfigMutable()->dev.motorControlMode[i] =
+                (bidirMask & BIT(i)) ? MOTOR_CONTROL_BIDIR : MOTOR_CONTROL_UNIDIR;
+        }
+        break;
+    }
 
 #ifdef USE_FBUS_MUX_FPGA
     case MSP2_WING_SET_FBUS_MUX_CONFIG: {

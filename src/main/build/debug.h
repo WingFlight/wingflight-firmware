@@ -131,6 +131,7 @@ typedef enum {
     DEBUG_PROP_HANG,
     DEBUG_FBUS,
     DEBUG_DAMPED_LOCK,
+    DEBUG_REVERSE_FLIGHT,
     DEBUG_COUNT
 } debugType_e;
 

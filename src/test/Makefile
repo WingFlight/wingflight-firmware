@@ -436,6 +436,7 @@ pid_unittest_SRC :=  \
 		$(USER_DIR)/drivers/accgyro/gyro_sync.c \
 		$(USER_DIR)/fc/runtime_config.c \
 		$(USER_DIR)/flight/pid.c \
+		$(USER_DIR)/flight/reverse_flight.c \
 		$(USER_DIR)/flight/speed_atten.c \
 		$(USER_DIR)/pg/pid.c \
 		$(USER_DIR)/pg/pg.c \
@@ -468,6 +469,10 @@ servos_unittest_SRC := \
 
 servos_unittest_DEFINES := \
         USE_SBUS_OUTPUT=
+reverse_flight_unittest_SRC := \
+        $(USER_DIR)/build/debug.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/reverse_flight.c
 
 speed_atten_unittest_SRC := \
         $(USER_DIR)/common/filter.c \
@@ -629,6 +634,8 @@ base_mode_unittest_SRC := \
 
 flight_mixer_unittest_SRC :=  \
 		$(USER_DIR)/flight/mixer.c \
+		$(USER_DIR)/flight/reverse_flight.c \
+		$(USER_DIR)/build/debug.c \
 		$(USER_DIR)/pg/mixer.c \
 		$(USER_DIR)/common/curve.c \
 		$(USER_DIR)/common/maths.c \

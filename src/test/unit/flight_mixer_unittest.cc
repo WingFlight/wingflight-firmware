@@ -32,11 +32,15 @@ extern "C" {
 
 #include "pg/pg.h"
 #include "pg/mixer.h"
+#include "pg/motor.h"
+#include "pg/pg_ids.h"
+#include "pg/reverse_flight.h"
 
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
 #include "flight/mixer.h"
+#include "flight/reverse_flight.h"
 
 #include "rx/rx.h"
 
@@ -53,6 +57,7 @@ static float pidOut[3];
 static float tvPidOut[3];
 static float rcDeflection[4];
 static float manualDeflection[3];
+static float tvManualDeflection[3];
 static float throttle;
 static bool failsafeActive;
 static float failsafeThrottle;
@@ -61,9 +66,12 @@ static float wiggleAxis[3];
 static bool logicValue[16];
 static bool passthroughMode;
 static bool manualMode;
+static bool thrustVectorMode;
 static timeMs_t nowMs;
 
 extern "C" {
+PG_REGISTER(motorConfig_t, motorConfig, PG_MOTOR_CONFIG, 0);
+
 uint8_t armingFlags;
 uint16_t flightModeFlags;
 float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
@@ -75,7 +83,9 @@ float pidGetOutput(int axis) { return pidOut[axis]; }
 float tvPidGetOutput(int axis) { return tvPidOut[axis]; }
 float getRcDeflection(int axis) { return rcDeflection[axis]; }
 float getManualDeflection(int axis) { return manualDeflection[axis]; }
+float getTvManualDeflection(int axis) { return tvManualDeflection[axis]; }
 float getThrottle(void) { return throttle; }
+float getThrottleSigned(void) { return throttle; }
 float governorApply(float value) { return value; }
 
 bool failsafeIsActive(void) { return failsafeActive; }
@@ -91,7 +101,8 @@ bool logicConditionGetValue(int index) { return logicValue[index]; }
 
 bool IS_RC_MODE_ACTIVE(boxId_e box)
 {
-    return (box == BOXPASSTHROUGH && passthroughMode) || (box == BOXMANUAL && manualMode);
+    return (box == BOXPASSTHROUGH && passthroughMode) || (box == BOXMANUAL && manualMode) ||
+        (box == BOXTHRUSTVECTOR && thrustVectorMode);
 }
 }
 
@@ -104,6 +115,7 @@ class MixerTest : public ::testing::Test {
         memset(tvPidOut, 0, sizeof(tvPidOut));
         memset(rcDeflection, 0, sizeof(rcDeflection));
         memset(manualDeflection, 0, sizeof(manualDeflection));
+        memset(tvManualDeflection, 0, sizeof(tvManualDeflection));
         memset(rcCommand, 0, sizeof(rcCommand));
         memset(wiggleAxis, 0, sizeof(wiggleAxis));
         for (auto &v : logicValue) v = true;
@@ -113,6 +125,9 @@ class MixerTest : public ::testing::Test {
         wiggling = false;
         passthroughMode = false;
         manualMode = false;
+        thrustVectorMode = false;
+        const reverseFlightConfig_t normalThrottle = {};
+        reverseFlightInit(&normalThrottle);
         armingFlags = 0;
         flightModeFlags = 0;
         nowMs = 100000;
@@ -583,4 +598,104 @@ TEST_F(MixerTest, ValidateClampsRulesAndClearsUnusedOnes)
     // The defaults are untouched
     EXPECT_EQ(MIXER_OP_SET, mixerRules(0)->oper);
     EXPECT_EQ(1000, mixerRules(0)->weight);
+}
+
+
+/** Bidirectional (4D) throttle **/
+
+class MixerReverseFlightTest : public MixerTest {
+  protected:
+    void SetUp() override
+    {
+        MixerTest::SetUp();
+        reverseFlightConfig_t config = {};
+        config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+        config.throttle_deadband = 40;
+        config.throttle_reverse_hysteresis = 50;
+        config.throttle_reverse_limit = 100;
+        config.reverse_motor_time = 80;
+        config.reverse_time_constant = 400;
+        config.reverse_fade = 15;
+        reverseFlightInit(&config);
+        armingFlags = ARMED;
+        motorConfigMutable()->dev.motorControlMode[0] = MOTOR_CONTROL_BIDIR;
+        motorConfigMutable()->dev.motorControlMode[1] = MOTOR_CONTROL_BIDIR;
+    }
+    // Armed and airborne with this thrust command, long enough to settle
+    void fly(float thrust)
+    {
+        throttle = thrust;
+        for (int i = 0; i < 3000; i++) {
+            reverseFlightUpdate(thrust, true, true, 0.001f);
+        }
+        update();
+    }
+};
+
+TEST_F(MixerReverseFlightTest, ThrottleIsSigned)
+{
+    fly(0.6f);
+    EXPECT_FLOAT_EQ(0.6f, motor(0));
+    fly(-0.6f);
+    EXPECT_FLOAT_EQ(-0.6f, motor(0));
+    EXPECT_FALSE(mixerSaturated(MIXER_IN_STABILIZED_THROTTLE));
+    fly(0);
+    EXPECT_FLOAT_EQ(0.0f, motor(0));
+}
+
+TEST_F(MixerReverseFlightTest, DifferentialThrustStaysOnTheSideOfTheThrottle)
+{
+    rule(6, MIXER_OP_SET, MIXER_IN_STABILIZED_THROTTLE, MIXER_MOTOR_OFFSET + 0, 1000);
+    rule(7, MIXER_OP_ADD, MIXER_IN_STABILIZED_YAW, MIXER_MOTOR_OFFSET + 0, 1000);
+    rule(8, MIXER_OP_SET, MIXER_IN_STABILIZED_THROTTLE, MIXER_MOTOR_OFFSET + 1, 1000);
+    rule(9, MIXER_OP_ADD, MIXER_IN_STABILIZED_YAW, MIXER_MOTOR_OFFSET + 1, -1000);
+    mixerUpdateMapping();
+    pidOut[2] = 0.3f;
+
+    fly(-0.5f);
+    EXPECT_FLOAT_EQ(-0.2f, motor(0));
+    EXPECT_FLOAT_EQ(-0.8f, motor(1));
+    fly(-0.2f);
+    EXPECT_FLOAT_EQ(0.0f, motor(0));    // not through zero into forward
+    EXPECT_FLOAT_EQ(-0.5f, motor(1));
+    EXPECT_TRUE(pidAxisSaturated(2));
+    fly(0);
+    EXPECT_FLOAT_EQ(0.0f, motor(0));    // stopped with the throttle, whatever yaw asks for
+    EXPECT_FLOAT_EQ(0.0f, motor(1));
+}
+
+// The gimbal is the main control near the hover, so MANUAL drives it from the stick
+TEST_F(MixerReverseFlightTest, ManualDrivesTheGimbal)
+{
+    rule(7, MIXER_OP_SET, MIXER_IN_STABILIZED_TV_PITCH, mixerServoOutputIndex(6), 1000);
+    manualMode = true;
+    thrustVectorMode = true;
+    manualDeflection[1] = 0.4f;
+    tvManualDeflection[1] = 0.3f;
+    tvPidOut[1] = 0.9f;
+
+    for (float thrust : { 0.5f, -0.5f }) {
+        fly(thrust);
+        EXPECT_TRUE(mixerVectorBypassed());
+        EXPECT_FLOAT_EQ(0.4f, servo(2));    // the same way in both directions
+        EXPECT_FLOAT_EQ(0.3f, servo(6));
+    }
+
+    passthroughMode = true;
+    update();
+    EXPECT_FLOAT_EQ(0.0f, servo(6));
+}
+
+// With normal throttle MANUAL leaves the gimbal to the TV loop
+TEST_F(MixerTest, ManualKeepsTheThrustVectorLoopWithNormalThrottle)
+{
+    armingFlags = ARMED;
+    manualMode = true;
+    thrustVectorMode = true;
+    rule(7, MIXER_OP_SET, MIXER_IN_STABILIZED_TV_PITCH, mixerServoOutputIndex(6), 1000);
+    tvManualDeflection[1] = 0.3f;
+    tvPidOut[1] = 0.9f;
+    update();
+    EXPECT_FALSE(mixerVectorBypassed());
+    EXPECT_FLOAT_EQ(0.9f, servo(6));
 }

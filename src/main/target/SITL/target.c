@@ -94,6 +94,7 @@ const timerHardware_t timerHardware[SITL_TIMER_MOTOR_COUNT + SITL_TIMER_SERVO_CO
 
 #include "pg/rx.h"
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 
 #include "rx/rx.h"
 
@@ -719,8 +720,9 @@ static float pwmConvertToInternal(uint8_t mode, float throttle)
     float value = motorConfig()->mincommand;
 
     if (mode == MOTOR_CONTROL_BIDIR) {
-        if (throttle != 0)
-            value = scaleRangef(throttle, -1, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);
+        // Zero is esc_neutral or the middle of the range, as in drivers/pwm_output.c
+        value = reverseFlightBidirPulse(reverseFlightConfig()->esc_neutral, throttle,
+                                        motorConfig()->minthrottle, motorConfig()->maxthrottle);
     } else {
         if (throttle > 0)
             value = scaleRangef(throttle, 0, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);
@@ -743,6 +745,13 @@ static bool pwmEnableMotors(void)
 
 static void pwmWriteMotor(uint8_t index, uint8_t mode, float value)
 {
+    // The simulator gets 0..1, or -1..1 for a bidirectional (3D) motor (see
+    // refreshPwmPacket()). A bidirectional motor's pulse width would put zero
+    // thrust at the middle of the range, so send the command itself.
+    if (mode == MOTOR_CONTROL_BIDIR) {
+        motorsPwm[index] = lrintf(constrainf(value, -1, 1) * 1000);
+        return;
+    }
     motorsPwm[index] = pwmConvertToInternal(mode, value) - motorConfig()->mincommand;
 }
 
