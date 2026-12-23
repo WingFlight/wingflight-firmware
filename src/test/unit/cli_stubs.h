@@ -66,6 +66,7 @@ void pgResetFn_serialConfig(serialConfig_t *) {}
 timeMs_t millis(void) { return 0; }
 void systemReset(int) {}
 
+bool dampedLockChannelAvailable(int, uint8_t) { return true; }
 void adjustmentRangeReset(int) {}
 void analyzeModeActivationConditions(void) {}
 bool isModeActivationConditionConfigured(const modeActivationCondition_t *, const modeActivationCondition_t *) { return false; }

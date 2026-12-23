@@ -33,6 +33,7 @@ extern "C" {
 #include "io/gps.h"
 #include "fc/runtime_config.h"
 
+extern pidData_t pid;
 gpsSolutionData_t gpsSol;
 
 // IMU and altitude estimate, for prop-hang detection. rMat[2][0] is the nose-up component.
@@ -69,7 +70,12 @@ bool attHoldIsHolding(int) { return mockAttHoldHolding; }
 void dampedLockInit(const dampedLockConfig_t *) {}
 float mockDampedLockSurface = 0;
 float mockDampedLockWeight[3] = { -1, -1, -1 };
-float dampedLockApply(int axis, float weight) { mockDampedLockWeight[axis] = weight; return mockDampedLockSurface; }
+void dampedLockUpdate(const float *rate, bool damped, float release)
+{
+    mockDampedLockWeight[0] = rate && damped ? 1.0f - release : 0;
+    mockDampedLockWeight[1] = mockDampedLockWeight[2] = rate && damped ? 1.0f : 0;
+}
+float dampedLockApply(int) { return mockDampedLockSurface; }
 uint8_t getCurrentPidProfileIndex(void) { return 0; }
 void changePidProfile(uint8_t) {}
 } // extern "C"
@@ -124,6 +130,9 @@ class PIDTestBase : public ::testing::Test {
   public:
     // RATE base mode unless a test says otherwise: most tests here are of the rate loop
     void SetUp() override {
+        // Each test starts at power-on. Profile loads deliberately retain
+        // controller state, including filters from the previous manoeuvre.
+        pid = {};
         g_mock = &mock;
         pgResetAll();
         mockThrow = 0.5f;
@@ -580,6 +589,15 @@ class PIDPropHangTest : public PIDTestBase {
     }
 };
 
+TEST_F(PIDPropHangTest, HangReleasesOnlyRollLock)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    afterHang(100, 1.0f, 0);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[0], 0);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[1], 1);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[2], 1);
+}
+
 TEST_F(PIDPropHangTest, HangReleasesRollI)
 {
     // Off, roll I builds to hold the airframe against the torque
@@ -1002,6 +1020,19 @@ TEST_F(PIDDamperTest, DampedLockAddsSurfaceInDamped)
     ENABLE_FLIGHT_MODE(ANGLE_MODE);
     roll(0.5f, 0, 200);
     EXPECT_NEAR(mockDampedLockWeight[FD_ROLL], 0.0f, 1e-6f);
+}
+
+TEST_F(PIDDamperTest, LockYieldsOnAllAxesWhenAnotherModeIsActive)
+{
+    setup(0, 0, 0);
+    for (auto mode : { TRAINER_MODE, ATTHOLD_MODE, LOITER_MODE, RTH_MODE, FAILSAFE_MODE }) {
+        ENABLE_FLIGHT_MODE(mode);
+        roll(0, 0, 1);
+        for (float weight : mockDampedLockWeight) EXPECT_FLOAT_EQ(weight, 0);
+        DISABLE_FLIGHT_MODE(mode);
+        roll(0, 0, 1);
+        for (float weight : mockDampedLockWeight) EXPECT_FLOAT_EQ(weight, 1);
+    }
 }
 
 class PIDBaseModeITest : public PIDTestBase {

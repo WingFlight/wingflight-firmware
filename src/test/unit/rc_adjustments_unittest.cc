@@ -33,6 +33,8 @@ float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 static timeMs_t now;
 static int beeps;
 static int dirty;
+static int knob;
+void dampedLockSetKnob(int pulse) { knob = pulse; }
 
 // Pitch P lives in the PID profile, so it gets one value per profile here.
 static int pitchP[2];
@@ -222,4 +224,24 @@ TEST_F(StepAdjustmentTest, UnassignedValueChannelIsIgnored)
     settle();
     EXPECT_EQ(110, pitchP[0]);
     EXPECT_EQ(0, dirty);
+}
+
+TEST_F(StepAdjustmentTest, LockKnobIsLiveAndRejectsSwitches)
+{
+    adjustmentRange_t *range = adjustmentRangesMutable(0);
+    range->function = ADJUSTMENT_DAMPED_LOCK;
+    range->adjStep = 0;
+    setChannel(2012);
+    processRcAdjustments();
+    EXPECT_EQ(knob, 2012);
+    EXPECT_EQ(dirty, 0);
+    EXPECT_EQ(beeps, 0);
+
+    adjustmentRangesMutable(1)->function = ADJUSTMENT_PID_PROFILE;
+    processRcAdjustments();
+    EXPECT_EQ(knob, 1500);
+    adjustmentRangesMutable(1)->function = ADJUSTMENT_NONE;
+    modeActivationConditionsMutable(0)->range = { -50, 50 };
+    EXPECT_FALSE(dampedLockChannelAvailable(0, ADJ_CHANNEL));
+    modeActivationConditionsMutable(0)->range = { 0, 0 };
 }

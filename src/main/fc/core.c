@@ -933,8 +933,7 @@ void processRxModes(timeUs_t currentTimeUs)
     // the release re-captures the current attitude instead of slewing back at max_rate.
     const bool safetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
     attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
-    // The DAMPED lock steps aside by itself wherever another layer closes the loop (pid.c);
-    // only a bypass, where the surfaces follow the sticks and the attitude drifts, resets it
+    // Mode changes fade the lock in pid.c. A bypass clears it immediately.
     dampedLockSetState(!mixerStabilizationBypassed());
 #endif // USE_ACC
 

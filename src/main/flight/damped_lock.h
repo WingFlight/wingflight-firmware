@@ -26,14 +26,20 @@
 
 void dampedLockInit(const dampedLockConfig_t *config);
 
-// Call every PID loop: false while the stabilisation is bypassed (PASSTHROUGH, MANUAL), where
+// Called by processRxModes: false while the stabilisation is bypassed (PASSTHROUGH, MANUAL), where
 // the attitude drifts away from anything held; the lock starts again from the current attitude.
 void dampedLockSetState(bool enabled);
 
-// Call once per axis per PID loop, roll first (the shared work is done on the roll call). weight
-// is how far the axis is flown on plain DAMPED, 1 - P's setpoint weight: 0 where RATE, leveling
-// or a hold closes the loop, which lets the held attitude follow the aircraft on that axis.
-// Returns the lock's surface correction, in the PID output's units (1.0 = full travel).
-float dampedLockApply(int axis, float weight);
+// Once before summing any axis. Rates are filtered body gyro readings in deg/s, or NULL to reset.
+void dampedLockUpdate(const float rate[3], bool damped, float rollRelease);
+float dampedLockApply(int axis);
+
+typedef struct {
+    int32_t surface[3], error[3], authority[3], letGo[3];
+    uint16_t flags, strength;
+} dampedLockLog_t;
+
+void dampedLockGetLog(dampedLockLog_t *log);
+void dampedLockSetKnob(int pulse);
 
 ADJFUN_DECLARE(DAMPED_LOCK)

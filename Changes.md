@@ -3,6 +3,23 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock follows stick rotation immediately
+
+`src/main/flight/damped_lock.c` integrates filtered body rates and releases
+heading about the estimated vertical. Stick-driven rotation moves the
+reference in the same cycle. Existing error still leaks away. A persistent
+roll rate can sustain a correction. In `src/main/flight/pid.c` the lock
+fades over 0.3 s across modes and releases roll with prop-hang relax.
+
+- Adjustment 126 in `src/main/fc/rc_adjustments.c` now leaves profiles
+  unchanged. Its continuous mapping uses the full knob span with the
+  stored strength at centre, off at low and 100% at high. Review existing
+  assignments before use. Reserve one AUX channel separate from switches.
+- `MSP2_WING_EFFECTIVE_PID_GAINS` payload v4 appends a U8 live percentage
+  before ground scaling. Base-mode v5 and the saved settings are unchanged.
+- `blackbox_log_lock` enables optional field group 22 in
+  `src/main/blackbox/blackbox.c`. The strength includes ground scaling.
+
 ## DAMPED lock no longer resists turns
 
 The DAMPED lock now holds bank and nose angle only, not heading. It held the

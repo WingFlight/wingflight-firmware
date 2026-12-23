@@ -29,8 +29,6 @@
 #include "common/maths.h"
 #include "common/utils.h"
 
-#include "config/config.h"
-
 #include "flight/airborne.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
@@ -42,38 +40,11 @@
 // DAMPED lock: a light attitude lock on top of the DAMPED base mode, set by one value,
 // damped_lock (0 = off, plain DAMPED; higher = more lock).
 //
-// The stick, the throws and the radio trim drive the surfaces exactly as in DAMPED. On top, a
-// capped surface correction pulls the aircraft back towards a held attitude q_ref:
-//
-//   e      =  rotation_vector(conj(q_est) (x) q_ref)   body-frame error, shortest path
-//   e_i    <- e_i * (1 - k_i * dT)                     the held attitude lets go towards q_est
-//   u_i    =  s * a_i * w_i * CAP * tanh(GAIN * e_i / CAP)
-//
-// s is the strength (damped_lock / 100), scaling the gain and the cap together, so at 100 the
-// lock gives GAIN of surface travel per degree, easing into CAP. a_i is the per-axis stick
-// authority: 1 inside the deadband, falling to 0 at full stick as (1 - x)^2. w_i is how far the
-// axis is flown on plain DAMPED (pid.c): 0 where RATE, leveling or a hold closes the loop.
-// The held attitude lets go at k_i = 1 / leak_time + (1 - a_i * w_i) / relax_time: a centred
-// stick holds the attitude, a deflected stick (or another layer flying the axis) has the held
-// attitude follow the aircraft, and always, at any stick, it lets go with time constant leak_time.
-//
-// The leak is what keeps the radio trim in charge. A gust or a bump is resisted for the first
-// second or two. A steady disturbance, an out-of-trim surface or a trim click, is resisted at
-// first and then let go, so the drift still shows (slower) and the trim still fixes it, and in
-// steady flight the correction fades to zero: the surfaces sit at stick plus trim, with nothing
-// stored behind them. There is no integral anywhere.
-//
-// The held attitude is a quaternion and the error a body-frame rotation vector, so the lock
-// works the same at any attitude, inverted and knife-edge included, and per-axis letting go
-// never builds Euler angles.
-//
-// Heading is not held. Each loop the held attitude first takes on the aircraft's heading change
-// (its twist about the earth vertical), so the lock holds bank and nose angle only. Without this,
-// a banked turn with the rudder centred reads as an error that never goes away (the turn adds it
-// as fast as the leak removes it), and the lock would push rudder and elevator against every
-// turn. A gust that only swings the heading is left to the gyro damping. Near vertical flight the
-// body roll axis lines up with the earth vertical, so the heading release fades out there, and
-// roll stays held on a vertical line.
+// Store a body-frame rotation error, integrated from the same filtered gyro as the IMU.
+// The estimate supplies only the vertical for heading release. Accelerometer corrections
+// must not turn into surface commands. A steady angle error leaks away, but a continuing
+// rotation (for example from a trim offset) can maintain an error against that leak.
+#define DAMPED_LOCK_FADE_TIME 0.3f
 
 // The correction at damped_lock = 100: surface travel per degree of error, and the cap it eases
 // into (1.0 = full travel). Both scale with the strength.
@@ -104,25 +75,45 @@ enum {
 
 typedef struct {
     bool        enabled;
-    bool        holding;        // q_ref is valid
+    bool        holding;
+    float       profileStrength;
+    float       knob;           // -1..1, centre uses the current profile
     float       strength;       // 0..1
     float       leakRate;       // 1/s
     float       relaxRate;      // 1/s
     float       deadband;       // 0..1 stick
-    float       weight[3];      // last weight pid.c passed for each axis
+    float       modeWeight;     // fades independently of the rate PID
+    float       effective;      // includes the ground scale
     float       errorRad[3];    // body-frame error after letting go
     float       authority[3];   // stick authority times weight
     float       letGo[3];       // 1/s applied this loop
     float       surface[3];     // the correction
     uint8_t     flags[3];
-    quaternion  qRef;
 } dampedLockState_t;
 
 static FAST_DATA_ZERO_INIT dampedLockState_t lock;
 
+// Adjustment 126 is model-wide. Reapply its position on a profile switch
+// without ever writing the result back to either profile.
+static void applyKnob(void)
+{
+    lock.strength = lock.profileStrength + lock.knob *
+        (lock.knob < 0 ? lock.profileStrength : 1.0f - lock.profileStrength);
+}
+
+void dampedLockSetKnob(int pulse)
+{
+    if (pulse < 800 || pulse > 2200) {
+        return;
+    }
+    lock.knob = constrainf((pulse - constrain(pulse, 1490, 1510)) / 502.0f, -1, 1);
+    applyKnob();
+}
+
 INIT_CODE void dampedLockInit(const dampedLockConfig_t *config)
 {
-    lock.strength = MIN(config->strength, DAMPED_LOCK_MAX) / 100.0f;
+    lock.profileStrength = MIN(config->strength, DAMPED_LOCK_MAX) / 100.0f;
+    applyKnob();
     lock.leakRate = 10.0f / MAX(config->leak_time, DAMPED_LOCK_LEAK_TIME_MIN);
     lock.relaxRate = 100.0f / MAX(config->relax_time, DAMPED_LOCK_RELAX_TIME_MIN);
     lock.deadband = MIN(config->deadband, 100) / 100.0f;
@@ -130,18 +121,20 @@ INIT_CODE void dampedLockInit(const dampedLockConfig_t *config)
 
 int get_ADJUSTMENT_DAMPED_LOCK(void)
 {
-    return dampedLockConfigs(getCurrentPidProfileIndex())->strength;
+    return lrintf(lock.strength * 100);
 }
 
 void set_ADJUSTMENT_DAMPED_LOCK(int value)
 {
-    dampedLockConfigsMutable(getCurrentPidProfileIndex())->strength = constrain(value, 0, DAMPED_LOCK_MAX);
+    // Stepped adjustments last until the next profile load.
+    lock.knob = 0;
     lock.strength = constrain(value, 0, DAMPED_LOCK_MAX) / 100.0f;
 }
 
 static void dampedLockReset(void)
 {
     lock.holding = false;
+    lock.effective = 0;
 
     for (int i = 0; i < 3; i++) {
         lock.errorRad[i] = 0.0f;
@@ -209,41 +202,55 @@ STATIC_UNIT_TESTED void dampedLockRotationVectorToQuat(const float v[3], quatern
     quatNormalize(q);
 }
 
-// Have the held attitude take on the aircraft's heading change since the last loop: the twist
-// about the earth vertical of the earth-frame rotation from q_ref to q_est (swing-twist), scaled
-// by how far heading is released at this attitude
-STATIC_UNIT_TESTED void dampedLockFollowHeading(const quaternion *qEst, quaternion *qRef)
+static float verticalComponent(const float v[3], const float g[3])
 {
-    // Earth-frame vertical component of the body roll axis; 1 is nose straight up or down
-    const float noseVertical = fabsf(2.0f * (qEst->x * qEst->z - qEst->w * qEst->y));
-    const float release = constrainf((DAMPED_LOCK_HEADING_NONE - noseVertical) /
-                                     (DAMPED_LOCK_HEADING_NONE - DAMPED_LOCK_HEADING_FULL), 0.0f, 1.0f);
-    if (release <= 0.0f) {
+    return v[0] * g[0] + v[1] * g[1] + v[2] * g[2];
+}
+
+// Express the old error in the new body frame and move the reference by the
+// stick-flown share in the same cycle. Both increments are normalised below
+// in one operation: the two scalar normalisation factors cancel.
+static void followRotation(quaternion *error, const float rate[3], float dt,
+                           const float g[3], float release)
+{
+    float follow[3];
+    for (int i = 0; i < 3; i++) {
+        follow[i] = rate[i] * (1.0f - lock.authority[i]);
+    }
+
+    // Leave the vertical part to swing-twist release. Projection can introduce
+    // motion on another axis: never follow more than the actual non-heading turn.
+    const float heading = release * verticalComponent(rate, g);
+    const float stickHeading = release * verticalComponent(follow, g);
+    for (int i = 0; i < 3; i++) {
+        const float motion = rate[i] - heading * g[i];
+        follow[i] = constrainf(follow[i] - stickHeading * g[i], MIN(0.0f, motion), MAX(0.0f, motion));
+    }
+
+    const float k = DEGREES_TO_RADIANS(0.5f * dt);
+    quaternion inverse = { 1, -k * rate[0], -k * rate[1], -k * rate[2] };
+    quaternion ref = { 1, k * follow[0], k * follow[1], k * follow[2] };
+    quaternion tmp;
+    imuQuaternionMultiplication(&inverse, error, &tmp);
+    imuQuaternionMultiplication(&tmp, &ref, error);
+    quatNormalize(error);
+}
+
+static void releaseHeading(quaternion *error, const float g[3], float release)
+{
+    // Shortest twist of the inverse error about earth vertical in body axes.
+    const float z = -(g[0] * error->x + g[1] * error->y + g[2] * error->z);
+    if (release <= 0 || sq(error->w) + sq(z) <= sq(DAMPED_LOCK_SMALL_ANGLE)) {
         return;
     }
 
-    // d = q_est (x) conj(q_ref), the earth-frame rotation from the held attitude to the estimate
-    quaternion refConj = { .w = qRef->w, .x = -qRef->x, .y = -qRef->y, .z = -qRef->z };
-    quaternion d;
-    imuQuaternionMultiplication((quaternion *)qEst, &refConj, &d);
-
-    // Its twist about earth Z: (w, 0, 0, z) normalised, the short way round. Undefined for a
-    // half-turn swing.
-    if (d.w < 0.0f) {
-        d.w = -d.w;
-        d.z = -d.z;
-    }
-    const float norm = sqrtf(sq(d.w) + sq(d.z));
-    if (norm < DAMPED_LOCK_SMALL_ANGLE) {
-        return;
-    }
-
-    const float half = release * atan2f(d.z, d.w);
-    quaternion twist = { .w = cosf(half), .x = 0.0f, .y = 0.0f, .z = sinf(half) };
+    const float half = release * atan2f(error->w < 0 ? -z : z, fabsf(error->w));
+    const float sine = sinf(half);
+    quaternion twist = { cosf(half), sine * g[0], sine * g[1], sine * g[2] };
     quaternion out;
-    imuQuaternionMultiplication(&twist, qRef, &out);
-    *qRef = out;
-    quatNormalize(qRef);
+    imuQuaternionMultiplication(&twist, error, &out);
+    quatNormalize(&out);
+    *error = out;
 }
 
 // Lock authority for a stick deflection: 1 inside the deadband, 0 at full stick
@@ -256,32 +263,53 @@ STATIC_UNIT_TESTED float dampedLockAuthority(float deflection, float deadband)
     return sq(1.0f - x);
 }
 
-static void dampedLockUpdate(void)
+void dampedLockUpdate(const float rate[3], bool damped, float rollRelease)
 {
-    // Off, or no attitude to hold: keep nothing, so turning it up (an adjustment in flight)
-    // starts from the attitude at that moment
-    if (lock.strength <= 0.0f || !isAttitudeEstimateReady()) {
-        dampedLockReset();
+    const float *g = rMat[2];
+    if (!rate || !lock.enabled || lock.strength <= 0 || !isAttitudeEstimateReady() ||
+        !isfinitef(g[0]) || !isfinitef(g[1]) || !isfinitef(g[2])) {
+        if (lock.holding) {
+            dampedLockReset();
+        }
         return;
     }
 
-    quaternion qEst;
-    getQuaternion(&qEst);
-
+    const float dt = pidGetDT();
+    const bool valid = dt > 0 && dt <= 0.1f && isfinitef(dt) &&
+                       isfinitef(rate[0]) && isfinitef(rate[1]) && isfinitef(rate[2]);
+    const float target = damped ? 1.0f : 0.0f;
+    const bool airborne = isAirborne();
+    lock.effective = lock.strength * (airborne ? 1.0f : DAMPED_LOCK_GROUND_SCALE);
     if (!lock.holding) {
-        lock.qRef = qEst;
-        lock.holding = true;
+        lock.modeWeight = target;
+    } else if (valid) {
+        const float step = dt / DAMPED_LOCK_FADE_TIME;
+        lock.modeWeight += constrainf(target - lock.modeWeight, -step, step);
     }
 
-    const float dT = pidGetDT();
-    const bool airborne = isAirborne();
+    for (int i = 0; i < 3; i++) {
+        const float weight = lock.modeWeight * (i == FD_ROLL ? 1.0f - rollRelease : 1.0f);
+        lock.authority[i] = dampedLockAuthority(getDeflection(i), lock.deadband) * weight;
+    }
 
-    dampedLockFollowHeading(&qEst, &lock.qRef);
+    // Capture with zero error, even if the aircraft is already rotating.
+    if (!lock.holding) {
+        lock.holding = true;
+        for (int i = 0; i < 3; i++) {
+            lock.flags[i] = (airborne ? 0 : DAMPED_LOCK_FLAG_GROUND) |
+                            (pidAxisSaturated(i) ? DAMPED_LOCK_FLAG_SATURATED : 0);
+        }
+        return;
+    }
 
-    // Body-frame error from the estimate to the held attitude, shortest path
-    quaternion qEstConj = { .w = qEst.w, .x = -qEst.x, .y = -qEst.y, .z = -qEst.z };
+    const float release = constrainf((DAMPED_LOCK_HEADING_NONE - fabsf(g[0])) /
+                                     (DAMPED_LOCK_HEADING_NONE - DAMPED_LOCK_HEADING_FULL), 0.0f, 1.0f);
     quaternion qError;
-    imuQuaternionMultiplication(&qEstConj, &lock.qRef, &qError);
+    dampedLockRotationVectorToQuat(lock.errorRad, &qError);
+    if (valid) {
+        followRotation(&qError, rate, dt, g, release);
+    }
+    releaseHeading(&qError, g, release);
 
     if (qError.w < 0.0f) {
         qError.w = -qError.w;
@@ -298,7 +326,6 @@ static void dampedLockUpdate(void)
     // ground and while the mixer is saturated on that axis, where more correction is
     // unattainable and stored error would come back as a kick
     for (int i = 0; i < 3; i++) {
-        lock.authority[i] = dampedLockAuthority(getDeflection(i), lock.deadband) * lock.weight[i];
         lock.flags[i] = 0;
 
         float relax = 1.0f - lock.authority[i];
@@ -312,7 +339,9 @@ static void dampedLockUpdate(void)
         }
 
         lock.letGo[i] = lock.leakRate + relax * lock.relaxRate;
-        e[i] -= e[i] * MIN(lock.letGo[i] * dT, 1.0f);
+        if (valid) {
+            e[i] *= 1.0f - MIN(lock.letGo[i] * dt, 1.0f);
+        }
     }
 
     const float maxError = DEGREES_TO_RADIANS(DAMPED_LOCK_MAX_ERROR_DEG);
@@ -325,40 +354,37 @@ static void dampedLockUpdate(void)
         }
     }
 
-    // Move the held attitude to match: q_ref = q_est (x) q(e)
-    quaternion qKeep;
-    dampedLockRotationVectorToQuat(e, &qKeep);
-    imuQuaternionMultiplication(&qEst, &qKeep, &lock.qRef);
-    quatNormalize(&lock.qRef);
-
-    // Capped surface correction: linear at the gain for small errors, easing into the cap
-    const float strength = lock.strength * (airborne ? 1.0f : DAMPED_LOCK_GROUND_SCALE);
-
     for (int i = 0; i < 3; i++) {
         lock.errorRad[i] = e[i];
-        lock.surface[i] = strength * lock.authority[i] * DAMPED_LOCK_CAP_MAX *
+        lock.surface[i] = lock.effective * lock.authority[i] * DAMPED_LOCK_CAP_MAX *
                           tanhf(DAMPED_LOCK_GAIN_MAX * RADIANS_TO_DEGREES(e[i]) / DAMPED_LOCK_CAP_MAX);
     }
 }
 
-float dampedLockApply(int axis, float weight)
+// Same signed body axes and surface units as Wingflight axisP.
+void dampedLockGetLog(dampedLockLog_t *log)
 {
-    lock.weight[axis] = constrainf(weight, 0.0f, 1.0f);
-
-    if (!lock.enabled) {
-        return 0.0f;
+    log->flags = lock.holding ? BIT(5) : 0;
+    log->strength = lrintf(lock.effective * 1000);
+    for (int i = 0; i < 3; i++) {
+        log->surface[i] = lrintf(lock.surface[i] * 1000);
+        log->error[i] = lrintf(RADIANS_TO_DEGREES(lock.errorRad[i]) * 10);
+        log->authority[i] = lrintf(lock.authority[i] * 1000);
+        log->letGo[i] = lrintf(lock.letGo[i] * 100);
+        if (lock.flags[i] & DAMPED_LOCK_FLAG_CLAMPED) log->flags |= BIT(0);
+        if (lock.flags[i] & DAMPED_LOCK_FLAG_SATURATED) log->flags |= BIT(1 + i);
+        if (lock.flags[i] & DAMPED_LOCK_FLAG_GROUND) log->flags |= BIT(4);
     }
+}
 
-    if (axis == FD_ROLL) {
-        dampedLockUpdate();
-    }
-
+float dampedLockApply(int axis)
+{
     DEBUG_AXIS(DAMPED_LOCK, axis, 0, lrintf(lock.surface[axis] * 1000.0f));
     DEBUG_AXIS(DAMPED_LOCK, axis, 1, lrintf(constrainf(RADIANS_TO_DEGREES(lock.errorRad[axis]) * 10.0f, -32767.0f, 32767.0f)));
     DEBUG_AXIS(DAMPED_LOCK, axis, 2, lrintf(lock.authority[axis] * 1000.0f));
     DEBUG_AXIS(DAMPED_LOCK, axis, 3, lrintf(lock.letGo[axis] * 100.0f));
     DEBUG_AXIS(DAMPED_LOCK, axis, 4, lock.flags[axis]);
-    DEBUG_AXIS(DAMPED_LOCK, axis, 5, lrintf(lock.strength * 100.0f));
+    DEBUG_AXIS(DAMPED_LOCK, axis, 5, lrintf(lock.effective * 100.0f));
 
     return lock.surface[axis];
 }
