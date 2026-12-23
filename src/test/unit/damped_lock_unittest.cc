@@ -32,6 +32,7 @@ extern "C" {
 void dampedLockQuatToRotationVector(const quaternion *q, float v[3]);
 void dampedLockRotationVectorToQuat(const float v[3], quaternion *q);
 float dampedLockAuthority(float deflection, float deadband);
+void dampedLockFollowHeading(const quaternion *qEst, quaternion *qRef);
 }
 
 extern "C" {
@@ -108,6 +109,15 @@ class DampedLockTest : public ::testing::Test {
         dampedLockSetState(true);
         float out[3];
         step(out);
+    }
+
+    // Rotate the estimate about the earth vertical (a heading change), degrees
+    void turn(float yawDeg) {
+        const float v[3] = { 0, 0, DEGREES_TO_RADIANS(yawDeg) };
+        quaternion dq, out;
+        dampedLockRotationVectorToQuat(v, &dq);
+        imuQuaternionMultiplication(&dq, &qEst, &out);
+        qEst = out;
     }
 
     // Rotate the estimate by a body-frame rotation vector, degrees
@@ -187,10 +197,15 @@ TEST_F(DampedLockTest, CapturesWithoutCorrection)
     }
 }
 
-// Each axis: a positive disturbance gives a negative correction, as a gyro damper would
+// Each axis: a positive disturbance gives a negative correction, as a gyro damper would. Yaw is
+// checked in knife-edge, where a body yaw disturbance is not a heading change.
 TEST_F(DampedLockTest, OpposesDisturbanceOnEachAxis)
 {
     for (int axis = 0; axis < 3; axis++) {
+        qEst = { 1, 0, 0, 0 };
+        if (axis == FD_YAW) {
+            rotate(90, 0, 0);
+        }
         init();
         float d[3] = { 0, 0, 0 };
         d[axis] = 5.0f;
@@ -415,7 +430,7 @@ TEST_F(DampedLockTest, AdjustmentFromZeroCapturesCurrentAttitude)
     init();
     EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 0);
 
-    rotate(30, -10, 0);
+    rotate(30, 0, 0);
     float out[3];
     hold(10, out);
 
@@ -432,4 +447,72 @@ TEST_F(DampedLockTest, AdjustmentFromZeroCapturesCurrentAttitude)
 
     set_ADJUSTMENT_DAMPED_LOCK(250);
     EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), DAMPED_LOCK_MAX);
+}
+
+// A banked turn with the sticks centred is a heading change: nothing to correct, however long
+// the turn, where holding the heading would push rudder and elevator against it
+TEST_F(DampedLockTest, CoordinatedTurnNotResisted)
+{
+    rotate(45, 0, 0);
+    init();
+    float out[3];
+    for (int i = 0; i < 5000; i++) {
+        turn(0.02f);   // 20 deg/s
+        step(out);
+        for (int axis = 0; axis < 3; axis++) {
+            ASSERT_NEAR(out[axis], 0.0f, 1e-3f) << "loop " << i << " axis " << axis;
+        }
+    }
+
+    // Bank and nose angle are still held in the turn
+    rotate(5, 0, 0);
+    step(out);
+    EXPECT_NEAR(out[FD_ROLL], expectedSurface(1.0f, -5.0f), 2e-3f);
+}
+
+// Level, a gust that only swings the heading is left to the gyro damping
+TEST_F(DampedLockTest, HeadingGustReleased)
+{
+    rotate(0, 0, 5);
+    float out[3];
+    step(out);
+    for (int axis = 0; axis < 3; axis++) {
+        EXPECT_NEAR(out[axis], 0.0f, 1e-4f);
+    }
+}
+
+// On a vertical line the body roll axis is the earth vertical: roll stays held there
+TEST_F(DampedLockTest, VerticalKeepsRoll)
+{
+    rotate(0, 90, 0);
+    init();
+    rotate(5, 0, 0);
+    float out[3];
+    step(out);
+    EXPECT_NEAR(out[FD_ROLL], expectedSurface(1.0f, -5.0f), 2e-3f);
+}
+
+// The heading release fades between 60 and 80 degrees of nose angle
+TEST_F(DampedLockTest, HeadingReleaseFadesNearVertical)
+{
+    for (float pitch : { 30.0f, 70.0f, 85.0f }) {
+        qEst = { 1, 0, 0, 0 };
+        rotate(0, pitch, 0);
+        quaternion ref = qEst;
+        turn(2.0f);
+        dampedLockFollowHeading(&qEst, &ref);
+        // Heading left between the estimate and the held attitude, degrees
+        quaternion refConj = { ref.w, -ref.x, -ref.y, -ref.z };
+        quaternion d;
+        imuQuaternionMultiplication(&qEst, &refConj, &d);
+        const float left = RADIANS_TO_DEGREES(2.0f * atan2f(fabsf(d.z), fabsf(d.w)));
+        if (pitch < 60) {
+            EXPECT_NEAR(left, 0.0f, 1e-3f);
+        } else if (pitch > 80) {
+            EXPECT_NEAR(left, 2.0f, 1e-3f);
+        } else {
+            EXPECT_GT(left, 0.1f);
+            EXPECT_LT(left, 1.9f);
+        }
+    }
 }

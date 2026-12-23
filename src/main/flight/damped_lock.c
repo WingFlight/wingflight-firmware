@@ -66,6 +66,14 @@
 // The held attitude is a quaternion and the error a body-frame rotation vector, so the lock
 // works the same at any attitude, inverted and knife-edge included, and per-axis letting go
 // never builds Euler angles.
+//
+// Heading is not held. Each loop the held attitude first takes on the aircraft's heading change
+// (its twist about the earth vertical), so the lock holds bank and nose angle only. Without this,
+// a banked turn with the rudder centred reads as an error that never goes away (the turn adds it
+// as fast as the leak removes it), and the lock would push rudder and elevator against every
+// turn. A gust that only swings the heading is left to the gyro damping. Near vertical flight the
+// body roll axis lines up with the earth vertical, so the heading release fades out there, and
+// roll stays held on a vertical line.
 
 // The correction at damped_lock = 100: surface travel per degree of error, and the cap it eases
 // into (1.0 = full travel). Both scale with the strength.
@@ -82,6 +90,11 @@
 #define DAMPED_LOCK_MAX_ERROR_DEG 60.0f
 
 #define DAMPED_LOCK_SMALL_ANGLE  1e-6f
+
+// Heading release by how vertical the body roll axis is (sine of its angle to the horizon):
+// full below 60 degrees, none above 80
+#define DAMPED_LOCK_HEADING_FULL  0.866f
+#define DAMPED_LOCK_HEADING_NONE  0.985f
 
 enum {
     DAMPED_LOCK_FLAG_CLAMPED   = BIT(0),
@@ -196,6 +209,43 @@ STATIC_UNIT_TESTED void dampedLockRotationVectorToQuat(const float v[3], quatern
     quatNormalize(q);
 }
 
+// Have the held attitude take on the aircraft's heading change since the last loop: the twist
+// about the earth vertical of the earth-frame rotation from q_ref to q_est (swing-twist), scaled
+// by how far heading is released at this attitude
+STATIC_UNIT_TESTED void dampedLockFollowHeading(const quaternion *qEst, quaternion *qRef)
+{
+    // Earth-frame vertical component of the body roll axis; 1 is nose straight up or down
+    const float noseVertical = fabsf(2.0f * (qEst->x * qEst->z - qEst->w * qEst->y));
+    const float release = constrainf((DAMPED_LOCK_HEADING_NONE - noseVertical) /
+                                     (DAMPED_LOCK_HEADING_NONE - DAMPED_LOCK_HEADING_FULL), 0.0f, 1.0f);
+    if (release <= 0.0f) {
+        return;
+    }
+
+    // d = q_est (x) conj(q_ref), the earth-frame rotation from the held attitude to the estimate
+    quaternion refConj = { .w = qRef->w, .x = -qRef->x, .y = -qRef->y, .z = -qRef->z };
+    quaternion d;
+    imuQuaternionMultiplication((quaternion *)qEst, &refConj, &d);
+
+    // Its twist about earth Z: (w, 0, 0, z) normalised, the short way round. Undefined for a
+    // half-turn swing.
+    if (d.w < 0.0f) {
+        d.w = -d.w;
+        d.z = -d.z;
+    }
+    const float norm = sqrtf(sq(d.w) + sq(d.z));
+    if (norm < DAMPED_LOCK_SMALL_ANGLE) {
+        return;
+    }
+
+    const float half = release * atan2f(d.z, d.w);
+    quaternion twist = { .w = cosf(half), .x = 0.0f, .y = 0.0f, .z = sinf(half) };
+    quaternion out;
+    imuQuaternionMultiplication(&twist, qRef, &out);
+    *qRef = out;
+    quatNormalize(qRef);
+}
+
 // Lock authority for a stick deflection: 1 inside the deadband, 0 at full stick
 STATIC_UNIT_TESTED float dampedLockAuthority(float deflection, float deadband)
 {
@@ -225,6 +275,8 @@ static void dampedLockUpdate(void)
 
     const float dT = pidGetDT();
     const bool airborne = isAirborne();
+
+    dampedLockFollowHeading(&qEst, &lock.qRef);
 
     // Body-frame error from the estimate to the held attitude, shortest path
     quaternion qEstConj = { .w = qEst.w, .x = -qEst.x, .y = -qEst.y, .z = -qEst.z };
