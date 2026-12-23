@@ -371,12 +371,12 @@ gone.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 6, U8 x3
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 5, U8 x3
 `throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
 `iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
 RATE flown, 1 RATE selected), then the four DAMPED lock bytes (version 5, see
-above), then U8 `rate_mode` of the current PID profile (version 6; bit 0 roll,
-1 pitch, 2 yaw).
+above), then U8 `rate_mode` of the current PID profile (bit 0 roll, 1 pitch,
+2 yaw), appended without a new payload version.
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
 version byte and status (14 bytes, 13 without `rate_mode`, or 9 without the lock
 too; what is left out is kept), and is refused while armed: these settings

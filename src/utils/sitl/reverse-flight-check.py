@@ -320,8 +320,8 @@ def check_msp_rate_mode(msp):
     get = lambda: msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
     put = lambda payload: msp.query(MSP2_SET_BASE_MODE_CONFIG, payload, v2=True)
     cfg = get()
-    check("base mode reply: version 6, 16 bytes, RATE on every axis",
-          len(cfg) == 16 and cfg[0] == 6 and cfg[15] == 7, cfg.hex(" "))
+    check("base mode reply: version 5, 16 bytes, RATE on every axis",
+          len(cfg) == 16 and cfg[0] == 5 and cfg[15] == 7, cfg.hex(" "))
     lock = bytes([40, 25, 8, 15])
     ok = put(cfg[1:10] + lock + b"\x05")
     check("SET of 14 bytes takes the DAMPED lock and rate_mode",
