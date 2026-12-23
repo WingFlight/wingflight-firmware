@@ -633,6 +633,12 @@ uint32_t micros(void) {
     return micros64() & 0xFFFFFFFF;
 }
 
+// Serial RX timestamps its bytes with microsISR() (rx/crsf.c); SITL's clock is safe to
+// read from the TCP threads that deliver them (see the locking in micros64()).
+timeUs_t microsISR(void) {
+    return micros();
+}
+
 uint32_t millis(void) {
     return millis64() & 0xFFFFFFFF;
 }
