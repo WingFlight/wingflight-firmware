@@ -227,6 +227,7 @@ typedef enum {
 } adjustmentFunc_e;
 
 
+bool dampedLockChannelAvailable(int index, uint8_t channel);
 void adjustmentRangeInit(void);
 void adjustmentRangeReset(int index);
 

@@ -246,7 +246,7 @@ typedef struct {
     uint8_t  strength;      // Percent: 0 = off (plain DAMPED), 100 = the strongest lock
     uint8_t  leak_time;     // 0.1 s: the held attitude lets go towards the aircraft with this time constant
     uint8_t  deadband;      // Stick deflection, percent, inside which the lock has full authority
-    uint8_t  relax_time;    // 10 ms: time constant of the held attitude following the aircraft at full stick
+    uint8_t  relax_time;    // 10 ms units: extra decay of existing lock error at full stick
 } dampedLockConfig_t;
 
 PG_DECLARE_ARRAY(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs);

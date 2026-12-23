@@ -62,6 +62,8 @@
 #include "flight/failsafe.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
+#include "flight/damped_lock.h"
+#include "fc/rc_adjustments.h"
 #include "flight/tv_pid.h"
 #include "flight/imu.h"
 #include "flight/rpm_filter.h"
@@ -304,6 +306,21 @@ static const blackboxDeltaFieldDefinition_t blackboxMainFields[] =
     {"servo",       6, UNSIGNED, .Ipredict = PREDICT(1500),    .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB),  CONDITION(SERVO_7)},
     {"servo",       7, UNSIGNED, .Ipredict = PREDICT(1500),    .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB),  CONDITION(SERVO_8)},
 
+    {"lockU",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockU",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockU",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockFlags",  -1, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB),  .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(LOCK)},
+    {"lockStr",    -1, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB),  .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(LOCK)},
+
     {"debug",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
     {"debug",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
     {"debug",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
@@ -453,6 +470,7 @@ typedef struct blackboxMainState_s {
     int16_t motor[MAX_SUPPORTED_MOTORS];
     int16_t servo[BLACKBOX_SERVO_COUNT];
 
+    dampedLockLog_t lock;
     int32_t debug[DEBUG_VALUE_COUNT];
 
 } blackboxMainState_t;
@@ -681,6 +699,9 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
     case CONDITION(VBUS):
         return adcIsEnabled(ADC_VBUS) && isFieldEnabled(FIELD_SELECT(VBUS));
 
+    case CONDITION(LOCK):
+        return isFieldEnabled(FIELD_SELECT(LOCK));
+
     case CONDITION(DEBUG):
         return (debugMode != DEBUG_NONE);
 
@@ -883,6 +904,15 @@ static void writeIntraframe(void)
         for (int i = 0; i < servoCount; i++) {
             blackboxWriteSignedVB(blackboxCurrent->servo[i] - 1500);
         }
+    }
+
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.surface, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.error, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.authority, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.letGo, XYZ_AXIS_COUNT);
+        blackboxWriteUnsignedVB(blackboxCurrent->lock.flags);
+        blackboxWriteUnsignedVB(blackboxCurrent->lock.strength);
     }
 
     if (testBlackboxCondition(CONDITION(DEBUG))) {
@@ -1101,6 +1131,19 @@ static void writeInterframe(void)
     }
     if (isFieldEnabled(FIELD_SELECT(SERVO))) {
         blackboxWriteMainStateArrayUsingAveragePredictor(offsetof(blackboxMainState_t, servo), servoCount);
+    }
+
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        CALC_DELTAS(deltas, blackboxCurrent->lock.surface, blackboxPrev->lock.surface, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.error, blackboxPrev->lock.error, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.authority, blackboxPrev->lock.authority, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.letGo, blackboxPrev->lock.letGo, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        blackboxWriteSignedVB(blackboxCurrent->lock.flags - blackboxPrev->lock.flags);
+        blackboxWriteSignedVB(blackboxCurrent->lock.strength - blackboxPrev->lock.strength);
     }
 
     if (testBlackboxCondition(CONDITION(DEBUG))) {
@@ -1470,6 +1513,10 @@ static void loadMainState(timeUs_t currentTimeUs)
         blackboxCurrent->servo[i] = getServoOutput(i);
     }
 
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        dampedLockGetLog(&blackboxCurrent->lock);
+    }
+
     for (int i = 0; i < DEBUG_VALUE_COUNT; i++) {
         blackboxCurrent->debug[i] = debug[i];
     }
@@ -1596,6 +1643,18 @@ static bool sendFieldDefinition(char mainFrameChar, char deltaFrameChar, const v
 }
 
 #ifndef UNIT_TEST   // only used by the header writer, which unit tests leave out
+// One-based receiver channel, 0 when there is no continuous lock knob.
+static int lockKnobChannel(void)
+{
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        const adjustmentRange_t *range = adjustmentRanges(i);
+        if (range->function == ADJUSTMENT_DAMPED_LOCK && !range->adjStep && isAuxChannelValid(range->adjChannel)) {
+            return CONTROL_CHANNEL_COUNT + range->adjChannel + 1;
+        }
+    }
+    return 0;
+}
+
 // Buf must be at least FORMATTED_DATE_TIME_BUFSIZE
 static char *blackboxGetStartDateTime(char *buf)
 {
@@ -1750,10 +1809,11 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[2]);
-        BLACKBOX_PRINT_HEADER_LINE("damped_lock", "%d,%d,%d,%d",           dampedLockConfigs(getCurrentPidProfileIndex())->strength,
+        BLACKBOX_PRINT_HEADER_LINE("damped_lock", "%d,%d,%d,%d,%d",           dampedLockConfigs(getCurrentPidProfileIndex())->strength,
                                                                             dampedLockConfigs(getCurrentPidProfileIndex())->leak_time,
                                                                             dampedLockConfigs(getCurrentPidProfileIndex())->deadband,
-                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->relax_time);
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->relax_time,
+                                                                            lockKnobChannel());
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);

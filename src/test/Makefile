@@ -448,6 +448,7 @@ rc_adjustments_unittest_SRC := \
         $(USER_DIR)/common/crc.c \
         $(USER_DIR)/common/streambuf.c \
         $(USER_DIR)/fc/rc_adjustments.c \
+        $(USER_DIR)/pg/modes.c \
         $(USER_DIR)/pg/adjustments.c \
         $(USER_DIR)/pg/blackbox.c \
         $(USER_DIR)/pg/pg.c

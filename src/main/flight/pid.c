@@ -67,7 +67,7 @@
 
 #include "pid.h"
 
-static FAST_DATA_ZERO_INIT pidData_t pid;
+STATIC_UNIT_TESTED FAST_DATA_ZERO_INIT pidData_t pid;
 
 
 
@@ -1476,13 +1476,10 @@ static void pidApplyMode1(uint8_t axis)
     // stays trimmed while the control law reads a centred stick.
     const float trimSurface = atten * getTrimSurfaceOffset(axis);
 
-    // DAMPED lock: a capped surface correction towards a held attitude that slowly lets go, so
-    // the radio trim keeps the steady state. Attenuated like P and D, and only as far as the axis
-    // is flown on plain DAMPED: P's setpoint weight is 1 where RATE, leveling or a hold already
-    // closes the loop (see flight/damped_lock.c)
+    // The lock is a surface command outside master gain, with the same speed/throttle attenuation.
     float lockSurface = 0;
 #ifdef USE_ACC
-    lockSurface = atten * dampedLockApply(axis, 1.0f - pWeight);
+    lockSurface = atten * dampedLockApply(axis);
 #endif
 
     pid.data[axis].pidSum = pid.data[axis].P + pid.data[axis].I + pid.data[axis].D +
@@ -1512,6 +1509,15 @@ void pidController(const pidProfile_t *pidProfile, timeUs_t currentTimeUs)
 #ifdef USE_GPS
     DEBUG(GAIN_ATTEN, 3, MAX(gpsSol.speed3d, gpsSol.groundSpeed));
     DEBUG(GAIN_ATTEN, 4, STATE(GPS_FIX) ? 1 : 0);
+#endif
+
+#ifdef USE_ACC
+    // All axes use this cycle's mode and prop-hang release. Even an uncommanded
+    // yaw axis in a bank can oppose a leveling or navigation controller.
+    const bool damped = !FLIGHT_MODE(RATE_MODE | ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
+                                      LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+    const bool gyroActive = pid.pidMode != 0 && !gyroOverflowDetected();
+    dampedLockUpdate(gyroActive ? gyro.gyroADCf : NULL, damped, pid.propHangRelax);
 #endif
 
     // Apply PID for each axis. Only mode 0 (feedforward only, no gyro) and mode 1

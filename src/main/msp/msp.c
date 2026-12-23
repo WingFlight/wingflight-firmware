@@ -92,6 +92,7 @@
 #include "flight/mixer.h"
 #include "flight/logic_condition.h"
 #include "flight/pid.h"
+#include "flight/damped_lock.h"
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "flight/position.h"
@@ -1253,7 +1254,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         pidRuntimeGains_t runtimeGains;
         pidGetRuntimeGains(&runtimeGains);
 
-        sbufWriteU8(dst, 3); // payload version (3: GPS speed attenuation appended)
+        sbufWriteU8(dst, 4); // v4 appends the live lock strength
         sbufWriteU8(dst, currentPidProfile->pid_mode);
         sbufWriteU32(dst, runtimeGains.fwTpa);
 
@@ -1276,6 +1277,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU32(dst, runtimeGains.fwSpa);
         sbufWriteU16(dst, runtimeGains.fwSpaSpeed);
         sbufWriteU8(dst, runtimeGains.fwSpaEnabled);
+        sbufWriteU8(dst, get_ADJUSTMENT_DAMPED_LOCK());
         break;
     }
 
@@ -3411,7 +3413,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     case MSP_SET_ADJUSTMENT_RANGE:
         i = sbufReadU8(src);
         if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
-            adjustmentRange_t *adjRange = adjustmentRangesMutable(i);
+            adjustmentRange_t candidate = {0};
+            adjustmentRange_t *adjRange = &candidate;
             adjRange->function = sbufReadU8(src);
             adjRange->enaChannel = sbufReadU8(src);
             adjRange->enaRange.startStep = sbufReadU8(src);
@@ -3424,6 +3427,11 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             adjRange->adjMin = sbufReadU16(src);
             adjRange->adjMax = sbufReadU16(src);
             adjRange->adjStep = sbufReadU8(src);
+            if (adjRange->function == ADJUSTMENT_DAMPED_LOCK &&
+                !dampedLockChannelAvailable(i, adjRange->adjChannel)) {
+                return MSP_RESULT_ERROR;
+            }
+            *adjustmentRangesMutable(i) = candidate;
             adjustmentRangeReset(i);
         } else {
             return MSP_RESULT_ERROR;

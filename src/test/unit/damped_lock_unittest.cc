@@ -32,7 +32,7 @@ extern "C" {
 void dampedLockQuatToRotationVector(const quaternion *q, float v[3]);
 void dampedLockRotationVectorToQuat(const float v[3], quaternion *q);
 float dampedLockAuthority(float deflection, float deadband);
-void dampedLockFollowHeading(const quaternion *qEst, quaternion *qRef);
+float rMat[3][3];
 }
 
 extern "C" {
@@ -85,13 +85,14 @@ class DampedLockTest : public ::testing::Test {
   public:
     void SetUp() override {
         pgResetAll();
+        dampedLockSetKnob(1500);
         qEst = { 1, 0, 0, 0 };
         memset(stick, 0, sizeof(stick));
         memset(saturated, 0, sizeof(saturated));
         airborne = true;
         attitudeReady = true;
         loopDT = 0.001f;
-        weight = 1.0f;
+        damped = true;
 
         config = *dampedLockConfigs(0);
         config.strength = 100;
@@ -102,8 +103,9 @@ class DampedLockTest : public ::testing::Test {
         dampedLockSetState(false);
     }
 
-    // Start over on the current attitude, with one loop run so each axis has its weight
+    // Capture at the current attitude before injecting motion.
     void init(void) {
+        memset(rates, 0, sizeof(rates));
         dampedLockInit(&config);
         dampedLockSetState(false);
         dampedLockSetState(true);
@@ -113,6 +115,9 @@ class DampedLockTest : public ::testing::Test {
 
     // Rotate the estimate about the earth vertical (a heading change), degrees
     void turn(float yawDeg) {
+        for (int i = 0; i < 3; i++) {
+            rates[i] = rMat[2][i] * yawDeg / loopDT;
+        }
         const float v[3] = { 0, 0, DEGREES_TO_RADIANS(yawDeg) };
         quaternion dq, out;
         dampedLockRotationVectorToQuat(v, &dq);
@@ -125,26 +130,39 @@ class DampedLockTest : public ::testing::Test {
         const float v[3] = { DEGREES_TO_RADIANS(rollDeg), DEGREES_TO_RADIANS(pitchDeg), DEGREES_TO_RADIANS(yawDeg) };
         quaternion dq, out;
         dampedLockRotationVectorToQuat(v, &dq);
+        const float xyz[] = { dq.x, dq.y, dq.z };
+        // Invert the normalised first-order gyro increment for a finite test rotation.
+        for (int i = 0; i < 3; i++) {
+            rates[i] = RADIANS_TO_DEGREES(2 * xyz[i] / (dq.w * loopDT));
+        }
         imuQuaternionMultiplication(&qEst, &dq, &out);
         qEst = out;
     }
 
-    // One PID loop: all three axes, roll first. Returns the surface corrections.
+    // One PID loop. Update the estimated vertical independently of the gyro.
     void step(float out[3]) {
+        const quaternion q = qEst;
+        rMat[2][0] = 2 * (q.x*q.z - q.w*q.y);
+        rMat[2][1] = 2 * (q.y*q.z + q.w*q.x);
+        rMat[2][2] = 1 - 2 * (q.x*q.x + q.y*q.y);
+        dampedLockUpdate(rates, damped, release);
         for (int i = 0; i < 3; i++) {
-            out[i] = dampedLockApply(i, weight);
+            rates[i] = 0;
+            out[i] = dampedLockApply(i);
         }
     }
 
-    // Run ms loops with the attitude fixed; returns the last corrections
-    void hold(int ms, float out[3]) {
-        for (int i = 0; i < ms; i++) {
+    // Hold the current attitude for a number of PID cycles.
+    void hold(int cycles, float out[3]) {
+        for (int i = 0; i < cycles; i++) {
             step(out);
         }
     }
 
     dampedLockConfig_t config;
-    float weight;
+    bool damped;
+    float rates[3] = {};
+    float release = 0;
 };
 
 TEST_F(DampedLockTest, RotationVectorRoundTrip)
@@ -299,19 +317,71 @@ TEST_F(DampedLockTest, LeakTimeSetsLetGo)
 // trip each loop adds no gain of its own)
 TEST_F(DampedLockTest, LeakIndependentOfLoopRate)
 {
-    float result[2];
-    const float dts[2] = { 0.000125f, 0.002f };
-    for (int n = 0; n < 2; n++) {
-        loopDT = dts[n];
+    for (const float dt : { 0.003f, 0.001f, 0.000125f }) {
+        loopDT = dt;
         init();
-        rotate(5, 0, 0);
         float out[3];
-        hold(lrintf(3.0f / loopDT), out);
-        result[n] = out[FD_ROLL];
+        for (int i = 0; i < 10; i++) {
+            rates[0] = 0.5f / dt;
+            step(out);
+        }
+        const float initial = atanhf(out[0] / CAP) * CAP / GAIN;
+        const float expected = dt == 0.003f ? -4.972551f : dt == 0.001f ? -4.990811f : -4.998823f;
+        EXPECT_NEAR(initial, expected, 0.001f);
+        const int cycles = lrintf(3 / dt);
+        hold(cycles, out);
+        const float finalError = atanhf(out[0] / CAP) * CAP / GAIN;
+        EXPECT_NEAR(finalError / initial, pow(1.0 - dt / 3.0, cycles), 0.000368);
     }
-    // 3 s at the default 3 s leak time: e^-1
-    EXPECT_NEAR(result[0], expectedSurface(1.0f, -5.0f * expf(-1.0f)), 2e-3f);
-    EXPECT_NEAR(result[1], result[0], 2e-3f);
+}
+
+TEST_F(DampedLockTest, OnlyOvershootRemainsAfterRollingRelease)
+{
+    float rate = 0;
+    float out[3];
+    for (int i = 0; i <= 3200; i++) {
+        stick[0] = i < 100 ? i * 0.01f : i < 1100 ? 1 : i < 1200 ? (1200 - i) * 0.01f : 0;
+        rate += (200 * stick[0] - rate) * 0.01f;
+        rates[0] = rate;
+        step(out);
+        if (i == 1000) { EXPECT_FLOAT_EQ(out[0], 0); }
+        if (i == 1150) { EXPECT_NEAR(out[0], -0.00923f, 1e-4f); }
+        if (i == 1200) { EXPECT_NEAR(out[0], -0.18540f, 1e-4f); }
+        if (i == 1500) { EXPECT_NEAR(out[0], -0.29147f, 1e-4f); }
+        if (i == 3200) { EXPECT_NEAR(out[0], -0.25450f, 1e-4f); }
+    }
+}
+
+TEST_F(DampedLockTest, LiveProfileRetainsErrorUntilStrengthIsZero)
+{
+    float out[3];
+    rotate(5, 0, 0);
+    step(out);
+    const float before = out[0];
+    config.strength = 50;
+    dampedLockInit(&config);
+    step(out);
+    EXPECT_NEAR(out[0], before / 2, 1e-4f);
+    dampedLockSetKnob(988);
+    step(out);
+    EXPECT_FLOAT_EQ(out[0], 0);
+    dampedLockSetKnob(1500);
+    rates[0] = 50;
+    step(out);
+    EXPECT_FLOAT_EQ(out[0], 0);
+}
+
+TEST_F(DampedLockTest, KnifeEdgeReleasesPitchAndKeepsYaw)
+{
+    rotate(90, 0, 0);
+    init();
+    float out[3];
+    rates[1] = 1000;
+    step(out);
+    EXPECT_NEAR(out[1], 0, 1e-6f);
+    rates[2] = 1000;
+    step(out);
+    EXPECT_NEAR(out[2], -0.03975f, 1e-5f);
 }
 
 // The stick flies the axis: no correction, and the held attitude follows the aircraft so the
@@ -337,7 +407,7 @@ TEST_F(DampedLockTest, StickTakesOver)
 // Where another loop closes the axis (RATE, leveling, ATT HOLD), pid.c passes weight 0
 TEST_F(DampedLockTest, StepsAsideAtWeightZero)
 {
-    weight = 0.0f;
+    damped = false;
     float out[3];
     step(out);
     rotate(10, 10, 10);
@@ -346,7 +416,7 @@ TEST_F(DampedLockTest, StepsAsideAtWeightZero)
         EXPECT_FLOAT_EQ(out[i], 0.0f);
     }
 
-    weight = 1.0f;
+    damped = true;
     hold(2, out);
     for (int i = 0; i < 3; i++) {
         EXPECT_NEAR(out[i], 0.0f, 1e-3f);
@@ -436,7 +506,7 @@ TEST_F(DampedLockTest, AdjustmentFromZeroCapturesCurrentAttitude)
 
     set_ADJUSTMENT_DAMPED_LOCK(60);
     EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 60);
-    EXPECT_EQ(dampedLockConfigs(0)->strength, 60);
+    EXPECT_EQ(dampedLockConfigs(0)->strength, 0);
     step(out);
     EXPECT_NEAR(out[FD_ROLL], 0.0f, 1e-4f);
     EXPECT_NEAR(out[FD_PITCH], 0.0f, 1e-4f);
@@ -498,21 +568,162 @@ TEST_F(DampedLockTest, HeadingReleaseFadesNearVertical)
     for (float pitch : { 30.0f, 70.0f, 85.0f }) {
         qEst = { 1, 0, 0, 0 };
         rotate(0, pitch, 0);
-        quaternion ref = qEst;
-        turn(2.0f);
-        dampedLockFollowHeading(&qEst, &ref);
-        // Heading left between the estimate and the held attitude, degrees
-        quaternion refConj = { ref.w, -ref.x, -ref.y, -ref.z };
-        quaternion d;
-        imuQuaternionMultiplication(&qEst, &refConj, &d);
-        const float left = RADIANS_TO_DEGREES(2.0f * atan2f(fabsf(d.z), fabsf(d.w)));
-        if (pitch < 60) {
-            EXPECT_NEAR(left, 0.0f, 1e-3f);
-        } else if (pitch > 80) {
-            EXPECT_NEAR(left, 2.0f, 1e-3f);
+        init();
+        float out[3];
+        for (int i = 0; i < 10; i++) {
+            rates[0] = 500;
+            step(out);
+        }
+        if (pitch == 70) {
+            EXPECT_NEAR(out[0], -0.051303f, 1e-5f);
+            EXPECT_NEAR(out[2], -0.053230f, 1e-5f);
+        } else if (pitch == 85) {
+            EXPECT_NEAR(out[0], -0.174592f, 1e-5f);
         } else {
-            EXPECT_GT(left, 0.1f);
-            EXPECT_LT(left, 1.9f);
+            EXPECT_LT(out[0], -0.1f);
         }
     }
+}
+
+TEST_F(DampedLockTest, EstimateCorrectionsDoNotFlyTheModel)
+{
+    float out[3];
+    rotate(9, 15, 3);
+    memset(rates, 0, sizeof(rates));
+    step(out);
+    for (float u : out) EXPECT_FLOAT_EQ(u, 0);
+}
+
+TEST_F(DampedLockTest, RollOnUplineAndPullInBank)
+{
+    for (int axis : { FD_ROLL, FD_PITCH }) {
+        for (float angle : { 10.f, 30.f, 45.f, 60.f, 70.f }) {
+            qEst = { 1, 0, 0, 0 };
+            rotate(axis == FD_PITCH ? angle : 0, axis == FD_ROLL ? angle : 0, 0);
+            init();
+            stick[axis] = 1;
+            float out[3];
+            for (int n = 0; n < (axis == FD_ROLL ? 1800 : 1000); n++) {
+                rotate(axis == FD_ROLL ? 0.2f : 0, axis == FD_PITCH ? (angle == 60 ? 0.1f : 0.15f) : 0, 0);
+                step(out);
+            }
+            stick[axis] = 0;
+            step(out);
+            for (float u : out) EXPECT_NEAR(u, 0, 0.01f) << axis << " at " << angle;
+        }
+    }
+}
+
+TEST_F(DampedLockTest, BankedTurnWithStick)
+{
+    rotate(45, 0, 0);
+    init();
+    float out[3];
+    for (int axis : { FD_PITCH, FD_YAW }) {
+        stick[axis] = 0.5f;
+        for (int n = 0; n < 30000; n++) {
+            rates[1] = rates[2] = 20 / sqrtf(2);
+            step(out);
+        }
+        stick[axis] = 0;
+        step(out);
+        for (float u : out) EXPECT_NEAR(u, 0, 1e-4f);
+    }
+}
+
+TEST_F(DampedLockTest, ShallowTurnWithBiasedVertical)
+{
+    rotate(0, -6.76f, 0);
+    rotate(25.63f, 0, 0);
+    init();
+    float out[3];
+    for (int n = 0; n < 60000; n++) {
+        rates[1] = 17.0423f * sinf(DEGREES_TO_RADIANS(20));
+        rates[2] = 17.0423f * cosf(DEGREES_TO_RADIANS(20));
+        step(out);
+    }
+    EXPECT_NEAR(out[0], 0.1980f, 0.001f);
+    EXPECT_NEAR(out[1], 0.1529f, 0.001f);
+    EXPECT_NEAR(out[2], -0.1072f, 0.001f);
+}
+
+TEST_F(DampedLockTest, FadeAndHangRelease)
+{
+    float out[3];
+    rotate(5, 0, 0);
+    step(out);
+    damped = false;
+    hold(150, out);
+    EXPECT_NEAR(out[0], -0.07f, 0.01f);
+    hold(151, out);
+    EXPECT_NEAR(out[0], 0, 1e-6f);
+    damped = true;
+    hold(301, out);
+    release = 1;
+    rotate(5, 5, 0);
+    step(out);
+    EXPECT_FLOAT_EQ(out[0], 0);
+    EXPECT_LT(out[1], -0.1f);
+}
+
+TEST_F(DampedLockTest, InvalidRateOrTimeSkipsIntegrationAndLeak)
+{
+    float out[3];
+    rotate(5, 0, 0);
+    step(out);
+    const float value = out[0];
+    rates[0] = NAN;
+    step(out);
+    EXPECT_NEAR(out[0], value, 1e-6f);
+    loopDT = 1;
+    rates[0] = 500;
+    step(out);
+    EXPECT_NEAR(out[0], value, 1e-6f);
+}
+
+TEST_F(DampedLockTest, KnobKeepsProfileAndTracksProfileChange)
+{
+    for (int strength : { 0, 40, 100 }) {
+        config.strength = strength;
+        dampedLockInit(&config);
+        for (int pulse : { 1490, 1500, 1510 }) {
+            dampedLockSetKnob(pulse);
+            EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength);
+        }
+        dampedLockSetKnob(988);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 0);
+        dampedLockSetKnob(1239);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength / 2);
+        dampedLockSetKnob(2012);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 100);
+        dampedLockSetKnob(1761);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 50 + strength / 2);
+        dampedLockSetKnob(0);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 50 + strength / 2);
+    }
+    config.strength = 40;
+    dampedLockInit(&config);
+    EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 70);
+}
+
+TEST_F(DampedLockTest, LogReportsGroundScaleSaturationAndReset)
+{
+    dampedLockLog_t log;
+    float out[3];
+    airborne = false;
+    saturated[1] = saturated[2] = true;
+    rotate(90, 0, 0);
+    step(out);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(log.flags, 1 + 4 + 8 + 16 + 32);
+    EXPECT_EQ(log.strength, 250);
+    EXPECT_EQ(log.surface[0], -75);
+    EXPECT_EQ(log.error[0], -600);
+    EXPECT_EQ(log.authority[0], 1000);
+    EXPECT_EQ(log.letGo[0], 533);
+    dampedLockSetState(false);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(log.flags, 0);
+    EXPECT_EQ(log.surface[0], 0);
+    EXPECT_EQ(log.strength, 0);
 }
