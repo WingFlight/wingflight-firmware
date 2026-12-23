@@ -24,10 +24,12 @@
 #include "flight/gps_nav.h"
 
 
-PG_REGISTER_WITH_RESET_TEMPLATE(gpsNavConfig_t, gpsNavConfig, PG_GPS_NAV, 1);
+PG_REGISTER_WITH_RESET_TEMPLATE(gpsNavConfig_t, gpsNavConfig, PG_GPS_NAV, 2);
 
 PG_RESET_TEMPLATE(gpsNavConfig_t, gpsNavConfig,
-    .loiterRadiusM = 100, // a 25 deg bank at 20 m/s turns on about an 85 m radius
+    // Held at the 25 deg bank limit up to about 15 m/s; a faster model flies the tightest circle
+    // the bank limit allows instead (about 87 m at 20 m/s), see updateGpsNav().
+    .loiterRadiusM = 50,
     .loiterDirection = NAV_LOITER_CW,
     .rthAltitudeM = 50,
     .minSats = 6,

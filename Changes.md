@@ -3,6 +3,20 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Loiter radius 50 m, widened to what the bank limit holds
+
+`nav_loiter_radius` now defaults to 50 m instead of 100 m (range still
+20-500 m, `nav_max_bank_angle` still 25°). The orbit at home after RTH uses
+the same radius. A circle tighter than the bank limit can hold at the current
+speed is no longer attempted: LOITER and RTH fly the larger of
+`nav_loiter_radius` and V² / (g · tan(`nav_max_bank_angle`)), so at 25° a 50 m
+circle holds up to about 15 m/s and a model at 20 m/s flies a steady circle of
+about 87 m. V is the peak ground speed, decaying at 0.05 m/s per second, so in
+wind the circle is sized for the downwind side. Raise the radius or the bank
+limit for a fast model. `PG_GPS_NAV` is bumped to version 2, so all `nav_*`
+settings reset to their defaults. No MSP or CLI change
+(`flight/gps_nav.c`, `pg/gps_nav.c`).
+
 ## Trim Capture reports why a request failed
 
 `MSP2_WING_TRIM_CAPTURE` (0x5F40) is payload version 2: one byte is appended,

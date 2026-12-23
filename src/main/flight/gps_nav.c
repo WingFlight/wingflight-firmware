@@ -68,6 +68,20 @@
 
 #define NAV_GRAVITY_CMSS            980.665f
 
+// The orbit radius actually flown is the larger of nav_loiter_radius and the tightest circle the
+// bank limit allows at the current speed, V^2 / (g * tan(max bank)). Asking for a tighter circle
+// than that doesn't fly a steady wider one: the aircraft saturates at the bank limit, the orbit
+// centre wanders, and the distance from the point swings widely, further out than the wider
+// circle would be. Widening keeps a steady circle centred on the point. At the 25 deg default a
+// 50 m radius holds up to about 15 m/s; at 20 m/s the circle is about 87 m.
+//
+// The speed used is the peak ground speed, decaying slowly. In wind the ground speed rises and
+// falls once per orbit, and the bank limit binds at the downwind (fastest) point, so the circle
+// is sized for that. The decay is slow enough to carry across a full orbit between downwind
+// passes, so the radius doesn't breathe every lap; after a real slow-down the circle shrinks by
+// well under a metre per second (about 0.4 m/s at 20 m/s and 25 deg).
+#define NAV_RADIUS_SPEED_DECAY_CMSS 5.0f    // 0.05 m/s per second
+
 // Dead reckoning. Every new GPS position with a good fix (navSampleGps()) records the position,
 // ground speed and course, plus the IMU heading at that moment. When the fix drops out -- a
 // satellite or two lost in a bank, a single 2D frame, a short serial gap -- position is carried
@@ -78,7 +92,7 @@
 // radio called "unavailable") for as long as the blip lasted.
 //
 // Ground speed includes the wind, and turning it with the heading isn't exact in a crosswind,
-// so the window is kept short: at 20 m/s on a 100 m loiter circle the error over 5 s is a few
+// so the window is kept short: at 20 m/s on a 90 m loiter circle the error over 5 s is a few
 // metres, well inside what the orbit guidance absorbs.
 #define NAV_DEAD_RECKONING_MS       5000
 
@@ -122,6 +136,7 @@ typedef struct {
     int32_t targetAltitudeCm;
     bool targetAltitudeSet;     // false until there was a real altitude estimate to hold (loiter)
     float bankDdeg;            // slew-limited bank command
+    float radiusSpeedCms;       // decaying peak ground speed that sizes the orbit (see above)
     timeMs_t lastUpdateMs;
 } navState_t;
 
@@ -306,6 +321,7 @@ static void navBegin(navTargetType_e targetType)
         nav.targetAltitudeCm = getEstimatedAltitudeCm();
     }
     nav.bankDdeg = 0;
+    nav.radiusSpeedCms = 0;
     nav.lastUpdateMs = nowMs;
     navAngle[AI_ROLL] = 0;
     navAngle[AI_PITCH] = 0;
@@ -415,7 +431,15 @@ void updateGpsNav(void)
     GPS_distance_cm_bearing(&pos.lat, &pos.lon, &nav.targetLat, &nav.targetLon, &distCm, &bearingCdeg);
 
     const int32_t bearingToTargetDdeg = bearingCdeg / 10; // decidegrees
-    const float radiusCm = MAX(gpsNavConfig()->loiterRadiusM, 1) * 100.0f;
+    const float speedCms = fmaxf(est.speedCms, NAV_MIN_TURN_SPEED_CMS);
+    const float maxBankDdeg = gpsNavConfig()->maxBankAngleDeg * 10.0f;
+
+    // Orbit radius: the set radius, or the tightest circle the bank limit can hold (see
+    // NAV_RADIUS_SPEED_DECAY_CMSS). The same radius serves the loiter point and the orbit at home.
+    nav.radiusSpeedCms = fmaxf(speedCms, nav.radiusSpeedCms - NAV_RADIUS_SPEED_DECAY_CMSS * fmaxf(dtS, 0.0f));
+    const float maxBankTan = tan_approx(DECIDEGREES_TO_RADIANS(maxBankDdeg));
+    const float minRadiusCm = nav.radiusSpeedCms * nav.radiusSpeedCms / (NAV_GRAVITY_CMSS * maxBankTan);
+    const float radiusCm = fmaxf(MAX(gpsNavConfig()->loiterRadiusM, 1) * 100.0f, minRadiusCm);
 
     // +1 orbits clockwise seen from above (target kept on the right, banking right), -1 anticlockwise.
     const float orbitSign = (gpsNavConfig()->loiterDirection == NAV_LOITER_CW) ? 1.0f : -1.0f;
@@ -437,13 +461,11 @@ void updateGpsNav(void)
     // away from the tangent. Outside the circle the field's curves widen with distance, so use
     // the larger of distance and radius. The P term then only corrects the residual error rather
     // than supplying the whole turn, so it stays off the bank limit on a flyable radius.
-    const float speedCms = fmaxf(est.speedCms, NAV_MIN_TURN_SPEED_CMS);
     const float curveRadiusCm = fmaxf((float)distCm, radiusCm);
     const float feedforwardDdeg = orbitSign * cos_approx(convergeRad)
         * RADIANS_TO_DEGREES(atan2_approx(speedCms * speedCms, NAV_GRAVITY_CMSS * curveRadiusCm)) * 10.0f;
 
     const float bearingKp = gpsNavConfig()->bearingKp / 100.0f;
-    const float maxBankDdeg = gpsNavConfig()->maxBankAngleDeg * 10.0f;
     const float bankTargetDdeg = constrainf(feedforwardDdeg + bearingKp * trackErrorDdeg, -maxBankDdeg, maxBankDdeg);
 
     nav.bankDdeg += constrainf(bankTargetDdeg - nav.bankDdeg, -maxStepDdeg, maxStepDdeg);
