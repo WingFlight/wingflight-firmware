@@ -49,6 +49,7 @@
 #include "drivers/accgyro/accgyro_spi_bmi160.h"
 #include "drivers/accgyro/accgyro_spi_bmi270.h"
 #include "drivers/accgyro/accgyro_spi_bmi323.h"
+#include "drivers/accgyro/accgyro_spi_bmi423.h"
 #include "drivers/accgyro/accgyro_spi_bmi088.h"
 #include "drivers/accgyro/accgyro_spi_icm20649.h"
 #include "drivers/accgyro/accgyro_spi_icm20689.h"
@@ -359,6 +360,9 @@ static gyroSpiDetectFn_t gyroSpiDetectFnTable[] = {
 #endif
 #ifdef USE_ACCGYRO_LSM6DSK320X
     lsm6dsk320xSpiDetect,
+#endif
+#ifdef USE_ACCGYRO_BMI423
+    bmi423SpiDetect,    // read-only, ahead of the BMI160/BMI270 probes that could misread its dummy bytes
 #endif
 #ifdef USE_ACCGYRO_BMI160
     bmi160Detect,

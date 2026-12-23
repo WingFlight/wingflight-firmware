@@ -210,7 +210,8 @@ typedef enum {
     BMI_088_SPI,
     LSM6DSK320X_SPI,
     ICM_40608_SPI,
-    IIM_42652_SPI
+    IIM_42652_SPI,
+    BMI_423_SPI
 } mpuSensor_e;
 
 typedef enum {

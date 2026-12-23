@@ -35,6 +35,36 @@ alignsensor_unittest_SRC := \
 		$(USER_DIR)/common/sensor_alignment.c \
 		$(USER_DIR)/common/maths.c
 
+accgyro_bmi423_unittest_SRC := \
+        $(USER_DIR)/drivers/accgyro/accgyro_spi_bmi423.c \
+        $(USER_DIR)/drivers/accgyro/gyro_sync.c
+
+accgyro_bmi423_unittest_DEFINES := \
+        USE_ACCGYRO_BMI423= \
+        USE_SPI_GYRO= \
+        USE_DMA=
+
+accgyro_bmi423_no_dma_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_no_dma_unittest_DEFINES := \
+        USE_ACCGYRO_BMI423= \
+        USE_SPI_GYRO=
+
+accgyro_bmi423_experimental_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_experimental_unittest_DEFINES := \
+        $(accgyro_bmi423_unittest_DEFINES) \
+        USE_GYRO_DLPF_EXPERIMENTAL=
+
+accgyro_bmi423_f7_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_f7_unittest_DEFINES := \
+        $(accgyro_bmi423_unittest_DEFINES) \
+        STM32F7=
+
 accgyro_lsm6dsk320x_unittest_SRC := \
         $(USER_DIR)/drivers/accgyro/accgyro_spi_lsm6dsk320x.c \
         $(USER_DIR)/drivers/accgyro/gyro_sync.c

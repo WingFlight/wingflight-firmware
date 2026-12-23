@@ -80,6 +80,21 @@ void gyroSetSampleRate(gyroDev_t *gyro)
             break;
 #endif
 
+#ifdef USE_ACCGYRO_BMI423
+        case BMI_423_SPI:
+            // 6.4 kHz is the highest ODR. The driver lowers the gyro ODR by mpuDividerDrops + 1,
+            // which gives the 3.2 kHz of the BMI270 on the slower MCUs.
+            gyroRateKHz = GYRO_RATE_6400_Hz;
+            accSampleRateHz = 800;
+#if defined(STM32F4) || defined(STM32F7) || defined(STM32G4)
+            gyroSampleRateHz = 3200;
+            gyroDivider = 2;
+#else
+            gyroSampleRateHz = 6400;
+#endif
+            break;
+#endif
+
 #ifdef USE_ACCGYRO_LSM6DSO
         case LSM6DSO_SPI:
             gyroRateKHz = GYRO_RATE_6664_Hz;
