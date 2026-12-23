@@ -3,6 +3,33 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock
+
+A light attitude lock on top of the DAMPED base mode, set per PID profile by
+one value: `damped_lock` (0-100, default 0). 0 is off, plain DAMPED; higher
+holds the attitude harder. The stick, throws and radio trim drive the surfaces
+exactly as in DAMPED. On top, a capped surface correction pulls the aircraft
+back to the attitude it was left at (at 100: 0.04 of travel per degree, easing
+into 0.30). The held attitude lets go over `damped_lock_leak_time` (0.1 s,
+default 30 = 3 s), so a gust is resisted but a steady offset is not: an
+out-of-trim surface still drifts and the radio trim still fixes it, and in
+steady flight the correction is zero. No integral. The stick fades the lock
+out past `damped_lock_deadband` (%, default 5) and the held attitude follows
+it over `damped_lock_relax_time` (10 ms, default 20). It steps aside on axes
+where RATE, leveling or ATT HOLD close the loop, is a quarter strength before
+takeoff, and is quaternion-based, so it works at any attitude.
+
+- New `PG_DAMPED_LOCK_CONFIG` (1032), one per PID profile, so no existing
+  setting resets.
+- Adjustment function 126 `DAMPED_LOCK` sets the strength in flight (0-100).
+  Turning it up from 0 holds the attitude at that moment.
+- `MSP2_WING_BASE_MODE_CONFIG` is payload version 5: U8 strength, leak time,
+  deadband and relax time are appended after the status byte.
+  `MSP2_WING_SET_BASE_MODE_CONFIG` takes 9 bytes as before or 13 with the lock.
+- Debug mode `DAMPED_LOCK`: 0 surface x1000, 1 error deg x10, 2 authority
+  x1000, 3 let-go rate x100, 4 flags (1 clamped, 2 saturated, 4 ground),
+  5 strength (`flight/damped_lock.c`).
+
 ## Loiter radius 50 m, widened to what the bank limit holds
 
 `nav_loiter_radius` now defaults to 50 m instead of 100 m (range still

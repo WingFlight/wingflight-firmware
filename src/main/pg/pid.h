@@ -236,5 +236,22 @@ PG_DECLARE_ARRAY(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs);
 
 void resetPidAxisConfig(pidAxisConfig_t *config);
 
+// DAMPED lock (flight/damped_lock.c), one per PID profile. Separate storage, like
+// pidAxisConfig_t, so adding it did not reset existing PID profiles.
+#define DAMPED_LOCK_MAX             100
+#define DAMPED_LOCK_LEAK_TIME_MIN   5
+#define DAMPED_LOCK_RELAX_TIME_MIN  1
+
+typedef struct {
+    uint8_t  strength;      // Percent: 0 = off (plain DAMPED), 100 = the strongest lock
+    uint8_t  leak_time;     // 0.1 s: the held attitude lets go towards the aircraft with this time constant
+    uint8_t  deadband;      // Stick deflection, percent, inside which the lock has full authority
+    uint8_t  relax_time;    // 10 ms: time constant of the held attitude following the aircraft at full stick
+} dampedLockConfig_t;
+
+PG_DECLARE_ARRAY(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs);
+
+void resetDampedLockConfig(dampedLockConfig_t *config);
+
 // Positive axis overrides use the SAFE-style range; zero preserves the legacy shared value.
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis);

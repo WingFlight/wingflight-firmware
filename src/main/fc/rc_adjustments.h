@@ -220,6 +220,9 @@ typedef enum {
     ADJUSTMENT_TV_ITERM_RELAX_PITCH          = 124,
     ADJUSTMENT_TV_ITERM_RELAX_YAW            = 125,
 
+    // DAMPED lock strength, percent (0 = off) -- flight/damped_lock.c
+    ADJUSTMENT_DAMPED_LOCK                   = 126,
+
     ADJUSTMENT_FUNCTION_COUNT
 } adjustmentFunc_e;
 

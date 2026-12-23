@@ -1124,6 +1124,14 @@ const clivalue_t valueTable[] = {
     { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
     { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
 
+    // DAMPED lock (flight/damped_lock.c): damped_lock 0 = off, higher = more lock. The held
+    // attitude lets go over damped_lock_leak_time (0.1 s) so the radio trim keeps the steady
+    // state, and follows the aircraft over damped_lock_relax_time (10 ms) at full stick.
+    { "damped_lock",                VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, DAMPED_LOCK_MAX }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, strength) },
+    { "damped_lock_leak_time",      VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { DAMPED_LOCK_LEAK_TIME_MIN, 250 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, leak_time) },
+    { "damped_lock_deadband",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, deadband) },
+    { "damped_lock_relax_time",     VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { DAMPED_LOCK_RELAX_TIME_MIN, 250 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, relax_time) },
+
     { "angle_level_strength",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_strength) },
     { "angle_level_limit",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_limit) },
     { "angle_level_damping",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, LEVEL_DAMPING_MAX }, PG_LEVEL_CONFIG, offsetof(levelConfig_t, damping) },
