@@ -3,7 +3,10 @@
 SITL smoke test: build output in, pass/fail out.
 
     make TARGET=SITL
-    python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf
+    python3 src/utils/sitl-smoke-test.py obj/main/wingflight_SITL.elf [--lock]
+
+With --lock, enable DAMPED lock at 100% and check that it still opposes a
+roll after the gyro rate returns to zero. The default run checks release at 0%.
 
 Runs the SITL executable in a fresh temporary directory and checks, in order:
 
@@ -284,7 +287,7 @@ def surfaces(outputs, msp, seconds=0.6, **sticks):
     return [s - CENTER for s in servos[:4]]
 
 
-def check_surfaces(msp, outputs, feed):
+def check_surfaces(msp, outputs, feed, lock):
     """Stage 5: the default AETR mixer and the rate loop, armed at zero throttle."""
     MIN_US = 20     # a clear deflection, well above any jitter
 
@@ -318,8 +321,19 @@ def check_surfaces(msp, outputs, feed):
                       "against the roll" % (s1, s2))
     log("PASS gyro: a right roll rate makes the ailerons counter it (S1 %+.0f us, S2 %+.0f us)" % (s1, s2))
 
+    # The level attitude feed stays fixed throughout. Only the gyro reports
+    # the roll, so an estimate-driven lock would miss it. On the ground
+    # the lock has a 25% scale and releases quickly.
+    s1, s2, _, _ = surfaces(outputs, msp, seconds=0.08, throttle=1000, aux1=1900)
+    if lock:
+        if s1 * roll_sign > -10 or s2 * roll_sign < 10:
+            raise Failure("no lock correction after roll: S1 %+.0f S2 %+.0f us" % (s1, s2))
+    elif max(abs(s1), abs(s2)) > 5:
+        raise Failure("residual correction with lock off: S1 %+.0f S2 %+.0f us" % (s1, s2))
+    log("PASS after roll stops: S1 %+.0f S2 %+.0f us" % (s1, s2))
 
-def run(elf, rundir):
+
+def run(elf, rundir, lock):
     # 1. first start writes the defaults and exits
     sitl = Sitl(elf, rundir, "1-first-start")
     rc = sitl.wait(30)
@@ -342,7 +356,10 @@ def run(elf, rundir):
             raise Failure("identity: variant %r board %r" % (variant, board))
         log("PASS MSP identity: %s, API %d.%d, board %s" % (variant.decode(), api[1], api[2], board.decode()))
 
-        out = cli(sock, ["aux 0 0 0 1700 2100 0 0", "save"])
+        commands = ["aux 0 0 0 1700 2100 0 0"]
+        if lock:
+            commands.append("set damped_lock = 100")
+        out = cli(sock, commands + ["save"])
         sock.close()
         rc = sitl.wait(15)
         if rc != 0:
@@ -377,7 +394,7 @@ def run(elf, rundir):
         log("PASS full throttle: motor 1 = %.3f, %d output packets of %d bytes"
             % (motors[0], outputs.count, len(outputs.latest)))
 
-        check_surfaces(msp, outputs, feed)
+        check_surfaces(msp, outputs, feed, lock)
 
         armed, flags = hold(msp, 1.0)
         motors = outputs.motors()
@@ -419,7 +436,7 @@ def run(elf, rundir):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--lock"]):
         print(__doc__)
         return 2
     elf = os.path.abspath(sys.argv[1])
@@ -428,7 +445,7 @@ def main():
         return 2
     rundir = tempfile.mkdtemp(prefix="wingflight-sitl-")
     try:
-        run(elf, rundir)
+        run(elf, rundir, "--lock" in sys.argv[2:])
     except Failure as e:
         log("FAIL %s" % e)
         for name in sorted(os.listdir(rundir)):

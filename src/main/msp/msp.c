@@ -92,6 +92,7 @@
 #include "flight/mixer.h"
 #include "flight/logic_condition.h"
 #include "flight/pid.h"
+#include "flight/damped_lock.h"
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "flight/position.h"
@@ -1255,7 +1256,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         pidRuntimeGains_t runtimeGains;
         pidGetRuntimeGains(&runtimeGains);
 
-        sbufWriteU8(dst, 3); // payload version (3: GPS speed attenuation appended)
+        sbufWriteU8(dst, 4); // v4 appends the live lock strength
         sbufWriteU8(dst, currentPidProfile->pid_mode);
         sbufWriteU32(dst, runtimeGains.fwTpa);
 
@@ -1278,6 +1279,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU32(dst, runtimeGains.fwSpa);
         sbufWriteU16(dst, runtimeGains.fwSpaSpeed);
         sbufWriteU8(dst, runtimeGains.fwSpaEnabled);
+        sbufWriteU8(dst, get_ADJUSTMENT_DAMPED_LOCK());
         break;
     }
 
@@ -1504,7 +1506,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 4); // payload version -- 4 drops rate_default (RATE is the RATE switch)
+        sbufWriteU8(dst, 6); // payload version -- 4 drops rate_default (RATE is the RATE switch), 5 adds the DAMPED lock, 6 rate_mode
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
@@ -1513,7 +1515,15 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
         sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
                          (baseModeRateSelected() ? BIT(1) : 0));
-        // After the status, so clients that don't know it still read the rest
+        // Version 5: DAMPED lock (flight/damped_lock.c)
+        {
+            const dampedLockConfig_t *lock = dampedLockConfigs(getCurrentPidProfileIndex());
+            sbufWriteU8(dst, lock->strength);
+            sbufWriteU8(dst, lock->leak_time);
+            sbufWriteU8(dst, lock->deadband);
+            sbufWriteU8(dst, lock->relax_time);
+        }
+        // Version 6: the axes the RATE switch applies to
         uint8_t rateAxes = 0;
         for (int i = 0; i < 3; i++)
             rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
@@ -3467,7 +3477,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     case MSP_SET_ADJUSTMENT_RANGE:
         i = sbufReadU8(src);
         if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
-            adjustmentRange_t *adjRange = adjustmentRangesMutable(i);
+            adjustmentRange_t candidate = {0};
+            adjustmentRange_t *adjRange = &candidate;
             adjRange->function = sbufReadU8(src);
             adjRange->enaChannel = sbufReadU8(src);
             adjRange->enaRange.startStep = sbufReadU8(src);
@@ -3480,6 +3491,11 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             adjRange->adjMin = sbufReadU16(src);
             adjRange->adjMax = sbufReadU16(src);
             adjRange->adjStep = sbufReadU8(src);
+            if (adjRange->function == ADJUSTMENT_DAMPED_LOCK &&
+                !dampedLockChannelAvailable(i, adjRange->adjChannel)) {
+                return MSP_RESULT_ERROR;
+            }
+            *adjustmentRangesMutable(i) = candidate;
             adjustmentRangeReset(i);
         } else {
             return MSP_RESULT_ERROR;
@@ -3749,6 +3765,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
         resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
+        resetDampedLockConfig(dampedLockConfigsMutable(getCurrentPidProfileIndex()));
         tuneAdvisorTuneChanged();
         break;
 
@@ -5033,12 +5050,13 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
-        // Exact length, so a GET-format payload (12 bytes) is refused; 9 bytes, from clients that
-        // don't know rate_mode, keep it. Throws are clamped where
-        // they are used, the axis settings on load (pidLoadProfile()).
+        // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
+        // with the DAMPED lock (version 5) or 14 with rate_mode too (version 6); what is left out
+        // keeps its value. Throws are clamped where they are used, the axis
+        // settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
-        // on the ground, not changed in flight.
-        if ((dataSize != 9 && dataSize != 10) || ARMING_FLAG(ARMED)) {
+        // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
+        if ((dataSize != 9 && dataSize != 13 && dataSize != 14) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -5049,7 +5067,14 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
         for (int i = 0; i < 3; i++)
             axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
-        if (dataSize == 10) {
+        if (dataSize >= 13) {
+            dampedLockConfig_t *lock = dampedLockConfigsMutable(getCurrentPidProfileIndex());
+            lock->strength = MIN(sbufReadU8(src), DAMPED_LOCK_MAX);
+            lock->leak_time = MAX(sbufReadU8(src), DAMPED_LOCK_LEAK_TIME_MIN);
+            lock->deadband = MIN(sbufReadU8(src), 100);
+            lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
+        }
+        if (dataSize >= 14) {
             const uint8_t rateAxes = sbufReadU8(src);
             for (int i = 0; i < 3; i++)
                 axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;

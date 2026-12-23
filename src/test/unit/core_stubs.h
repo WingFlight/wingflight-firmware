@@ -115,6 +115,7 @@ void writeEEPROMDelayed(int) {}
 
 // Wingflight-only callees of core.c
 void attHoldSetState(bool) {}
+void dampedLockSetState(bool) {}
 void trimCaptureUpdate(timeUs_t) {}
 float getAltitude(void) { return 0; }
 float getThrottle(void) { return 0; }

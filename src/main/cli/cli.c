@@ -910,6 +910,8 @@ static uint16_t getValueOffset(const clivalue_t *value)
             return value->offset + sizeof(propHangConfig_t) * getPidProfileIndexToUse();
         case PG_PID_AXIS_CONFIG:
             return value->offset + sizeof(pidAxisConfig_t) * getPidProfileIndexToUse();
+        case PG_DAMPED_LOCK_CONFIG:
+            return value->offset + sizeof(dampedLockConfig_t) * getPidProfileIndexToUse();
         default:
             return value->offset + sizeof(pidProfile_t) * getPidProfileIndexToUse();
         }
@@ -2418,8 +2420,9 @@ static void cliAdjustmentRange(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
-            adjustmentRange_t *ar = adjustmentRangesMutable(i);
+        if (i >= 0 && i < MAX_ADJUSTMENT_RANGE_COUNT) {
+            adjustmentRange_t candidate = {0};
+            adjustmentRange_t *ar = &candidate;
             uint8_t validArgumentCount = 0;
 
             ptr = nextArg(ptr);
@@ -2473,11 +2476,16 @@ static void cliAdjustmentRange(const char *cmdName, char *cmdline)
             }
 
             if (validArgumentCount != 12) {
-                memset(ar, 0, sizeof(adjustmentRange_t));
+                memset(adjustmentRangesMutable(i), 0, sizeof(adjustmentRange_t));
                 cliShowInvalidArgumentCountError(cmdName);
                 return;
             }
 
+            if (ar->function == ADJUSTMENT_DAMPED_LOCK && !dampedLockChannelAvailable(i, ar->adjChannel)) {
+                cliShowParseError(cmdName);
+                return;
+            }
+            *adjustmentRangesMutable(i) = candidate;
             adjustmentRangeReset(i);
 
             cliDumpPrintLinef(0, false, format,

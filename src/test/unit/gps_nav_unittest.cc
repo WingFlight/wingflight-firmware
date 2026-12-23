@@ -223,6 +223,78 @@ TEST_F(GpsNavLoiterTest, BankCommandIsSlewLimited)
     EXPECT_EQ(450, std::abs(rollAt(SIDES[0], NAV_LOITER_CW, opposite(SIDES[0].clockwise))));
 }
 
+// Orbit radius: the set radius, widened to the tightest circle the bank limit holds at speed.
+class GpsNavOrbitRadiusTest : public GpsNavLoiterTest {
+  protected:
+    void SetUp() override
+    {
+        GpsNavLoiterTest::SetUp();
+        gpsNavConfigMutable()->loiterRadiusM = 50;
+        gpsNavConfigMutable()->maxBankAngleDeg = 25;
+    }
+
+    // V^2 / (g * tan(25 deg)) in metres: 49.2 m at 15 m/s, 87.5 m at 20 m/s.
+    static double minRadiusM(double speedMs)
+    {
+        return speedMs * speedMs / (9.80665 * std::tan(25.0 * kPi / 180.0));
+    }
+
+    static int32_t southOf(double metres)
+    {
+        return -static_cast<int32_t>(std::lround(metres * UNITS_PER_METER));
+    }
+};
+
+TEST_F(GpsNavOrbitRadiusTest, DefaultsAre50mAnd25Degrees)
+{
+    pgResetAll();
+    EXPECT_EQ(50, gpsNavConfig()->loiterRadiusM);
+    EXPECT_EQ(25, gpsNavConfig()->maxBankAngleDeg);
+}
+
+TEST_F(GpsNavOrbitRadiusTest, SlowModelFliesTheSetRadius)
+{
+    // 15 m/s can hold 50 m inside 25 deg: on the 50 m circle, flying its tangent, the bank is just
+    // the curvature, with no outward correction.
+    gpsSol.groundSpeed = 1500;
+    EXPECT_NEAR(curvatureBankCdeg(15.0, 50), rollAt(southOf(50), 0, NAV_LOITER_CW, WEST), 60);
+}
+
+TEST_F(GpsNavOrbitRadiusTest, FastModelWidensToWhatTheBankLimitHolds)
+{
+    // 20 m/s needs about 39 deg for 50 m. The circle flown is the 87.5 m one 25 deg holds.
+    gpsSol.groundSpeed = 2000;
+    const double radiusM = minRadiusM(20.0);
+
+    // On that circle, flying its tangent: the bank for its curvature, which is the 25 deg limit.
+    EXPECT_NEAR(curvatureBankCdeg(20.0, radiusM), rollAt(southOf(radiusM), 0, NAV_LOITER_CW, WEST), 60);
+
+    // At 50 m it is inside the circle flown, so it turns outward (left) rather than banking hard
+    // right at the limit trying to hold 50 m.
+    EXPECT_LT(rollAt(southOf(50), 0, NAV_LOITER_CW, WEST), 0);
+}
+
+TEST_F(GpsNavOrbitRadiusTest, RadiusHoldsThroughTheSlowSideOfAWindyOrbit)
+{
+    // Downwind at 20 m/s, then 10 s later upwind at 15 m/s, 50 m south flying the tangent. Sized
+    // on the instantaneous 15 m/s this would be on the circle and bank right; the decaying peak
+    // (19.5 m/s, an 83 m circle) keeps it inside the circle, so it still turns outward.
+    gpsNavConfigMutable()->loiterDirection = NAV_LOITER_CW;
+    gpsSol.llh.lat = 0;
+    gpsSol.llh.lon = 0;
+    gpsSol.groundSpeed = 2000;
+    navLoiterStart();
+
+    gpsSol.llh.lat = southOf(minRadiusM(20.0));
+    gpsSol.groundCourse = WEST;
+    updateGpsNav();
+
+    gpsSol.llh.lat = southOf(50);
+    gpsSol.groundSpeed = 1500;
+    updateGpsNav();
+    EXPECT_LT(navAngle[AI_ROLL], 0);
+}
+
 // Altitude hold (regression tests for H-3, see Flight Dynamics tech reference, and for the gain
 // being applied in the wrong unit). Pitch in this codebase's convention is positive NOSE-DOWN,
 // same as attitude.raw[]/navAngle[] throughout (see gps_nav.c's own comment: bench-confirmed

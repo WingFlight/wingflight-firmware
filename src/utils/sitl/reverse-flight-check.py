@@ -320,12 +320,19 @@ def check_msp_rate_mode(msp):
     get = lambda: msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
     put = lambda payload: msp.query(MSP2_SET_BASE_MODE_CONFIG, payload, v2=True)
     cfg = get()
-    check("base mode reply: version 4, 12 bytes, RATE on every axis",
-          len(cfg) == 12 and cfg[0] == 4 and cfg[11] == 7, cfg.hex(" "))
-    ok = put(cfg[1:10] + b"\x05")
-    check("SET of 10 bytes takes rate_mode", ok is not None and get()[11] == 5)
+    check("base mode reply: version 6, 16 bytes, RATE on every axis",
+          len(cfg) == 16 and cfg[0] == 6 and cfg[15] == 7, cfg.hex(" "))
+    lock = bytes([40, 25, 8, 15])
+    ok = put(cfg[1:10] + lock + b"\x05")
+    check("SET of 14 bytes takes the DAMPED lock and rate_mode",
+          ok is not None and get()[11:] == lock + b"\x05", get().hex(" "))
+    ok = put(cfg[1:10] + cfg[11:15])
+    check("SET of 13 bytes takes the lock, keeps rate_mode",
+          ok is not None and get()[11:] == cfg[11:15] + b"\x05", get().hex(" "))
+    put(cfg[1:10] + lock + b"\x05")
     ok = put(cfg[1:10])
-    check("SET of 9 bytes keeps rate_mode", ok is not None and get()[11] == 5)
+    check("SET of 9 bytes keeps both", ok is not None and get()[11:] == lock + b"\x05", get().hex(" "))
+    check("SET refuses 10 bytes", put(cfg[1:10] + b"\x05") is None)
     check("SET refuses the reply's own length", put(cfg) is None)
     put(cfg[1:10] + cfg[11:])
     check("base mode settings restored", get()[:10] + get()[11:] == cfg[:10] + cfg[11:])
@@ -599,7 +606,7 @@ def do_test():
 
     # ---- pitch_rate_mode OFF: in RATE the pitch axis stays DAMPED, roll flies RATE ----
     cfg = msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
-    msp.query(MSP2_SET_BASE_MODE_CONFIG, cfg[1:10] + b"\x05", v2=True)
+    msp.query(MSP2_SET_BASE_MODE_CONFIG, cfg[1:10] + cfg[11:15] + b"\x05", v2=True)
     for _ in range(40):
         armed, flags = status(msp)
         if not flags:

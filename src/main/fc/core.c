@@ -80,6 +80,7 @@
 #include "flight/pid.h"
 #include "flight/trainer.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
 #include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
@@ -964,6 +965,8 @@ void processRxModes(timeUs_t currentTimeUs)
     // the release re-captures the current attitude instead of slewing back at max_rate.
     const bool safetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
     attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
+    // Mode changes fade the lock in pid.c. A bypass clears it immediately.
+    dampedLockSetState(!mixerStabilizationBypassed());
 #endif // USE_ACC
 
     if (!IS_RC_MODE_ACTIVE(BOXPREARM) && ARMING_FLAG(WAS_ARMED_WITH_PREARM)) {

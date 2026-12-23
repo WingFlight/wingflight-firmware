@@ -34,6 +34,7 @@ extern "C" {
 #include "fc/runtime_config.h"
 #include "flight/reverse_flight.h"
 
+extern pidData_t pid;
 gpsSolutionData_t gpsSol;
 
 // IMU and altitude estimate, for prop-hang detection. rMat[2][0] is the nose-up component.
@@ -67,6 +68,15 @@ float attHoldApply(int, float pidSetpoint) { return pidSetpoint; }
 float attHoldIDecayScale(int) { return 1.0f; }
 bool mockAttHoldHolding = false;
 bool attHoldIsHolding(int) { return mockAttHoldHolding; }
+void dampedLockInit(const dampedLockConfig_t *) {}
+float mockDampedLockSurface = 0;
+float mockDampedLockWeight[3] = { -1, -1, -1 };
+void dampedLockUpdate(const float *rate, bool damped, float release)
+{
+    mockDampedLockWeight[0] = rate && damped ? 1.0f - release : 0;
+    mockDampedLockWeight[1] = mockDampedLockWeight[2] = rate && damped ? 1.0f : 0;
+}
+float dampedLockApply(int) { return mockDampedLockSurface; }
 uint8_t getCurrentPidProfileIndex(void) { return 0; }
 void changePidProfile(uint8_t) {}
 } // extern "C"
@@ -123,6 +133,9 @@ class PIDTestBase : public ::testing::Test {
   public:
     // RATE base mode unless a test says otherwise: most tests here are of the rate loop
     void SetUp() override {
+        // Each test starts at power-on. Profile loads deliberately retain
+        // controller state, including filters from the previous manoeuvre.
+        pid = {};
         g_mock = &mock;
         pgResetAll();
         mockThrow = 0.5f;
@@ -579,6 +592,15 @@ class PIDPropHangTest : public PIDTestBase {
     }
 };
 
+TEST_F(PIDPropHangTest, HangReleasesOnlyRollLock)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    afterHang(100, 1.0f, 0);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[0], 0);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[1], 1);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[2], 1);
+}
+
 TEST_F(PIDPropHangTest, HangReleasesRollI)
 {
     // Off, roll I builds to hold the airframe against the torque
@@ -753,6 +775,7 @@ class PIDReverseFlightTest : public PIDTestBase {
         config.throttle_mode = THROTTLE_MODE_NORMAL;
         reverseFlightInit(&config);
         mockTrim = 0;
+        mockDampedLockSurface = 0;
         for (int axis = 0; axis < 3; axis++) {
             gyro.gyroADCf[axis] = 0;
         }
@@ -1291,6 +1314,38 @@ TEST_F(PIDReverseFlightTest, TrimSurfaceFollowsTheStick)
     EXPECT_NEAR(rollOutput(0, 0), -0.1f, 1e-6f);
 }
 
+// The DAMPED lock is a gyro correction: off in the handover, turned round in reverse, also with
+// reverse_*_stick ON, while the stick's throw and the trim stay where the stick puts them
+TEST_F(PIDReverseFlightTest, DampedLockReversesWithTheGyro)
+{
+    onlyRoll(0, 0);
+    mockTrim = 0.1f;
+    mockDampedLockSurface = -0.05f;
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f - 0.05f, 1e-6f);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f + 0.05f, 1e-6f);
+
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0, 0), -0.1f + 0.05f, 1e-6f);
+    mockDampedLockSurface = 0;
+}
+
 // DAMPED has no I, so a reversal there loads no learned trim, and the trims learned in RATE
 // survive it
 TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
@@ -1397,6 +1452,8 @@ class PIDDamperTest : public PIDTestBase {
     {
         gyro.gyroADCf[0] = 0;
         mockAttHoldHolding = false;
+        mockDampedLockSurface = 0;
+        mockDampedLockWeight[0] = mockDampedLockWeight[1] = mockDampedLockWeight[2] = -1;
         DISABLE_FLIGHT_MODE(ANGLE_MODE);
         DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         PIDTestBase::TearDown();
@@ -1633,6 +1690,40 @@ TEST_F(PIDDamperTest, BoostOnlyInRate)
     pidInit(mockPidProfile);
     roll(0, 0, 10);
     EXPECT_GT(fabsf(roll(0.5f, 0, 50)[0]), 1e-3f);
+}
+
+// The DAMPED lock's surface adds on top of the throw, at full weight in DAMPED; where P closes
+// the loop (RATE) its weight goes to 0 so it steps aside
+TEST_F(PIDDamperTest, DampedLockAddsSurfaceInDamped)
+{
+    setup(0, 0, 0);
+    const float base = roll(0.5f, 0, 10).back();
+    mockDampedLockSurface = -0.05f;
+    EXPECT_NEAR(roll(0.5f, 0, 10).back(), base - 0.05f, 1e-6f);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[FD_ROLL], 1.0f);
+
+    setup(0, 0, 100);
+    roll(0.5f, 0, 10);
+    EXPECT_FLOAT_EQ(mockDampedLockWeight[FD_ROLL], 0.0f);
+
+    // Leveling closes the loop on DAMPED too
+    setup(0, 0, 0);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    roll(0.5f, 0, 200);
+    EXPECT_NEAR(mockDampedLockWeight[FD_ROLL], 0.0f, 1e-6f);
+}
+
+TEST_F(PIDDamperTest, LockYieldsOnAllAxesWhenAnotherModeIsActive)
+{
+    setup(0, 0, 0);
+    for (auto mode : { TRAINER_MODE, ATTHOLD_MODE, LOITER_MODE, RTH_MODE, FAILSAFE_MODE }) {
+        ENABLE_FLIGHT_MODE(mode);
+        roll(0, 0, 1);
+        for (float weight : mockDampedLockWeight) EXPECT_FLOAT_EQ(weight, 0);
+        DISABLE_FLIGHT_MODE(mode);
+        roll(0, 0, 1);
+        for (float weight : mockDampedLockWeight) EXPECT_FLOAT_EQ(weight, 1);
+    }
 }
 
 class PIDBaseModeITest : public PIDTestBase {

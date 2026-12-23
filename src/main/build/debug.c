@@ -119,5 +119,6 @@ const char * const debugModeNames[DEBUG_COUNT] = {
     DEBUG_NAME(SNAP_RELAX),
     DEBUG_NAME(PROP_HANG),
     DEBUG_NAME(FBUS),
+    DEBUG_NAME(DAMPED_LOCK),
     DEBUG_NAME(REVERSE_FLIGHT),
 };

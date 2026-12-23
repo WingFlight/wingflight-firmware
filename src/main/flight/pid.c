@@ -56,6 +56,7 @@
 #include "flight/trainer.h"
 #include "flight/leveling.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
 #include "flight/hold_engine.h"
 #include "flight/position.h"
 #include "flight/reverse_flight.h"
@@ -67,7 +68,7 @@
 
 #include "pid.h"
 
-static FAST_DATA_ZERO_INIT pidData_t pid;
+STATIC_UNIT_TESTED FAST_DATA_ZERO_INIT pidData_t pid;
 
 
 
@@ -725,6 +726,7 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
 #ifdef USE_ACC
     levelingInit(pidProfile);
     attHoldInit(pidProfile);
+    dampedLockInit(dampedLockConfigs(getCurrentPidProfileIndex()));
 #endif
 #ifdef USE_ACRO_TRAINER
     acroTrainerInit(pidProfile);
@@ -764,6 +766,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(snapRelaxConfigsMutable(dstPidProfileIndex), snapRelaxConfigs(srcPidProfileIndex), sizeof(snapRelaxConfig_t));
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
         memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
+        memcpy(dampedLockConfigsMutable(dstPidProfileIndex), dampedLockConfigs(srcPidProfileIndex), sizeof(dampedLockConfig_t));
     }
 }
 
@@ -1602,8 +1605,15 @@ static void pidApplyMode1(uint8_t axis)
     // a surface offset, not a rate command: it is added here outside the gains so the surface
     // stays trimmed while the control law reads a centred stick.
     const float trimSurface = atten * getTrimSurfaceOffset(axis);
+
+    // The lock is a surface command outside master gain, with the same speed/throttle attenuation.
+    float lockSurface = 0;
+#ifdef USE_ACC
+    lockSurface = atten * dampedLockApply(axis);
+#endif
+
     pid.data[axis].pidSum = pid.data[axis].P + pid.data[axis].I + pid.data[axis].D +
-                            pid.data[axis].F + pid.data[axis].B;
+                            pid.data[axis].F + pid.data[axis].B + lockSurface;
 
     // Reverse flight (4D): the surfaces work the other way round once the aircraft flies
     // backwards, and the gyro has no say while it stops (flight/reverse_flight.c). Applied
@@ -1614,6 +1624,8 @@ static void pidApplyMode1(uint8_t axis)
     // the factor fades. Each axis gets the factor of its reverse_*_gyro mode, and with
     // reverse_*_stick ON the stick reverses with it. Factor 1 and no stick feed with
     // normal throttle.
+    // The lock is a gyro correction in the aircraft's frame like P, so it is in the sum: it
+    // reverses and fades with the factor.
     // The trim surface is stick, not gyro: it stays at any factor and turns only with the stick.
     const float factor = reverseFlightGetAxisFactor(axis);
     pid.data[axis].pidSum = pid.data[axis].pidSum * factor +
@@ -1644,6 +1656,15 @@ void pidController(const pidProfile_t *pidProfile, timeUs_t currentTimeUs)
 #ifdef USE_GPS
     DEBUG(GAIN_ATTEN, 3, MAX(gpsSol.speed3d, gpsSol.groundSpeed));
     DEBUG(GAIN_ATTEN, 4, STATE(GPS_FIX) ? 1 : 0);
+#endif
+
+#ifdef USE_ACC
+    // All axes use this cycle's mode and prop-hang release. Even an uncommanded
+    // yaw axis in a bank can oppose a leveling or navigation controller.
+    const bool damped = !FLIGHT_MODE(RATE_MODE | ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
+                                      LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+    const bool gyroActive = pid.pidMode != 0 && !gyroOverflowDetected();
+    dampedLockUpdate(gyroActive ? gyro.gyroADCf : NULL, damped, pid.propHangRelax);
 #endif
 
     // Apply PID for each axis. Only mode 0 (feedforward only, no gyro) and mode 1

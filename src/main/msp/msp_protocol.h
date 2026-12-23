@@ -408,12 +408,14 @@
 // its address byte to its CRC. Frames in a reply are removed from the capture.
 #define MSP2_WING_CRSF_SNIFFER                0x5F3D
 // Base mode and throws (flight/base_mode.c, throwConfig_t, pidAxisConfig_t).
-// Reply: U8 payload version (4), U8 x3 throw (%) of the current rate profile,
+// Reply: U8 payload version (6), U8 x3 throw (%) of the current rate profile,
 // U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current PID profile, then
-// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected), then U8 rate_mode of the
-// current PID profile (bit 0 roll, 1 pitch, 2 yaw: the RATE switch applies to the axis, else it
-// stays DAMPED). The throws share the axis expo (MSP_RC_TUNING). Set: the same settings without
-// the version byte and status, 10 bytes, or 9 without rate_mode, which then keeps its value.
+// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected), then of the current
+// PID profile, from version 5 the DAMPED lock (dampedLockConfig_t): U8 strength, leak time,
+// deadband, relax time, and from version 6 U8 rate_mode (bit 0 roll, 1 pitch, 2 yaw: the RATE
+// switch applies to the axis, else it stays DAMPED). The throws share the axis expo
+// (MSP_RC_TUNING). Set: the same settings without the version byte and status, 14 bytes, or 13
+// without rate_mode, or 9 without the lock too; what is left out keeps its value.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
 // Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0

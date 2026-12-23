@@ -420,6 +420,14 @@ airborne_unittest_SRC := \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/airborne.c
 
+damped_lock_unittest_SRC := \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/damped_lock.c \
+        $(USER_DIR)/pg/pid.c \
+        $(USER_DIR)/pg/pg.c \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c
+
 hold_engine_unittest_SRC := \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/hold_engine.c
@@ -445,6 +453,7 @@ rc_adjustments_unittest_SRC := \
         $(USER_DIR)/common/crc.c \
         $(USER_DIR)/common/streambuf.c \
         $(USER_DIR)/fc/rc_adjustments.c \
+        $(USER_DIR)/pg/modes.c \
         $(USER_DIR)/pg/adjustments.c \
         $(USER_DIR)/pg/blackbox.c \
         $(USER_DIR)/pg/pg.c

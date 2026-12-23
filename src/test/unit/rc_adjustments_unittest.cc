@@ -33,6 +33,8 @@ float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 static timeMs_t now;
 static int beeps;
 static int dirty;
+static int knob;
+void dampedLockSetKnob(int pulse) { knob = pulse; }
 
 // Pitch P lives in the PID profile, so it gets one value per profile here.
 static int pitchP[2];
@@ -75,7 +77,7 @@ ADJ_STUB(TV_ROLL_D_GAIN) ADJ_STUB(TV_ROLL_F_GAIN) ADJ_STUB(TV_ROLL_B_GAIN)
 ADJ_STUB(TV_PITCH_P_GAIN) ADJ_STUB(TV_PITCH_I_GAIN) ADJ_STUB(TV_PITCH_D_GAIN)
 ADJ_STUB(TV_PITCH_F_GAIN) ADJ_STUB(TV_PITCH_B_GAIN) ADJ_STUB(TV_YAW_P_GAIN) ADJ_STUB(TV_YAW_I_GAIN)
 ADJ_STUB(TV_YAW_D_GAIN) ADJ_STUB(TV_YAW_F_GAIN) ADJ_STUB(TV_YAW_B_GAIN) ADJ_STUB(TV_HOLD_GAIN)
-ADJ_STUB(TV_PROFILE) ADJ_STUB(FLAP_COMPENSATION_GAIN) ADJ_STUB(DIFF_THRUST_YAW_GAIN)
+ADJ_STUB(TV_PROFILE) ADJ_STUB(FLAP_COMPENSATION_GAIN) ADJ_STUB(DIFF_THRUST_YAW_GAIN) ADJ_STUB(DAMPED_LOCK)
 }
 
 // Adjustment channel is AUX1. Below 1200us steps down, above 1800us steps up.
@@ -222,4 +224,24 @@ TEST_F(StepAdjustmentTest, UnassignedValueChannelIsIgnored)
     settle();
     EXPECT_EQ(110, pitchP[0]);
     EXPECT_EQ(0, dirty);
+}
+
+TEST_F(StepAdjustmentTest, LockKnobIsLiveAndRejectsSwitches)
+{
+    adjustmentRange_t *range = adjustmentRangesMutable(0);
+    range->function = ADJUSTMENT_DAMPED_LOCK;
+    range->adjStep = 0;
+    setChannel(2012);
+    processRcAdjustments();
+    EXPECT_EQ(knob, 2012);
+    EXPECT_EQ(dirty, 0);
+    EXPECT_EQ(beeps, 0);
+
+    adjustmentRangesMutable(1)->function = ADJUSTMENT_PID_PROFILE;
+    processRcAdjustments();
+    EXPECT_EQ(knob, 1500);
+    adjustmentRangesMutable(1)->function = ADJUSTMENT_NONE;
+    modeActivationConditionsMutable(0)->range = { -50, 50 };
+    EXPECT_FALSE(dampedLockChannelAvailable(0, ADJ_CHANNEL));
+    modeActivationConditionsMutable(0)->range = { 0, 0 };
 }

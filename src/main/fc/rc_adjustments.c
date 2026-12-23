@@ -46,6 +46,7 @@
 #include "flight/trainer.h"
 #include "flight/leveling.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
 #include "flight/tune_advisor.h"
 
 #include "io/beeper.h"
@@ -227,6 +228,8 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
 
     ADJ_ENTRY(ATTHOLD_GAIN,                 0, 250),
 
+    ADJ_ENTRY(DAMPED_LOCK,                  0, DAMPED_LOCK_MAX),
+
     // ADJUSTMENT_SERVO_TRIM_ROLL/PITCH/YAW (89-91) intentionally have no entry --
     // reserved (servo trim adjustments removed).
 
@@ -316,12 +319,39 @@ static void updateAdjustmentData(int adjFunc, int value)
     }
 }
 
+// AUX indices already exclude the primary controls. A mode or profile
+// switch must never double as the lock knob. Gain knobs may be shared.
+bool dampedLockChannelAvailable(int index, uint8_t channel)
+{
+    if (!isAuxChannelValid(channel)) {
+        return false;
+    }
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        const modeActivationCondition_t *mode = modeActivationConditions(i);
+        if (!mode->linkedTo && mode->auxChannelIndex == channel && isRangeUsable(&mode->range)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        const adjustmentRange_t *range = adjustmentRanges(i);
+        if (i != index && range->function == ADJUSTMENT_DAMPED_LOCK && isAuxChannelValid(range->adjChannel)) {
+            return false;
+        }
+        if (i != index && range->adjChannel == channel && (range->function == ADJUSTMENT_PID_PROFILE ||
+            range->function == ADJUSTMENT_RATE_PROFILE || range->function == ADJUSTMENT_TV_PROFILE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void processRcAdjustments(void)
 {
     bool changed = false;
 
     if (rxIsReceivingSignal())
     {
+        bool lockAssigned = false;
         for (int index = 0; index < MAX_ADJUSTMENT_RANGE_COUNT; index++)
         {
             const adjustmentRange_t * adjRange = adjustmentRanges(index);
@@ -343,6 +373,18 @@ void processRcAdjustments(void)
 
             if (adjRange->enaChannel == 0xff || isRangeActive(adjRange->enaChannel, &adjRange->enaRange))
             {
+                if (adjFunc == ADJUSTMENT_DAMPED_LOCK) {
+                    if (!dampedLockChannelAvailable(index, adjRange->adjChannel)) {
+                        continue;
+                    }
+                    lockAssigned = true;
+                    if (!adjRange->adjStep) {
+                        // Absolute lock knobs use the full receiver span, with
+                        // the profile strength at centre. No dirty flag or beeps.
+                        dampedLockSetKnob(rcInput[adjRange->adjChannel + CONTROL_CHANNEL_COUNT]);
+                        continue;
+                    }
+                }
                 adjustmentState_t * adjState = &adjustmentState[index];
                 const timeMs_t now = millis();
 
@@ -425,7 +467,9 @@ void processRcAdjustments(void)
                         if (adjFunc != ADJUSTMENT_PID_PROFILE && adjFunc != ADJUSTMENT_TV_PROFILE)
                             beeperConfirmationBeeps(1);
 
-                        setConfigDirty();
+                        if (adjFunc != ADJUSTMENT_DAMPED_LOCK) {
+                            setConfigDirty();
+                        }
 
                         adjState->deadTime = now + REPEAT_DELAY;
                         adjState->adjValue = adjval;
@@ -434,6 +478,9 @@ void processRcAdjustments(void)
                     }
                 }
             }
+        }
+        if (!lockAssigned) {
+            dampedLockSetKnob(1500);
         }
     }
 

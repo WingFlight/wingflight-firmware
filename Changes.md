@@ -44,6 +44,7 @@ default, leaves every existing setup unchanged.
   stick travel without the gyro, and with 4D it also drives the gimbal from the
   stick (with THRUST VECTOR on; the TV loop's feedforward at the full-stick rate,
   at least 30 % travel). PASSTHROUGH is unchanged.
+- **DAMPED lock.** Its correction reverses and fades with the gyro's.
 - **Prop hang** relax also detects the tail-up hang on reverse thrust. **Trim
   Capture** in flight works only while flying forward (new reason 12 in
   `MSP2_WING_TRIM_CAPTURE`).
@@ -84,6 +85,76 @@ Blackbox: header line `reverse_flight` (mode, deadband, hysteresis, reverse limi
 motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
 vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
 `REVERSE_FLIGHT`.
+
+## DAMPED lock follows stick rotation immediately
+
+`src/main/flight/damped_lock.c` integrates filtered body rates and releases
+heading about the estimated vertical. Stick-driven rotation moves the
+reference in the same cycle. Existing error still leaks away. A persistent
+roll rate can sustain a correction. In `src/main/flight/pid.c` the lock
+fades over 0.3 s across modes and releases roll with prop-hang relax.
+
+- Adjustment 126 in `src/main/fc/rc_adjustments.c` now leaves profiles
+  unchanged. Its continuous mapping uses the full knob span with the
+  stored strength at centre, off at low and 100% at high. Review existing
+  assignments before use. Reserve one AUX channel separate from switches.
+- `MSP2_WING_EFFECTIVE_PID_GAINS` payload v4 appends a U8 live percentage
+  before ground scaling. Base-mode v5 and the saved settings are unchanged.
+- `blackbox_log_lock` enables optional field group 22 in
+  `src/main/blackbox/blackbox.c`. The strength includes ground scaling.
+
+## DAMPED lock no longer resists turns
+
+The DAMPED lock now holds bank and nose angle only, not heading. It held the
+full attitude before, so in a banked turn with the rudder centred it pushed
+rudder and elevator against the turn, up to its cap, for as long as the turn
+lasted (the turn adds error as fast as the leak removes it). Each loop the held
+attitude now takes on the aircraft's heading change, its twist about the earth
+vertical. A gust that only swings the heading is left to the gyro damping. On a
+near-vertical line the body roll axis is the earth vertical, so the release
+fades out between 60° and 80° of nose angle and roll stays held there. No
+setting, MSP or PG change (`flight/damped_lock.c`).
+
+## DAMPED lock
+
+A light attitude lock on top of the DAMPED base mode, set per PID profile by
+one value: `damped_lock` (0-100, default 0). 0 is off, plain DAMPED; higher
+holds the attitude harder. The stick, throws and radio trim drive the surfaces
+exactly as in DAMPED. On top, a capped surface correction pulls the aircraft
+back to the attitude it was left at (at 100: 0.04 of travel per degree, easing
+into 0.30). The held attitude lets go over `damped_lock_leak_time` (0.1 s,
+default 30 = 3 s), so a gust is resisted but a steady offset is not: an
+out-of-trim surface still drifts and the radio trim still fixes it, and in
+steady flight the correction is zero. No integral. The stick fades the lock
+out past `damped_lock_deadband` (%, default 5) and the held attitude follows
+it over `damped_lock_relax_time` (10 ms, default 20). It steps aside on axes
+where RATE, leveling or ATT HOLD close the loop, is a quarter strength before
+takeoff, and is quaternion-based, so it works at any attitude.
+
+- New `PG_DAMPED_LOCK_CONFIG` (1032), one per PID profile, so no existing
+  setting resets.
+- Adjustment function 126 `DAMPED_LOCK` sets the strength in flight (0-100).
+  Turning it up from 0 holds the attitude at that moment.
+- `MSP2_WING_BASE_MODE_CONFIG` is payload version 5: U8 strength, leak time,
+  deadband and relax time are appended after the status byte.
+  `MSP2_WING_SET_BASE_MODE_CONFIG` takes 9 bytes as before or 13 with the lock.
+- Debug mode `DAMPED_LOCK`: 0 surface x1000, 1 error deg x10, 2 authority
+  x1000, 3 let-go rate x100, 4 flags (1 clamped, 2 saturated, 4 ground),
+  5 strength (`flight/damped_lock.c`).
+
+## Loiter radius 50 m, widened to what the bank limit holds
+
+`nav_loiter_radius` now defaults to 50 m instead of 100 m (range still
+20-500 m, `nav_max_bank_angle` still 25°). The orbit at home after RTH uses
+the same radius. A circle tighter than the bank limit can hold at the current
+speed is no longer attempted: LOITER and RTH fly the larger of
+`nav_loiter_radius` and V² / (g · tan(`nav_max_bank_angle`)), so at 25° a 50 m
+circle holds up to about 15 m/s and a model at 20 m/s flies a steady circle of
+about 87 m. V is the peak ground speed, decaying at 0.05 m/s per second, so in
+wind the circle is sized for the downwind side. Raise the radius or the bank
+limit for a fast model. `PG_GPS_NAV` is bumped to version 2, so all `nav_*`
+settings reset to their defaults. No MSP or CLI change
+(`flight/gps_nav.c`, `pg/gps_nav.c`).
 
 ## Trim Capture reports why a request failed
 
@@ -300,14 +371,15 @@ gone.
 
 **MSP, API 22.17.** The API version is bumped for the new base mode messages,
 the retired TRADITIONAL and new RATE box, and the F range.
-`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 4, U8 x3
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 6, U8 x3
 `throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
 `iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
-RATE flown, 1 RATE selected), then U8 `rate_mode` of the current PID profile
-(bit 0 roll, 1 pitch, 2 yaw), appended without a new payload version.
+RATE flown, 1 RATE selected), then the four DAMPED lock bytes (version 5, see
+above), then U8 `rate_mode` of the current PID profile (version 6; bit 0 roll,
+1 pitch, 2 yaw).
 `MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
-version byte and status (10 bytes, or 9 without `rate_mode`, which is then
-kept), and is refused while armed: these settings
+version byte and status (14 bytes, 13 without `rate_mode`, or 9 without the lock
+too; what is left out is kept), and is refused while armed: these settings
 decide the base mode and MANUAL's travel. It writes the current rate and PID
 profile, so a client keeps the profile it read selected until it has written.
 `MSP_SET_PID_TUNING` clamps F to 0-200.
