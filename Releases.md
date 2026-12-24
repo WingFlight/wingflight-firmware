@@ -1,3 +1,22 @@
+# 0.0.47
+
+Changes how the model flies and how it is trimmed. Before you update, read https://doc.wingflight.org/getting-started/upgrading-to-damped/ and save a backup; change your radio's trim setup before you fly.
+Use the 0.0.47 Configurator and Lua suites with this firmware (MSP API 22.17); older ones do not work with it. Updating resets the rate profiles, throws and GPS navigation (nav_*) settings to defaults and drops saved servo trims. Restore your backup with the 0.0.47 Configurator, which translates it; do not paste an old one into the CLI.
+Change the default flight mode to DAMPED: the stick moves the surfaces through a set throw and the gyro only damps, so trims and flaps are plain surface offsets. Rate mode is now the RATE switch, per axis if wanted (roll_rate_mode, pitch_rate_mode, yaw_rate_mode). TRADITIONAL is removed and its switch is cleared.
+Add throws (throw, per rate profile; default 41, 33, 30%): the full-stick surface travel in DAMPED and MANUAL, no longer dependent on gains or rates. Set them again if you had your own rates or F gain.
+Change the rates to Rate % (100% = 500 deg/s) and one Expo per axis shared with the throws; Shape is removed, and its adjustments are cleared.
+Change the F gain to a feedforward match of 0 to 200% used in RATE. Stored values are read as percent and those above 200 are limited to 200.
+Remove the servo trims, the Servo Trim adjustments and AUTO TRIM: the radio's own trims move the surfaces in DAMPED and MANUAL. TRIM CAPTURE takes AUTO TRIM's switch and stores the radio trim so RATE does not read it as a turn command. In flight it lasts until a restart; done disarmed, or over MSP, it is saved. A refused capture is reported with the reason.
+Add DAMPED lock (damped_lock, per PID profile, default 0 = off): a light hold on bank and nose angle that resists gusts and lets go of steady offsets. Its strength can be set in flight with adjustment 126.
+Add bidirectional (4D) throttle and reverse flight (throttle_mode = BIDIRECTIONAL, default NORMAL) for reversible motors: zero thrust at mid stick, and the gyro correction reverses with the direction of flight. It needs an ARM switch, and GPS navigation is not available with it.
+Change zero thrust for a bidirectional motor on PWM or OneShot to the middle of min_throttle and max_throttle, or esc_neutral when set, instead of min_command, in any throttle mode. DShot is not affected.
+Add gyro_authority (default 40%), the most surface travel the gyro may use in DAMPED, and iterm_stick_limit (default off), which holds the I-term while the stick is held out.
+Change the default loiter radius to 50 m (was 100 m), and fly a wider circle when the bank limit cannot hold the set one at the current speed.
+Raise the master gain limit to 300%.
+Add Bosch BMI423 gyro and accelerometer support (gyro_hardware and acc_hardware BMI423), except on F411.
+Fix ATT HOLD snapping the surfaces from one side to the other in a rotation it cannot stop; past 90 degrees it lets go and holds again once the model stops turning.
+Fix the snap and prop-hang relax overshooting when a profile switch or a settings change came during their fade, and smooth the climb rate used to detect a prop hang.
+
 # 0.0.46
 
 Use with the 0.0.46 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 to 0.0.45 ones work too. Updating resets nothing.
