@@ -3,6 +3,25 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED gives full throw at full stick
+
+In logs of a 3D aircraft in DAMPED a full stick moved the surfaces 73 % (roll) to
+83 % (pitch, yaw) of their travel, against 97-99 % in MANUAL. Two changes in
+`flight/pid.c`:
+
+- **Throw relief.** The cap on the damping (`gyro_authority`) closes as the stick
+  moves out, from its full value at 60 % stick to 3 % of travel at 95 %, while the
+  damping opposes the stick. Damping that stops a rotation against the stick keeps
+  the whole cap, and so does a centred stick. It is a cap, not a gain: slow
+  rotation is damped in full at any stick. `gyro_authority = 100` closes too.
+- **TPA no longer scales the throw in DAMPED.** `fw_tpa_gain` / `fw_tpa_curve`
+  scale P, D and the lock there, not the stick or the captured trim. The GPS speed
+  attenuation (`fw_spa_*`) still scales everything. A setup that used TPA to limit
+  the throw in DAMPED now gets the full throw: use `throw` instead.
+
+RATE, the leveling modes, a holding ATT HOLD and MANUAL are unchanged. No new
+settings, no MSP change.
+
 ## Bidirectional (4D) Throttle and Reverse Flight
 
 `throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and

@@ -1314,6 +1314,54 @@ static float pidSurfaceAttenuation(void)
     return fmaxf(pidThrottleAttenuation() * speedAttenGetScale(), PID_ATTENUATION_MIN);
 }
 
+// The same for the stick's own travel (F and the captured trim). TPA tunes the loop's gains, so
+// it fades out with the P weight: in DAMPED, where F is the throw, full stick is full throw as in
+// MANUAL. RATE, leveling and a holding ATT HOLD keep it. The GPS speed part stays in every mode:
+// it limits the throw at high airspeed.
+static float pidStickAttenuation(int axis)
+{
+#ifdef USE_ACC
+    if (levelingBenchCheck()) {
+        return 1.0f;
+    }
+#endif
+
+    const float tpa = 1.0f + (pidThrottleAttenuation() - 1.0f) * pid.pWeight[axis];
+
+    return fmaxf(tpa * speedAttenGetScale(), PID_ATTENUATION_MIN);
+}
+
+/*
+ * Throw relief
+ *
+ * The cap on P + D in DAMPED (gyro_authority) closes with the stick while they oppose it, so the
+ * gyro does not take the throw the pilot asks for: a full-stick roll had about 16 % of the
+ * travel taken by P. Up to the start deflection the cap is gyro_authority, from the end
+ * deflection on it is THROW_RELIEF_AUTHORITY. That is a cap, not a gain: slow rotation (the
+ * wobble of a harrier at full elevator, 2-4 % of travel in logs) is damped as before.
+ *
+ * Feedback on the stick's side, stopping a rotation against it, keeps the full cap, and so
+ * does a centred stick: letting go stops the rotation with everything the gyro has.
+ */
+#define THROW_RELIEF_START      0.60f   // stick deflection where the cap starts closing
+#define THROW_RELIEF_END        0.95f   // stick deflection where it is closed
+#define THROW_RELIEF_AUTHORITY  0.03f   // cap left at the end, of full travel
+
+static float pidDampedAuthority(int axis, float feedback, float setpoint)
+{
+    const float authority = pid.gyroAuthority[axis];
+
+    // Both in the aircraft's frame, so this holds in reverse flight too
+    if (feedback * setpoint >= 0) {
+        return authority;
+    }
+
+    const float relief = constrainf((fabsf(getDeflection(axis)) - THROW_RELIEF_START) /
+                                    (THROW_RELIEF_END - THROW_RELIEF_START), 0.0f, 1.0f);
+
+    return authority + (THROW_RELIEF_AUTHORITY - authority) * relief;
+}
+
 static uint32_t pidScaleToCentiPercent(float scale)
 {
     return lrintf(fmaxf(0.0f, scale) * 10000.0f);
@@ -1405,6 +1453,7 @@ static void pidApplyMode1(uint8_t axis)
 
     // Throttle- and GPS speed-based gain attenuation
     const float atten = pidSurfaceAttenuation();
+    const float stickAtten = pidStickAttenuation(axis);
 
     // Cross-axis relax
     const float crossAxisRelax = getCrossAxisRelaxFactor(axis);
@@ -1438,12 +1487,14 @@ static void pidApplyMode1(uint8_t axis)
     pid.data[axis].D = pid.coef[axis].Kd * masterGain * atten * crossAxisRelax * snapRelaxD * dTerm;
 
     // Gyro authority: at weight 0, P and D together get at most this much travel, so the gyro
-    // evens out gusts and stops the rotation but never takes the stick's travel. Lifted with
-    // the weight: at 1 P also carries the stick, and leveling and ATT HOLD need full authority.
-    const float authority = pid.gyroAuthority[axis] + (1.0f - pid.gyroAuthority[axis]) * pWeight;
-    const float feedback = fabsf(pid.data[axis].P + pid.data[axis].D);
-    if (feedback > authority) {
-        const float scale = authority / feedback;
+    // evens out gusts and stops the rotation but never takes the stick's travel. Smaller still
+    // against a large stick (pidDampedAuthority()). Lifted with the weight: at 1 P also carries
+    // the stick, and leveling and ATT HOLD need full authority.
+    const float feedback = pid.data[axis].P + pid.data[axis].D;
+    const float dampedAuthority = pidDampedAuthority(axis, feedback, setpoint);
+    const float authority = dampedAuthority + (1.0f - dampedAuthority) * pWeight;
+    if (fabsf(feedback) > authority) {
+        const float scale = authority / fabsf(feedback);
         pid.data[axis].P *= scale;
         pid.data[axis].D *= scale;
     }
@@ -1576,10 +1627,11 @@ static void pidApplyMode1(uint8_t axis)
 
   //// Feedforward
 
-    // Calculate F component. Attenuated like P and D: a surface made more effective by
+    // Calculate F component. In RATE attenuated like P and D: a surface made more effective by
     // prop wash or airspeed needs less deflection for the same rate, and F sets that
-    // deflection far more than the small P-term does.
-    pid.data[axis].F = pidAxisKf(axis) * atten * setpoint;
+    // deflection far more than the small P-term does. In DAMPED F is the throw, without the
+    // throttle part (pidStickAttenuation()).
+    pid.data[axis].F = pidAxisKf(axis) * stickAtten * setpoint;
 
 
   //// Feedforward Boost (FF Derivative)
@@ -1604,7 +1656,7 @@ static void pidApplyMode1(uint8_t axis)
     // Calculate sum of all terms (no Offset/HSI term -- heli-only). The captured radio trim is
     // a surface offset, not a rate command: it is added here outside the gains so the surface
     // stays trimmed while the control law reads a centred stick.
-    const float trimSurface = atten * getTrimSurfaceOffset(axis);
+    const float trimSurface = stickAtten * getTrimSurfaceOffset(axis);
 
     // The lock is a surface command outside master gain, with the same speed/throttle attenuation.
     float lockSurface = 0;
@@ -1629,7 +1681,7 @@ static void pidApplyMode1(uint8_t axis)
     // The trim surface is stick, not gyro: it stays at any factor and turns only with the stick.
     const float factor = reverseFlightGetAxisFactor(axis);
     pid.data[axis].pidSum = pid.data[axis].pidSum * factor +
-                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis) * atten) +
+                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis) * stickAtten) +
                             trimSurface * reverseFlightGetManualSign(axis);
 }
 

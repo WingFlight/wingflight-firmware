@@ -997,6 +997,23 @@ TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
     EXPECT_NEAR(rollOutput(0, 100), -forward, fabsf(forward) * 1e-3f);
 }
 
+// Throw relief works on the aircraft's rotation: in reverse the stick commands the other way
+// round, so it is the opposite rotation that opposes it
+TEST_F(PIDReverseFlightTest, ThrowReliefInReverse)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    onlyRoll(200, 100);
+    pidAxisConfigsMutable(0)->gyro_authority[0] = 40;
+    pidInit(mockPidProfile);
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(1.0f, 2000), mockThrow - 0.03f, 1e-4f);
+    EXPECT_NEAR(rollOutput(1.0f, -2000), mockThrow + 0.40f, 1e-4f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(1.0f, -2000), mockThrow - 0.03f, 1e-3f);
+    EXPECT_NEAR(rollOutput(1.0f, 2000), mockThrow + 0.40f, 1e-3f);
+}
+
 // Falling out of a reverse hang the aircraft still turns fast when the thrust goes forward
 // again. On a coupled axis (rudder linked to the gimbal yaw) the gyro is already back on in
 // the handover, and I used to integrate the left-over rotation to its limit.
@@ -1643,6 +1660,96 @@ TEST_F(PIDDamperTest, DampedThrowIndependentOfGains)
         }
     }
     mockPidProfile->master_gain[0] = 100;
+}
+
+// Throw relief: against a large stick the gyro keeps only a little of the travel, so full stick
+// is (nearly) full throw
+TEST_F(PIDDamperTest, OpposingDampingYieldsToFullStick)
+{
+    for (float dir : { 1.0f, -1.0f }) {
+        setup(200, 100, 0, 40);
+        EXPECT_NEAR(roll(dir, dir * 2000, 10).back(), dir * (mockThrow - 0.03f), 1e-5f);
+    }
+
+    // An authority below what is left is not raised
+    setup(200, 100, 0, 5);
+    EXPECT_NEAR(roll(0, 2000, 10).back(), -0.05f, 1e-5f);
+    EXPECT_NEAR(roll(1.0f, 2000, 10).back(), mockThrow - 0.03f, 1e-5f);
+}
+
+// Damping that helps the stick, stopping a rotation against it, keeps the whole authority
+TEST_F(PIDDamperTest, HelpingDampingKeepsAuthorityAtFullStick)
+{
+    setup(200, 100, 0, 40);
+    EXPECT_NEAR(roll(1.0f, -2000, 10).back(), mockThrow + 0.40f, 1e-5f);
+    setup(200, 100, 0, 40);
+    EXPECT_NEAR(roll(-1.0f, 2000, 10).back(), -mockThrow - 0.40f, 1e-5f);
+}
+
+// It is a cap, not a gain: the slow wobble of a harrier at full elevator is damped in full
+TEST_F(PIDDamperTest, SlowRotationDampedInFullAtFullStick)
+{
+    setup(100, 100, 0, 40);
+    const float centred = roll(0, 20, 300).back();   // the gyro filter settles
+    ASSERT_LT(centred, -0.01f);
+    ASSERT_GT(centred, -0.03f);
+    EXPECT_NEAR(roll(1.0f, 20, 10).back(), mockThrow + centred, 1e-6f);
+}
+
+// The cap closes gradually between the two deflections and is back at once on letting go
+TEST_F(PIDDamperTest, ReliefFollowsTheStickWithoutSteps)
+{
+    setup(200, 0, 0, 40);
+    auto damping = [this](float stick) { return mockThrow * stick - roll(stick, 2000, 1).back(); };
+
+    roll(0, 2000, 300);     // the gyro filter settles
+    EXPECT_NEAR(damping(0.60f), 0.40f, 1e-5f);
+    EXPECT_NEAR(damping(0.775f), 0.215f, 1e-4f);
+    EXPECT_NEAR(damping(0.95f), 0.03f, 1e-5f);
+    float last = damping(0.5f);
+    for (int i = 51; i <= 100; i++) {
+        const float now = damping(i * 0.01f);
+        EXPECT_LE(now, last + 1e-6f);
+        EXPECT_LT(last - now, 0.012f);
+        last = now;
+    }
+    EXPECT_NEAR(damping(0), 0.40f, 1e-5f);
+}
+
+// Where P closes the loop (RATE, leveling) the relief is off
+TEST_F(PIDDamperTest, ReliefOnlyInDamped)
+{
+    setup(100, 0, 100, 40);
+    roll(1.0f, 2000, 10);
+    EXPECT_LT(pidGetAxisData()[0].P, -0.40f);
+
+    setup(100, 0, 0, 40);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    roll(1.0f, 2000, 200);
+    EXPECT_LT(pidGetAxisData()[0].P, -0.40f);
+}
+
+// TPA scales the damping but not the throw in DAMPED; in RATE it scales F as before, and the
+// switch between them fades
+TEST_F(PIDDamperTest, TpaLeavesTheThrowAloneInDamped)
+{
+    setup(100, 100, 0);
+    const float damping = roll(0, 100, 300).back();
+    mockPidProfile->fw_tpa_gain = 50;
+    setup(100, 100, 0);
+    EXPECT_NEAR(roll(0, 100, 300).back(), damping * 0.5f, 1e-6f);
+    EXPECT_NEAR(roll(1.0f, 0, 300).back(), mockThrow, 1e-6f);
+
+    setup(0, 100, 0);
+    roll(1.0f, 0, 10);
+    ENABLE_FLIGHT_MODE(RATE_MODE);
+    float last = mockThrow;
+    for (float v : roll(1.0f, 0, 200)) {
+        EXPECT_LT(fabsf(v - last), mockThrow * 0.01f);
+        last = v;
+    }
+    EXPECT_NEAR(last, mockThrow * 0.5f, 1e-6f);
+    mockPidProfile->fw_tpa_gain = 100;
 }
 
 // RATE: F is the feedforward match, the throw at the full-stick rate times F %
