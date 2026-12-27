@@ -34,6 +34,7 @@ static timeMs_t now;
 static int beeps;
 static int dirty;
 static int knob;
+static bool channelSeen;
 void dampedLockSetKnob(int pulse) { knob = pulse; }
 void dampedLockReleaseKnob(void) { knob = -1; }
 
@@ -43,6 +44,7 @@ static int profile;
 
 timeMs_t millis(void) { return now; }
 bool rxIsReceivingSignal(void) { return true; }
+bool rxHasChannelBeenValid(uint8_t) { return channelSeen; }
 void beeperConfirmationBeeps(uint8_t count) { beeps += count; }
 void setConfigDirty(void) { dirty++; }
 void blackboxLogEvent(FlightLogEvent, flightLogEventData_t *) {}
@@ -111,6 +113,7 @@ protected:
         beeps = 0;
         dirty = 0;
         profile = 0;
+        channelSeen = true;
         pitchP[0] = 110;
         pitchP[1] = 110;
 
@@ -225,6 +228,21 @@ TEST_F(StepAdjustmentTest, UnassignedValueChannelIsIgnored)
     settle();
     EXPECT_EQ(110, pitchP[0]);
     EXPECT_EQ(0, dirty);
+}
+
+TEST_F(StepAdjustmentTest, LockKnobIsReleasedUntilItsChannelIsReceived)
+{
+    adjustmentRange_t *range = adjustmentRangesMutable(0);
+    range->function = ADJUSTMENT_DAMPED_LOCK;
+    range->adjStep = 0;
+    channelSeen = false;
+    knob = 0;
+    processRcAdjustments();
+    EXPECT_EQ(knob, -1);
+
+    channelSeen = true;
+    processRcAdjustments();
+    EXPECT_EQ(knob, CENTER_US);
 }
 
 TEST_F(StepAdjustmentTest, LockKnobIsLiveAndRejectsSwitches)

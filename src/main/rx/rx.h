@@ -186,6 +186,7 @@ void rxProcessPending(bool state);
 bool rxUpdateCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs);
 void rxFrameCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs);
 bool rxIsReceivingSignal(void);
+bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
 
 #ifdef USE_SERIAL_RX

@@ -377,11 +377,17 @@ void processRcAdjustments(void)
                     if (!dampedLockChannelAvailable(index, adjRange->adjChannel)) {
                         continue;
                     }
+                    const uint8_t lockChannel = adjRange->adjChannel + CONTROL_CHANNEL_COUNT;
+                    if (!adjRange->adjStep && !rxHasChannelBeenValid(lockChannel)) {
+                        // Not received yet: rcInput is still the centre default, not a knob
+                        // position. The profile strength applies in full until it is.
+                        continue;
+                    }
                     lockAssigned = true;
                     if (!adjRange->adjStep) {
                         // Absolute lock knobs use the full receiver span, with
                         // off to the profile strength. No dirty flag or beeps.
-                        dampedLockSetKnob(rcInput[adjRange->adjChannel + CONTROL_CHANNEL_COUNT]);
+                        dampedLockSetKnob(rcInput[lockChannel]);
                         continue;
                     }
                 }
