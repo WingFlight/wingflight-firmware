@@ -118,6 +118,10 @@ float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];            // actual value used (
 
 uint32_t validRxSignalTimeout[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
+// One bit per channel that has had a valid pulse since rxInit(). Until then rcInput is only a default.
+static uint32_t rxChannelsSeen = 0;
+STATIC_ASSERT(MAX_SUPPORTED_RC_CHANNEL_COUNT <= 32, rx_channels_seen_too_small);
+
 #define MAX_INVALID_PULSE_TIME_MS 300                   // hold time in milliseconds after bad channel or Rx link loss
 // will not be actioned until the nearest multiple of 100ms
 #define PPM_AND_PWM_SAMPLE_COUNT 3
@@ -561,6 +565,7 @@ void rxInit(void)
     rxRuntimeState.rxRefreshRate = 50000;
 
     rcSampleIndex = 0;
+    rxChannelsSeen = 0;
 
     for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
         rcInput[i] = rcControlsConfig()->rc_center;
@@ -654,6 +659,11 @@ void rxInit(void)
 bool rxIsReceivingSignal(void)
 {
     return rxSignalReceived;
+}
+
+bool rxHasChannelBeenValid(uint8_t channel)
+{
+    return channel < MAX_SUPPORTED_RC_CHANNEL_COUNT && (rxChannelsSeen & (1U << channel));
 }
 
 bool rxAreFlightChannelsValid(void)
@@ -969,6 +979,7 @@ void detectAndApplySignalLossBehaviour(void)
         if (thisChannelValid) {
             //  reset the invalid pulse period timer for every good channel
             validRxSignalTimeout[channel] = currentTimeMs + MAX_INVALID_PULSE_TIME_MS;
+            rxChannelsSeen |= 1U << channel;
         }
         else {
             // Stage 1 failsafe start

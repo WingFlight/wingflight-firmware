@@ -97,7 +97,9 @@ The continuous knob of adjustment 126 now runs from off at the low end to the
 saved `damped_lock` at the high end. It had the saved strength at centre and
 always 100% at the top. It never exceeds the saved strength, so with
 `damped_lock` = 0, the default, the knob does nothing: set a strength first.
-Without a knob the saved strength applies in full, as before.
+Without a knob the saved strength applies in full, as before. The same holds
+until the knob's channel has sent its first valid value; it was taken as
+centred until then, which gave half the saved strength.
 
 - No setting, MSP layout or PG change. Saved strengths are kept and act at
   about a third of their former effect: review them.

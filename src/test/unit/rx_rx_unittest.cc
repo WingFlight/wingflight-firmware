@@ -296,6 +296,28 @@ TEST_F(RxTest, AuxFailsafeModes)
     EXPECT_TRUE(rxAreFlightChannelsValid());
 }
 
+TEST_F(RxTest, ChannelSeenOnlyAfterValidPulse)
+{
+    const int channel = CONTROL_CHANNEL_COUNT;
+    init();
+    rxChannels[channel] = 0;
+    cycles(40);
+    EXPECT_TRUE(rxHasChannelBeenValid(ROLL));
+    EXPECT_FALSE(rxHasChannelBeenValid(channel));
+
+    rxChannels[channel] = 1300;
+    cycle();
+    EXPECT_TRUE(rxHasChannelBeenValid(channel));
+
+    // Stays set when the pulse goes bad, until the next init
+    rxChannels[channel] = 0;
+    cycles(40);
+    EXPECT_TRUE(rxHasChannelBeenValid(channel));
+    init();
+    EXPECT_FALSE(rxHasChannelBeenValid(channel));
+    EXPECT_FALSE(rxHasChannelBeenValid(MAX_SUPPORTED_RC_CHANNEL_COUNT));
+}
+
 TEST_F(RxTest, SignalLoss)
 {
     init();
