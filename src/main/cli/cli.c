@@ -1147,9 +1147,11 @@ static void cliShowArgumentRangeError(const char *cmdName, char *name, int min, 
     }
 }
 
+// NULL when there is no further argument, also when currentArg already is NULL,
+// so callers can step through the arguments of an incomplete command.
 static const char *nextArg(const char *currentArg)
 {
-    const char *ptr = strchr(currentArg, ' ');
+    const char *ptr = currentArg ? strchr(currentArg, ' ') : NULL;
     while (ptr && *ptr == ' ') {
         ptr++;
     }
@@ -1343,7 +1345,7 @@ static void printAux(dumpFlags_t dumpMask, const modeActivationCondition_t *mode
     }
 }
 
-static void cliAux(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
 {
     int i, val = 0;
     const char *ptr;
@@ -1353,7 +1355,7 @@ static void cliAux(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
+        if (i >= 0 && i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
             modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
             uint8_t validArgumentCount = 0;
             ptr = nextArg(ptr);
@@ -1450,7 +1452,7 @@ static void printSerial(dumpFlags_t dumpMask, const serialConfig_t *serialConfig
     }
 }
 
-static void cliSerial(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliSerial(const char *cmdName, char *cmdline)
 {
     const char *format = "serial %d %d %ld %ld %ld %ld";
     if (isEmpty(cmdline)) {
@@ -2411,7 +2413,7 @@ static void printAdjustmentRange(dumpFlags_t dumpMask, const adjustmentRange_t *
     }
 }
 
-static void cliAdjustmentRange(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliAdjustmentRange(const char *cmdName, char *cmdline)
 {
     const char *format = "adjfunc %u %u %u %u %u %u %u %u %u %u %u %d %d";
     const char *ptr;
@@ -2534,7 +2536,7 @@ static void printLed(dumpFlags_t dumpMask, const ledConfig_t *ledConfigs, const 
     }
 }
 
-static void cliLed(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliLed(const char *cmdName, char *cmdline)
 {
     const char *format = "led %u %s";
     char ledConfigBuffer[20];
@@ -2548,7 +2550,7 @@ static void cliLed(const char *cmdName, char *cmdline)
         i = atoi(ptr);
         if (i >= 0 && i < LED_MAX_STRIP_LENGTH) {
             ptr = nextArg(cmdline);
-            if (parseLedStripConfig(i, ptr)) {
+            if (ptr && parseLedStripConfig(i, ptr)) {
                 generateLedConfig((ledConfig_t *)&ledStripStatusModeConfig()->ledConfigs[i], ledConfigBuffer, sizeof(ledConfigBuffer));
                 cliDumpPrintLinef(0, false, format, i, ledConfigBuffer);
             } else {
@@ -2577,7 +2579,7 @@ static void printColor(dumpFlags_t dumpMask, const hsvColor_t *colors, const hsv
     }
 }
 
-static void cliColor(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliColor(const char *cmdName, char *cmdline)
 {
     const char *format = "color %u %d,%u,%u";
     if (isEmpty(cmdline)) {
@@ -2585,9 +2587,9 @@ static void cliColor(const char *cmdName, char *cmdline)
     } else {
         const char *ptr = cmdline;
         const int i = atoi(ptr);
-        if (i < LED_CONFIGURABLE_COLOR_COUNT) {
+        if (i >= 0 && i < LED_CONFIGURABLE_COLOR_COUNT) {
             ptr = nextArg(cmdline);
-            if (parseColor(i, ptr)) {
+            if (ptr && parseColor(i, ptr)) {
                 const hsvColor_t *color = &ledStripStatusModeConfig()->colors[i];
                 cliDumpPrintLinef(0, false, format, i, color->h, color->s, color->v);
             } else {
@@ -3871,12 +3873,16 @@ static void cliFlashRead(const char *cmdName, char *cmdline)
 
 static void cliFlashEraseSector(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
+    // Without this, a bare command would erase the sector at address 0
+    if (isEmpty(cmdline)) {
+        cliShowInvalidArgumentCountError(cmdName);
+        return;
+    }
 
     const char *ptr = cmdline;
     uint32_t address = atoi(ptr);
     ptr = nextArg(cmdline);
-    uint32_t length = atoi(ptr);
+    uint32_t length = ptr ? atoi(ptr) : 0;
 
     const uint32_t sectorSize = flashGetGeometry()->sectorSize;
     const uint32_t totalSize = flashGetGeometry()->totalSize;
