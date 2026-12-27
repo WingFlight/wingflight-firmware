@@ -380,7 +380,7 @@ void processRcAdjustments(void)
                     lockAssigned = true;
                     if (!adjRange->adjStep) {
                         // Absolute lock knobs use the full receiver span, with
-                        // the profile strength at centre. No dirty flag or beeps.
+                        // off to the profile strength. No dirty flag or beeps.
                         dampedLockSetKnob(rcInput[adjRange->adjChannel + CONTROL_CHANNEL_COUNT]);
                         continue;
                     }
@@ -480,7 +480,7 @@ void processRcAdjustments(void)
             }
         }
         if (!lockAssigned) {
-            dampedLockSetKnob(1500);
+            dampedLockReleaseKnob();
         }
     }
 
