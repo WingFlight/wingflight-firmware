@@ -3770,6 +3770,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
         resetDampedLockConfig(dampedLockConfigsMutable(getCurrentPidProfileIndex()));
         memset(stickRateConfigsMutable(getCurrentPidProfileIndex()), 0, sizeof(stickRateConfig_t));
+        pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();
         break;
 

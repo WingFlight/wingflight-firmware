@@ -173,6 +173,7 @@ typedef struct pid_s {
     float gyroAuthority[PID_AXIS_COUNT];        // 0..1 of full travel, cap on P + D at weight 0
     float stickRate[PID_AXIS_COUNT];            // deg/s at full stick in DAMPED, 0 = off, see stickRateConfig_t
     float commandedRate[PID_AXIS_COUNT];        // deg/s, rotation the stick explains, see updateCommandedRate()
+    float commandedWeight;                      // 0..1, fades commandedRate out in the leveling modes
 
     float itermDecayRate[PID_AXIS_COUNT];
     float itermDecayLimit;

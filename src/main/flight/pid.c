@@ -116,6 +116,12 @@ static float pidClosedLoopTarget(int axis)
     return 0.0f;
 }
 
+// Share of the commanded rotation in use (see updateCommandedRate()): none in the leveling modes
+static float commandedWeightTarget(void)
+{
+    return FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE) ? 0.0f : 1.0f;
+}
+
 // Kf in use, per deg/s: the throw at the full-stick rate. In RATE scaled by the feedforward
 // match (the F gain); in DAMPED exactly the throw, so with the throw setpoint F is the throw
 // shape times stick_throw whatever the gains. Faded with the stick path between the two.
@@ -755,6 +761,7 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
         pid.rateBlend[i] = pidRateAxis(i) ? 1.0f : 0.0f;
         pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
     }
+    pid.commandedWeight = commandedWeightTarget();
 }
 
 void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
@@ -921,6 +928,9 @@ static void updateBaseModeWeights(int axis)
  *
  * All in the aircraft's frame, so it holds in reverse flight. While the reverse flight factor
  * fades the aircraft's answer to the stick is uncertain, so the commanded rate fades too.
+ *
+ * Off in the leveling modes, on yaw too, which has no P weight there to fade it out: they damp
+ * yaw in full whatever the setting.
  */
 static void updateCommandedRate(int axis, bool gyroActive)
 {
@@ -932,7 +942,8 @@ static void updateCommandedRate(int axis, bool gyroActive)
     }
 
     const float expected = pid.stickRate[axis] * getThrowSetpoint(axis) / getSetpointFullRate(axis) *
-                           reverseFlightGetStickSign(axis) * fabsf(reverseFlightGetAxisFactor(axis));
+                           reverseFlightGetStickSign(axis) * fabsf(reverseFlightGetAxisFactor(axis)) *
+                           pid.commandedWeight;
     const float smoothed = pid.commandedRate[axis] +
                            (gyroRate - pid.commandedRate[axis]) * pid.dT / (COMMANDED_RATE_TIME + pid.dT);
 
@@ -1696,6 +1707,7 @@ void pidController(const pidProfile_t *pidProfile, timeUs_t currentTimeUs)
 #endif
 
     const bool gyroActive = pid.pidMode != 0 && !gyroOverflowDetected();
+    pid.commandedWeight = fadeWeight(pid.commandedWeight, commandedWeightTarget());
     for (int axis = 0; axis < PID_AXIS_COUNT; axis++) {
         updateCommandedRate(axis, gyroActive);
     }

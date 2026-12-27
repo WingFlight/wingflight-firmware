@@ -1790,6 +1790,44 @@ TEST_F(PIDCommandedRateTest, OnlyInDamped)
     }
 }
 
+// ANGLE levels roll and pitch only, so yaw has no P weight there: its damping must stay whole,
+// and the change to and from DAMPED fades
+TEST_F(PIDCommandedRateTest, YawDampedInFullInAngle)
+{
+    auto yaw = [this](int ms) {
+        PIDIO input;
+        for (int i = 0; i < ms; i++) {
+            for (int axis = 0; axis < 4; axis++) input[axis].push_back(axis == 2 ? 1.0f : 0);
+        }
+        getResponse(input);
+        return pidGetAxisData()[2].P;
+    };
+    float P[2];
+    for (int on = 0; on < 2; on++) {
+        stickRateConfigsMutable(0)->rate[2] = on ? 200 : 0;
+        setup(0, 0, 0);
+        mockPidProfile->pid[2].P = 100;
+        ENABLE_FLIGHT_MODE(ANGLE_MODE);
+        pidInit(mockPidProfile);
+        gyro.gyroADCf[2] = -100;
+        P[on] = yaw(2000);
+    }
+    EXPECT_GT(P[0], 0.01f);
+    EXPECT_FLOAT_EQ(P[1], P[0]);
+
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
+    EXPECT_NEAR(yaw(3000), 0, 1e-5f);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
+    float last = 0;
+    for (int i = 0; i < 200; i++) {
+        const float now = yaw(1);
+        EXPECT_LT(fabsf(now - last), P[0] * 0.03f);
+        last = now;
+    }
+    EXPECT_NEAR(last, P[0], 1e-5f);
+    gyro.gyroADCf[2] = 0;
+}
+
 // Yaw's gyro and setpoint have the sign opposite to the stick's
 TEST_F(PIDCommandedRateTest, YawSign)
 {
