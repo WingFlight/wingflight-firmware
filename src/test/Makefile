@@ -497,6 +497,9 @@ fbus_sensor_unittest_SRC := \
 fbus_sensor_unittest_DEFINES := \
         USE_FBUS_MASTER=
 
+sbus2_esc_unittest_SRC := \
+        $(USER_DIR)/sensors/sbus2_esc.c
+
 fbus_sniffer_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_sniffer.c
 

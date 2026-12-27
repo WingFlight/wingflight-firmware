@@ -197,6 +197,7 @@ COMMON_SRC = \
             telemetry/sensors.c \
             telemetry/status.c \
             sensors/esc_sensor.c \
+            sensors/sbus2_esc.c \
 
 COMMON_DEVICE_SRC = \
             $(CMSIS_SRC) \
