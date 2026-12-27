@@ -73,8 +73,8 @@ uint32_t __timing[DEBUG_VALUE_COUNT];
 }
 
 // The correction at damped_lock = 100, as damped_lock.c defines it
-static const float GAIN = 0.04f;   // surface travel per degree
-static const float CAP = 0.30f;
+static const float GAIN = 0.014f;  // surface travel per degree
+static const float CAP = 0.105f;
 
 static float expectedSurface(float strength, float errorDeg)
 {
@@ -85,7 +85,7 @@ class DampedLockTest : public ::testing::Test {
   public:
     void SetUp() override {
         pgResetAll();
-        dampedLockSetKnob(1500);
+        dampedLockReleaseKnob();
         qEst = { 1, 0, 0, 0 };
         memset(stick, 0, sizeof(stick));
         memset(saturated, 0, sizeof(saturated));
@@ -345,10 +345,10 @@ TEST_F(DampedLockTest, OnlyOvershootRemainsAfterRollingRelease)
         rates[0] = rate;
         step(out);
         if (i == 1000) { EXPECT_FLOAT_EQ(out[0], 0); }
-        if (i == 1150) { EXPECT_NEAR(out[0], -0.00923f, 1e-4f); }
-        if (i == 1200) { EXPECT_NEAR(out[0], -0.18540f, 1e-4f); }
-        if (i == 1500) { EXPECT_NEAR(out[0], -0.29147f, 1e-4f); }
-        if (i == 3200) { EXPECT_NEAR(out[0], -0.25450f, 1e-4f); }
+        if (i == 1150) { EXPECT_NEAR(out[0], -0.00323f, 1e-4f); }
+        if (i == 1200) { EXPECT_NEAR(out[0], -0.06489f, 1e-4f); }
+        if (i == 1500) { EXPECT_NEAR(out[0], -0.102014f, 1e-4f); }
+        if (i == 3200) { EXPECT_NEAR(out[0], -0.089075f, 1e-4f); }
     }
 }
 
@@ -365,7 +365,7 @@ TEST_F(DampedLockTest, LiveProfileRetainsErrorUntilStrengthIsZero)
     dampedLockSetKnob(988);
     step(out);
     EXPECT_FLOAT_EQ(out[0], 0);
-    dampedLockSetKnob(1500);
+    dampedLockReleaseKnob();
     rates[0] = 50;
     step(out);
     EXPECT_FLOAT_EQ(out[0], 0);
@@ -381,7 +381,7 @@ TEST_F(DampedLockTest, KnifeEdgeReleasesPitchAndKeepsYaw)
     EXPECT_NEAR(out[1], 0, 1e-6f);
     rates[2] = 1000;
     step(out);
-    EXPECT_NEAR(out[2], -0.03975f, 1e-5f);
+    EXPECT_NEAR(out[2], -0.013912f, 1e-5f);
 }
 
 // The stick flies the axis: no correction, and the held attitude follows the aircraft so the
@@ -401,7 +401,7 @@ TEST_F(DampedLockTest, StickTakesOver)
     // The other axes kept their lock
     rotate(0, 5, 0);
     step(out);
-    EXPECT_LT(out[FD_PITCH], -0.1f);
+    EXPECT_LT(out[FD_PITCH], -0.035f);
 }
 
 // Where another loop closes the axis (RATE, leveling, ATT HOLD), pid.c passes weight 0
@@ -448,7 +448,7 @@ TEST_F(DampedLockTest, SaturationRelaxes)
     float out[3];
     hold(3000, out);
     EXPECT_NEAR(out[FD_ROLL], 0.0f, 1e-4f);
-    EXPECT_LT(out[FD_PITCH], -0.05f);
+    EXPECT_LT(out[FD_PITCH], -0.0175f);
 }
 
 TEST_F(DampedLockTest, StoredErrorIsBounded)
@@ -575,12 +575,12 @@ TEST_F(DampedLockTest, HeadingReleaseFadesNearVertical)
             step(out);
         }
         if (pitch == 70) {
-            EXPECT_NEAR(out[0], -0.051303f, 1e-5f);
-            EXPECT_NEAR(out[2], -0.053230f, 1e-5f);
+            EXPECT_NEAR(out[0], -0.017956f, 1e-5f);
+            EXPECT_NEAR(out[2], -0.01863f, 1e-5f);
         } else if (pitch == 85) {
-            EXPECT_NEAR(out[0], -0.174592f, 1e-5f);
+            EXPECT_NEAR(out[0], -0.061107f, 1e-5f);
         } else {
-            EXPECT_LT(out[0], -0.1f);
+            EXPECT_LT(out[0], -0.035f);
         }
     }
 }
@@ -642,9 +642,9 @@ TEST_F(DampedLockTest, ShallowTurnWithBiasedVertical)
         rates[2] = 17.0423f * cosf(DEGREES_TO_RADIANS(20));
         step(out);
     }
-    EXPECT_NEAR(out[0], 0.1980f, 0.001f);
-    EXPECT_NEAR(out[1], 0.1529f, 0.001f);
-    EXPECT_NEAR(out[2], -0.1072f, 0.001f);
+    EXPECT_NEAR(out[0], 0.0693f, 0.001f);
+    EXPECT_NEAR(out[1], 0.053515f, 0.001f);
+    EXPECT_NEAR(out[2], -0.03752f, 0.001f);
 }
 
 TEST_F(DampedLockTest, FadeAndHangRelease)
@@ -654,7 +654,7 @@ TEST_F(DampedLockTest, FadeAndHangRelease)
     step(out);
     damped = false;
     hold(150, out);
-    EXPECT_NEAR(out[0], -0.07f, 0.01f);
+    EXPECT_NEAR(out[0], -0.0245f, 0.01f);
     hold(151, out);
     EXPECT_NEAR(out[0], 0, 1e-6f);
     damped = true;
@@ -663,7 +663,7 @@ TEST_F(DampedLockTest, FadeAndHangRelease)
     rotate(5, 5, 0);
     step(out);
     EXPECT_FLOAT_EQ(out[0], 0);
-    EXPECT_LT(out[1], -0.1f);
+    EXPECT_LT(out[1], -0.035f);
 }
 
 TEST_F(DampedLockTest, InvalidRateOrTimeSkipsIntegrationAndLeak)
@@ -681,29 +681,36 @@ TEST_F(DampedLockTest, InvalidRateOrTimeSkipsIntegrationAndLeak)
     EXPECT_NEAR(out[0], value, 1e-6f);
 }
 
-TEST_F(DampedLockTest, KnobKeepsProfileAndTracksProfileChange)
+TEST_F(DampedLockTest, KnobScalesProfileAndTracksProfileChange)
 {
     for (int strength : { 0, 40, 100 }) {
         config.strength = strength;
         dampedLockInit(&config);
-        for (int pulse : { 1490, 1500, 1510 }) {
-            dampedLockSetKnob(pulse);
-            EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength);
-        }
         dampedLockSetKnob(988);
         EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 0);
-        dampedLockSetKnob(1239);
+        dampedLockSetKnob(1249);
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength / 4);
+        dampedLockSetKnob(1500);
         EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength / 2);
-        dampedLockSetKnob(2012);
-        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 100);
-        dampedLockSetKnob(1761);
-        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 50 + strength / 2);
-        dampedLockSetKnob(0);
-        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 50 + strength / 2);
+        dampedLockSetKnob(2012);        // never more than the profile
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength);
+        dampedLockSetKnob(1500);
+        dampedLockSetKnob(0);           // invalid pulse: keeps the last position
+        EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), strength / 2);
     }
     config.strength = 40;
     dampedLockInit(&config);
-    EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 70);
+    EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 20);
+    dampedLockReleaseKnob();
+    EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 40);
+}
+
+TEST_F(DampedLockTest, ReleasedKnobKeepsSteppedAdjustment)
+{
+    dampedLockSetKnob(1500);
+    set_ADJUSTMENT_DAMPED_LOCK(30);
+    dampedLockReleaseKnob();
+    EXPECT_EQ(get_ADJUSTMENT_DAMPED_LOCK(), 30);
 }
 
 TEST_F(DampedLockTest, LogReportsGroundScaleSaturationAndReset)
@@ -717,7 +724,7 @@ TEST_F(DampedLockTest, LogReportsGroundScaleSaturationAndReset)
     dampedLockGetLog(&log);
     EXPECT_EQ(log.flags, 1 + 4 + 8 + 16 + 32);
     EXPECT_EQ(log.strength, 250);
-    EXPECT_EQ(log.surface[0], -75);
+    EXPECT_EQ(log.surface[0], -26);
     EXPECT_EQ(log.error[0], -600);
     EXPECT_EQ(log.authority[0], 1000);
     EXPECT_EQ(log.letGo[0], 533);

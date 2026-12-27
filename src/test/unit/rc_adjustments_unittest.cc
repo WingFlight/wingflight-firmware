@@ -35,6 +35,7 @@ static int beeps;
 static int dirty;
 static int knob;
 void dampedLockSetKnob(int pulse) { knob = pulse; }
+void dampedLockReleaseKnob(void) { knob = -1; }
 
 // Pitch P lives in the PID profile, so it gets one value per profile here.
 static int pitchP[2];
@@ -239,7 +240,7 @@ TEST_F(StepAdjustmentTest, LockKnobIsLiveAndRejectsSwitches)
 
     adjustmentRangesMutable(1)->function = ADJUSTMENT_PID_PROFILE;
     processRcAdjustments();
-    EXPECT_EQ(knob, 1500);
+    EXPECT_EQ(knob, -1);
     adjustmentRangesMutable(1)->function = ADJUSTMENT_NONE;
     modeActivationConditionsMutable(0)->range = { -50, 50 };
     EXPECT_FALSE(dampedLockChannelAvailable(0, ADJ_CHANNEL));

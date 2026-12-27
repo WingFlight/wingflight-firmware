@@ -326,7 +326,7 @@ def check_surfaces(msp, outputs, feed, lock):
     # the lock has a 25% scale and releases quickly.
     s1, s2, _, _ = surfaces(outputs, msp, seconds=0.08, throttle=1000, aux1=1900)
     if lock:
-        if s1 * roll_sign > -10 or s2 * roll_sign < 10:
+        if s1 * roll_sign > -7 or s2 * roll_sign < 7:
             raise Failure("no lock correction after roll: S1 %+.0f S2 %+.0f us" % (s1, s2))
     elif max(abs(s1), abs(s2)) > 5:
         raise Failure("residual correction with lock off: S1 %+.0f S2 %+.0f us" % (s1, s2))

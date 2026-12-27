@@ -47,9 +47,10 @@
 #define DAMPED_LOCK_FADE_TIME 0.3f
 
 // The correction at damped_lock = 100: surface travel per degree of error, and the cap it eases
-// into (1.0 = full travel). Both scale with the strength.
-#define DAMPED_LOCK_GAIN_MAX     0.04f
-#define DAMPED_LOCK_CAP_MAX      0.30f
+// into (1.0 = full travel). Both scale with the strength. Sized from flight logs: 0.04 and 0.30
+// held far too hard over most of the range.
+#define DAMPED_LOCK_GAIN_MAX     0.014f
+#define DAMPED_LOCK_CAP_MAX      0.105f
 
 // Lock strength before takeoff, as angleModeApply and ATT HOLD use, so the lock can be tested on
 // the bench without full-strength surface kicks. The held attitude also follows the aircraft at
@@ -77,7 +78,8 @@ typedef struct {
     bool        enabled;
     bool        holding;
     float       profileStrength;
-    float       knob;           // -1..1, centre uses the current profile
+    bool        knobAssigned;   // false: the profile strength applies as it is
+    float       knob;           // 0..1 of the profile strength
     float       strength;       // 0..1
     float       leakRate;       // 1/s
     float       relaxRate;      // 1/s
@@ -97,8 +99,7 @@ static FAST_DATA_ZERO_INIT dampedLockState_t lock;
 // without ever writing the result back to either profile.
 static void applyKnob(void)
 {
-    lock.strength = lock.profileStrength + lock.knob *
-        (lock.knob < 0 ? lock.profileStrength : 1.0f - lock.profileStrength);
+    lock.strength = lock.profileStrength * (lock.knobAssigned ? lock.knob : 1.0f);
 }
 
 void dampedLockSetKnob(int pulse)
@@ -106,8 +107,19 @@ void dampedLockSetKnob(int pulse)
     if (pulse < 800 || pulse > 2200) {
         return;
     }
-    lock.knob = constrainf((pulse - constrain(pulse, 1490, 1510)) / 502.0f, -1, 1);
+    // 988..2012 us with a small margin, so both ends of the travel are reached
+    lock.knob = constrainf((pulse - 998) / 1004.0f, 0.0f, 1.0f);
+    lock.knobAssigned = true;
     applyKnob();
+}
+
+void dampedLockReleaseKnob(void)
+{
+    // Only on the change: a stepped adjustment must keep its value otherwise
+    if (lock.knobAssigned) {
+        lock.knobAssigned = false;
+        applyKnob();
+    }
 }
 
 INIT_CODE void dampedLockInit(const dampedLockConfig_t *config)
@@ -127,7 +139,7 @@ int get_ADJUSTMENT_DAMPED_LOCK(void)
 void set_ADJUSTMENT_DAMPED_LOCK(int value)
 {
     // Stepped adjustments last until the next profile load.
-    lock.knob = 0;
+    lock.knobAssigned = false;
     lock.strength = constrain(value, 0, DAMPED_LOCK_MAX) / 100.0f;
 }
 

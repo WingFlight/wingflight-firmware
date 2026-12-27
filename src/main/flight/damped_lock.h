@@ -40,6 +40,10 @@ typedef struct {
 } dampedLockLog_t;
 
 void dampedLockGetLog(dampedLockLog_t *log);
+
+// The lock knob (adjustment 126, continuous): 0 to 100 % of the profile strength over the
+// receiver span. Released, the profile strength applies in full.
 void dampedLockSetKnob(int pulse);
+void dampedLockReleaseKnob(void);
 
 ADJFUN_DECLARE(DAMPED_LOCK)

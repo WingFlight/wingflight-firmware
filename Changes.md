@@ -86,6 +86,23 @@ motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
 vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
 `REVERSE_FLIGHT`.
 
+## DAMPED lock is weaker and its knob scales the saved strength
+
+Flight logs showed the lock was far too strong over most of its range. At
+`damped_lock` = 100 it now gives 0.014 of surface travel per degree of error,
+easing into 0.105 (was 0.04 and 0.30), so 100 is what 35 was
+(`src/main/flight/damped_lock.c`).
+
+The continuous knob of adjustment 126 now runs from off at the low end to the
+saved `damped_lock` at the high end. It had the saved strength at centre and
+always 100% at the top. It never exceeds the saved strength, so with
+`damped_lock` = 0, the default, the knob does nothing: set a strength first.
+Without a knob the saved strength applies in full, as before.
+
+- No setting, MSP layout or PG change. Saved strengths are kept and act at
+  about a third of their former effect: review them.
+- The logged and live strength is still in percent of the new, lower maximum.
+
 ## DAMPED lock follows stick rotation immediately
 
 `src/main/flight/damped_lock.c` integrates filtered body rates and releases
@@ -95,9 +112,8 @@ roll rate can sustain a correction. In `src/main/flight/pid.c` the lock
 fades over 0.3 s across modes and releases roll with prop-hang relax.
 
 - Adjustment 126 in `src/main/fc/rc_adjustments.c` now leaves profiles
-  unchanged. Its continuous mapping uses the full knob span with the
-  stored strength at centre, off at low and 100% at high. Review existing
-  assignments before use. Reserve one AUX channel separate from switches.
+  unchanged. Its continuous mapping uses the full knob span (see above).
+  Reserve one AUX channel separate from switches.
 - `MSP2_WING_EFFECTIVE_PID_GAINS` payload v4 appends a U8 live percentage
   before ground scaling. Base-mode v5 and the saved settings are unchanged.
 - `blackbox_log_lock` enables optional field group 22 in
