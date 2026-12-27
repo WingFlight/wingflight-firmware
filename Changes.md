@@ -2363,6 +2363,15 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### CLI commands with missing arguments or a negative index
+
+`aux`, `adjfunc`, `serial`, `led` and `color` read from a NULL pointer when the
+command ended before all of its arguments; they now handle it. `aux` and `color`
+refuse a negative index, which wrote in front of the configuration array.
+`flash_erase_sector <address>` works without the optional length and erases one
+sector; without an address it is refused. Ported from rotorflight-firmware#651,
+except for `flash_erase_sector`. No MSP or configuration changes.
+
 ### Continuous servo trim no longer changes the saved servo center
 
 A continuous ("Absolute") `SERVO_TRIM_ROLL/PITCH/YAW` adjustment, where a pot or
