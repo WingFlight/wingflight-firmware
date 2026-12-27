@@ -1529,6 +1529,8 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int i = 0; i < 3; i++)
             rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
         sbufWriteU8(dst, rateAxes);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU16(dst, stickRateConfigs(getCurrentPidProfileIndex())->rate[i]);
         break;
     }
 
@@ -3767,6 +3769,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
         resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
         resetDampedLockConfig(dampedLockConfigsMutable(getCurrentPidProfileIndex()));
+        memset(stickRateConfigsMutable(getCurrentPidProfileIndex()), 0, sizeof(stickRateConfig_t));
+        pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();
         break;
 
@@ -5052,12 +5056,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
         // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
-        // with the DAMPED lock (version 5) or 14 with rate_mode too; what is left out
-        // keeps its value. Throws are clamped where they are used, the axis
+        // with the DAMPED lock (version 5), 14 with rate_mode or 20 with damped_stick_rate
+        // too; what is left out keeps its value. Throws are clamped where they are used, the axis
         // settings on load (pidLoadProfile()).
         // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
         // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
-        if ((dataSize != 9 && dataSize != 13 && dataSize != 14) || ARMING_FLAG(ARMED)) {
+        if ((dataSize != 9 && dataSize != 13 && dataSize != 14 && dataSize != 20) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
         }
         throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
@@ -5079,6 +5083,11 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             const uint8_t rateAxes = sbufReadU8(src);
             for (int i = 0; i < 3; i++)
                 axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
+        }
+        if (dataSize >= 20) {
+            stickRateConfig_t *stickRate = stickRateConfigsMutable(getCurrentPidProfileIndex());
+            for (int i = 0; i < 3; i++)
+                stickRate->rate[i] = MIN(sbufReadU16(src), DAMPED_STICK_RATE_MAX);
         }
         pidLoadProfile(currentPidProfile);
         tuneAdvisorTuneChanged();

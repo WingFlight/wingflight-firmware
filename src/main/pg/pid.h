@@ -254,5 +254,15 @@ PG_DECLARE_ARRAY(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs);
 
 void resetDampedLockConfig(dampedLockConfig_t *config);
 
+// How fast the aircraft turns at full stick in DAMPED (updateCommandedRate() in flight/pid.c), one
+// per PID profile. Separate storage, so adding it did not reset existing PID profiles.
+#define DAMPED_STICK_RATE_MAX       2000
+
+typedef struct {
+    uint16_t rate[PID_AXIS_COUNT];  // deg/s. 0 = off: the gyro damps all rotation
+} stickRateConfig_t;
+
+PG_DECLARE_ARRAY(stickRateConfig_t, PID_PROFILE_COUNT, stickRateConfigs);
+
 // Positive axis overrides use the SAFE-style range; zero preserves the legacy shared value.
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis);

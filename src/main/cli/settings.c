@@ -1167,6 +1167,10 @@ const clivalue_t valueTable[] = {
     { "damped_lock_deadband",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, deadband) },
     { "damped_lock_relax_time",     VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { DAMPED_LOCK_RELAX_TIME_MIN, 250 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, relax_time) },
 
+    // DAMPED: how fast the aircraft turns at full stick (roll, pitch, yaw), deg/s. The gyro leaves
+    // steady rotation with the stick alone up to this rate. 0 = off. Clamped on load.
+    { "damped_stick_rate",          VAR_UINT16 | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_STICK_RATE_CONFIG, offsetof(stickRateConfig_t, rate) },
+
     { "angle_level_strength",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_strength) },
     { "angle_level_limit",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_limit) },
     { "angle_level_damping",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, LEVEL_DAMPING_MAX }, PG_LEVEL_CONFIG, offsetof(levelConfig_t, damping) },

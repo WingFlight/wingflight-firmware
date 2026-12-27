@@ -316,22 +316,27 @@ def check_msp_config(msp):
 
 
 def check_msp_rate_mode(msp):
-    """rate_mode at the end of MSP2_WING_BASE_MODE_CONFIG, optional in the SET."""
+    """The lock, rate_mode and damped_stick_rate at the end of MSP2_WING_BASE_MODE_CONFIG,
+    optional in the SET."""
     get = lambda: msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
     put = lambda payload: msp.query(MSP2_SET_BASE_MODE_CONFIG, payload, v2=True)
     cfg = get()
-    check("base mode reply: version 5, 16 bytes, RATE on every axis",
-          len(cfg) == 16 and cfg[0] == 5 and cfg[15] == 7, cfg.hex(" "))
+    check("base mode reply: version 5, 22 bytes, RATE on every axis, stick rates off",
+          len(cfg) == 22 and cfg[0] == 5 and cfg[15] == 7 and cfg[16:] == bytes(6), cfg.hex(" "))
     lock = bytes([40, 25, 8, 15])
+    ok = put(cfg[1:10] + cfg[11:16] + struct.pack("<3H", 800, 260, 9999))
+    rates = struct.pack("<3H", 800, 260, 2000)
+    check("SET of 20 bytes takes the stick rates, limited to 2000",
+          ok is not None and get()[11:] == cfg[11:16] + rates, get().hex(" "))
     ok = put(cfg[1:10] + lock + b"\x05")
-    check("SET of 14 bytes takes the DAMPED lock and rate_mode",
-          ok is not None and get()[11:] == lock + b"\x05", get().hex(" "))
+    check("SET of 14 bytes takes the DAMPED lock and rate_mode, keeps the stick rates",
+          ok is not None and get()[11:] == lock + b"\x05" + rates, get().hex(" "))
     ok = put(cfg[1:10] + cfg[11:15])
     check("SET of 13 bytes takes the lock, keeps rate_mode",
-          ok is not None and get()[11:] == cfg[11:15] + b"\x05", get().hex(" "))
+          ok is not None and get()[11:] == cfg[11:15] + b"\x05" + rates, get().hex(" "))
     put(cfg[1:10] + lock + b"\x05")
     ok = put(cfg[1:10])
-    check("SET of 9 bytes keeps both", ok is not None and get()[11:] == lock + b"\x05", get().hex(" "))
+    check("SET of 9 bytes keeps them all", ok is not None and get()[11:] == lock + b"\x05" + rates, get().hex(" "))
     check("SET refuses 10 bytes", put(cfg[1:10] + b"\x05") is None)
     check("SET refuses the reply's own length", put(cfg) is None)
     put(cfg[1:10] + cfg[11:])

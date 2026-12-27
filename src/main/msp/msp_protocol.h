@@ -414,8 +414,9 @@
 // PID profile, from version 5 the DAMPED lock (dampedLockConfig_t): U8 strength, leak time,
 // deadband, relax time, then, if the reply has it, U8 rate_mode (bit 0 roll, 1 pitch, 2 yaw: the RATE
 // switch applies to the axis, else it stays DAMPED). The throws share the axis expo
-// (MSP_RC_TUNING). Set: the same settings without the version byte and status, 14 bytes, or 13
-// without rate_mode, or 9 without the lock too; what is left out keeps its value.
+// (MSP_RC_TUNING). Then, if the reply has it, U16 x3 damped_stick_rate (deg/s, 0 = off) of the PID
+// profile. Set: the same settings without the version byte and status, 20 bytes, or 14 without
+// damped_stick_rate, or 13 without rate_mode, or 9 without the lock too; what is left out keeps its value.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
 // Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0

@@ -232,6 +232,9 @@ void pgResetFn_dampedLockConfigs(dampedLockConfig_t *configs)
     }
 }
 
+// All 0 (off)
+PG_REGISTER_ARRAY(stickRateConfig_t, PID_PROFILE_COUNT, stickRateConfigs, PG_STICK_RATE_CONFIG, 0);
+
 // v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
 // v1->v2: rate_mode added.
 PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 2);

@@ -116,6 +116,12 @@ static float pidClosedLoopTarget(int axis)
     return 0.0f;
 }
 
+// Share of the commanded rotation in use (see updateCommandedRate()): none in the leveling modes
+static float commandedWeightTarget(void)
+{
+    return FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE) ? 0.0f : 1.0f;
+}
+
 // Kf in use, per deg/s: the throw at the full-stick rate. In RATE scaled by the feedforward
 // match (the F gain); in DAMPED exactly the throw, so with the throw setpoint F is the throw
 // shape times stick_throw whatever the gains. Faded with the stick path between the two.
@@ -205,6 +211,7 @@ void INIT_CODE pidReset(void)
 {
     memset(pid.data, 0, sizeof(pid.data));
     memset(pid.reverseTrim, 0, sizeof(pid.reverseTrim));
+    memset(pid.commandedRate, 0, sizeof(pid.commandedRate));
 
     memset(pid.snapAboveTime, 0, sizeof(pid.snapAboveTime));
     pid.snapActive = false;
@@ -719,6 +726,7 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
         pid.itermStickLimit[i] = MIN(pidAxisConfig->iterm_stick_limit[i], 100) * 0.01f;
         pid.gyroAuthority[i] = constrain(pidAxisConfig->gyro_authority[i], GYRO_AUTHORITY_MIN, 100) * 0.01f;
         pid.rateMode[i] = pidAxisConfig->rate_mode[i];
+        pid.stickRate[i] = MIN(stickRateConfigs(getCurrentPidProfileIndex())->rate[i], DAMPED_STICK_RATE_MAX);
     }
 
 
@@ -753,6 +761,7 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
         pid.rateBlend[i] = pidRateAxis(i) ? 1.0f : 0.0f;
         pid.pWeight[i] = pid.iWeight[i] = pidClosedLoopTarget(i);
     }
+    pid.commandedWeight = commandedWeightTarget();
 }
 
 void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
@@ -767,6 +776,7 @@ void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileI
         memcpy(propHangConfigsMutable(dstPidProfileIndex), propHangConfigs(srcPidProfileIndex), sizeof(propHangConfig_t));
         memcpy(pidAxisConfigsMutable(dstPidProfileIndex), pidAxisConfigs(srcPidProfileIndex), sizeof(pidAxisConfig_t));
         memcpy(dampedLockConfigsMutable(dstPidProfileIndex), dampedLockConfigs(srcPidProfileIndex), sizeof(dampedLockConfig_t));
+        memcpy(stickRateConfigsMutable(dstPidProfileIndex), stickRateConfigs(srcPidProfileIndex), sizeof(stickRateConfig_t));
     }
 }
 
@@ -901,6 +911,43 @@ static void updateBaseModeWeights(int axis)
     pid.iWeight[axis] = fadeWeight(pid.iWeight[axis], closedLoop);
 
     DEBUG_AXIS(ITERM_RELAX, axis, 7, pid.pWeight[axis] * 1000);
+}
+
+/*
+ * Commanded rotation
+ *
+ * In DAMPED the gyro should not fight a rotation the pilot asks for: in logs P took 26-42 % of the
+ * roll throw at small sticks, and the lock pushed against it too. The stick says how fast the
+ * aircraft should turn: damped_stick_rate at full stick, shaped like the throw. Rotation in that
+ * direction, up to that rate, is commanded; P damps, and the lock opposes, only the rest.
+ *
+ * This is no rate loop: a steady rotation short of the rate gets nothing added to reach it. Only
+ * sustained rotation counts (COMMANDED_RATE_TIME, pid.h), so a wobble while holding stick is still damped
+ * both ways. The limit is on the filter's own state: when the stick is let go the commanded rate
+ * goes with it, and the damping that stops the rotation is back at once.
+ *
+ * All in the aircraft's frame, so it holds in reverse flight. While the reverse flight factor
+ * fades the aircraft's answer to the stick is uncertain, so the commanded rate fades too.
+ *
+ * Off in the leveling modes, on yaw too, which has no P weight there to fade it out: they damp
+ * yaw in full whatever the setting.
+ */
+static void updateCommandedRate(int axis, bool gyroActive)
+{
+    const float gyroRate = gyro.gyroADCf[axis];
+
+    if (pid.stickRate[axis] <= 0 || !gyroActive || !isfinitef(gyroRate)) {
+        pid.commandedRate[axis] = 0;
+        return;
+    }
+
+    const float expected = pid.stickRate[axis] * getThrowSetpoint(axis) / getSetpointFullRate(axis) *
+                           reverseFlightGetStickSign(axis) * fabsf(reverseFlightGetAxisFactor(axis)) *
+                           pid.commandedWeight;
+    const float smoothed = pid.commandedRate[axis] +
+                           (gyroRate - pid.commandedRate[axis]) * pid.dT / (COMMANDED_RATE_TIME + pid.dT);
+
+    pid.commandedRate[axis] = constrainf(smoothed, fminf(expected, 0), fmaxf(expected, 0));
 }
 
 static void updateCrossAxisRelax(void)
@@ -1409,9 +1456,10 @@ static void pidApplyMode1(uint8_t axis)
     // Cross-axis relax
     const float crossAxisRelax = getCrossAxisRelaxFactor(axis);
 
-    // P's error: the setpoint weighted (see updateBaseModeWeights()), 1 = the rate error
+    // P's error: the setpoint weighted (see updateBaseModeWeights()), 1 = the rate error. At 0 it
+    // is the rotation the stick doesn't explain (see updateCommandedRate())
     const float pWeight = pid.pWeight[axis];
-    const float pErrorRate = pWeight * setpoint - gyroRate;
+    const float pErrorRate = pWeight * setpoint + (1.0f - pWeight) * pid.commandedRate[axis] - gyroRate;
 
     // Snap relax: feedback pushing against a snapped stick
     const float snapRelax = getSnapRelaxFactor(axis, errorRate, setpoint);
@@ -1658,13 +1706,18 @@ void pidController(const pidProfile_t *pidProfile, timeUs_t currentTimeUs)
     DEBUG(GAIN_ATTEN, 4, STATE(GPS_FIX) ? 1 : 0);
 #endif
 
+    const bool gyroActive = pid.pidMode != 0 && !gyroOverflowDetected();
+    pid.commandedWeight = fadeWeight(pid.commandedWeight, commandedWeightTarget());
+    for (int axis = 0; axis < PID_AXIS_COUNT; axis++) {
+        updateCommandedRate(axis, gyroActive);
+    }
+
 #ifdef USE_ACC
     // All axes use this cycle's mode and prop-hang release. Even an uncommanded
     // yaw axis in a bank can oppose a leveling or navigation controller.
     const bool damped = !FLIGHT_MODE(RATE_MODE | ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
                                       LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
-    const bool gyroActive = pid.pidMode != 0 && !gyroOverflowDetected();
-    dampedLockUpdate(gyroActive ? gyro.gyroADCf : NULL, damped, pid.propHangRelax);
+    dampedLockUpdate(gyroActive ? gyro.gyroADCf : NULL, pid.commandedRate, damped, pid.propHangRelax);
 #endif
 
     // Apply PID for each axis. Only mode 0 (feedforward only, no gyro) and mode 1
