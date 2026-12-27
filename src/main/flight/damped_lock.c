@@ -89,6 +89,7 @@ typedef struct {
     float       errorRad[3];    // body-frame error after letting go
     float       authority[3];   // stick authority times weight
     float       letGo[3];       // 1/s applied this loop
+    float       turnRate[3];    // deg/s, the smoothed turn without its heading part
     float       surface[3];     // the correction
     uint8_t     flags[3];
 } dampedLockState_t;
@@ -152,6 +153,7 @@ static void dampedLockReset(void)
         lock.errorRad[i] = 0.0f;
         lock.authority[i] = 0.0f;
         lock.letGo[i] = 0.0f;
+        lock.turnRate[i] = 0.0f;
         lock.surface[i] = 0.0f;
         lock.flags[i] = 0;
     }
@@ -220,23 +222,33 @@ static float verticalComponent(const float v[3], const float g[3])
 }
 
 // Express the old error in the new body frame and move the reference by the
-// stick-flown share in the same cycle. Both increments are normalised below
-// in one operation: the two scalar normalisation factors cancel.
-static void followRotation(quaternion *error, const float rate[3], float dt,
+// stick-flown share, and all of the commanded rotation, in the same cycle.
+// Both increments are normalised below in one operation: the two scalar
+// normalisation factors cancel.
+static void followRotation(quaternion *error, const float rate[3], const float commanded[3], float dt,
                            const float g[3], float release)
 {
     float follow[3];
     for (int i = 0; i < 3; i++) {
-        follow[i] = rate[i] * (1.0f - lock.authority[i]);
+        follow[i] = rate[i] * (1.0f - lock.authority[i]) + commanded[i] * lock.authority[i];
     }
 
     // Leave the vertical part to swing-twist release. Projection can introduce
-    // motion on another axis: never follow more than the actual non-heading turn.
+    // motion on another axis: never follow more than the actual non-heading turn or the
+    // commanded one. The commanded one counts too, as it is a smoothed rate: a wobble on top of
+    // it swings below it as much as above, and cutting one half off would add up to an error.
+    // It counts only as far as the aircraft does turn that way on average: in a banked turn
+    // held with elevator the commanded pitch rate alone is not all heading, but the turn is.
     const float heading = release * verticalComponent(rate, g);
     const float stickHeading = release * verticalComponent(follow, g);
+    const float commandedHeading = release * verticalComponent(commanded, g);
     for (int i = 0; i < 3; i++) {
         const float motion = rate[i] - heading * g[i];
-        follow[i] = constrainf(follow[i] - stickHeading * g[i], MIN(0.0f, motion), MAX(0.0f, motion));
+        lock.turnRate[i] += (motion - lock.turnRate[i]) * dt / (COMMANDED_RATE_TIME + dt);
+        const float asked = constrainf(commanded[i] - commandedHeading * g[i],
+                                       fminf(0.0f, lock.turnRate[i]), fmaxf(0.0f, lock.turnRate[i]));
+        follow[i] = constrainf(follow[i] - stickHeading * g[i], fminf(0.0f, fminf(motion, asked)),
+                               fmaxf(0.0f, fmaxf(motion, asked)));
     }
 
     const float k = DEGREES_TO_RADIANS(0.5f * dt);
@@ -275,7 +287,7 @@ STATIC_UNIT_TESTED float dampedLockAuthority(float deflection, float deadband)
     return sq(1.0f - x);
 }
 
-void dampedLockUpdate(const float rate[3], bool damped, float rollRelease)
+void dampedLockUpdate(const float rate[3], const float commanded[3], bool damped, float rollRelease)
 {
     const float *g = rMat[2];
     if (!rate || !lock.enabled || lock.strength <= 0 || !isAttitudeEstimateReady() ||
@@ -319,7 +331,7 @@ void dampedLockUpdate(const float rate[3], bool damped, float rollRelease)
     quaternion qError;
     dampedLockRotationVectorToQuat(lock.errorRad, &qError);
     if (valid) {
-        followRotation(&qError, rate, dt, g, release);
+        followRotation(&qError, rate, commanded, dt, g, release);
     }
     releaseHeading(&qError, g, release);
 

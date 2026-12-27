@@ -1815,6 +1815,9 @@ static bool blackboxWriteSysinfo(void)
                                                                             dampedLockConfigs(getCurrentPidProfileIndex())->deadband,
                                                                             dampedLockConfigs(getCurrentPidProfileIndex())->relax_time,
                                                                             lockKnobChannel());
+        BLACKBOX_PRINT_HEADER_LINE("damped_stick_rate", "%d,%d,%d",        stickRateConfigs(getCurrentPidProfileIndex())->rate[0],
+                                                                            stickRateConfigs(getCurrentPidProfileIndex())->rate[1],
+                                                                            stickRateConfigs(getCurrentPidProfileIndex())->rate[2]);
         BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
                                                                             pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);

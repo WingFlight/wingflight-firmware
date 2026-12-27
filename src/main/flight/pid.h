@@ -81,6 +81,10 @@
 #define YAW_F_TERM_SCALE            FW_F_TERM_SCALE
 #define YAW_B_TERM_SCALE            FW_B_TERM_SCALE
 
+// Smoothing of the rotation that counts as commanded by the stick, s. See updateCommandedRate();
+// the DAMPED lock smooths the aircraft's turn with the same time.
+#define COMMANDED_RATE_TIME         0.2f
+
 typedef struct {
     float P;
     float I;
@@ -167,6 +171,8 @@ typedef struct pid_s {
     float pWeight[PID_AXIS_COUNT];              // 0..1, P's share of the setpoint in use, faded
     float iWeight[PID_AXIS_COUNT];              // 0..1, share of I in use, faded
     float gyroAuthority[PID_AXIS_COUNT];        // 0..1 of full travel, cap on P + D at weight 0
+    float stickRate[PID_AXIS_COUNT];            // deg/s at full stick in DAMPED, 0 = off, see stickRateConfig_t
+    float commandedRate[PID_AXIS_COUNT];        // deg/s, rotation the stick explains, see updateCommandedRate()
 
     float itermDecayRate[PID_AXIS_COUNT];
     float itermDecayLimit;

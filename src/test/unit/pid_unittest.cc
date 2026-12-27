@@ -19,6 +19,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "gtest/gtest.h"
 #include "gmock/gmock.h"
@@ -71,8 +72,10 @@ bool attHoldIsHolding(int) { return mockAttHoldHolding; }
 void dampedLockInit(const dampedLockConfig_t *) {}
 float mockDampedLockSurface = 0;
 float mockDampedLockWeight[3] = { -1, -1, -1 };
-void dampedLockUpdate(const float *rate, bool damped, float release)
+float mockCommanded[3];    // the rotation the lock is told the stick explains
+void dampedLockUpdate(const float *rate, const float *commanded, bool damped, float release)
 {
+    memcpy(mockCommanded, commanded, sizeof(mockCommanded));
     mockDampedLockWeight[0] = rate && damped ? 1.0f - release : 0;
     mockDampedLockWeight[1] = mockDampedLockWeight[2] = rate && damped ? 1.0f : 0;
 }
@@ -997,6 +1000,28 @@ TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
     EXPECT_NEAR(rollOutput(0, 100), -forward, fabsf(forward) * 1e-3f);
 }
 
+// The commanded rotation is the aircraft's: in reverse the stick turns it the other way round, and
+// in the handover, with the aircraft's answer uncertain, nothing counts as commanded
+TEST_F(PIDReverseFlightTest, CommandedRateInReverse)
+{
+    DISABLE_FLIGHT_MODE(RATE_MODE);
+    stickRateConfigsMutable(0)->rate[0] = 400;
+    onlyRoll(100, 100);
+    fly(300, 2.0f);
+    rollOutput(1.0f, 200);
+    EXPECT_GT(mockCommanded[0], 100);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    rollOutput(1.0f, 200);
+    EXPECT_FLOAT_EQ(mockCommanded[0], 0);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    rollOutput(1.0f, 200);
+    EXPECT_FLOAT_EQ(mockCommanded[0], 0);
+    rollOutput(1.0f, -200);
+    EXPECT_LT(mockCommanded[0], -100);
+}
+
 // Falling out of a reverse hang the aircraft still turns fast when the thrust goes forward
 // again. On a coupled axis (rudder linked to the gimbal yaw) the gyro is already back on in
 // the handover, and I used to integrate the left-over rotation to its limit.
@@ -1643,6 +1668,168 @@ TEST_F(PIDDamperTest, DampedThrowIndependentOfGains)
         }
     }
     mockPidProfile->master_gain[0] = 100;
+}
+
+// Commanded rotation (damped_stick_rate): the gyro leaves the rotation the stick explains alone
+class PIDCommandedRateTest : public PIDDamperTest {
+  public:
+    void setupRate(uint16_t rate, uint16_t P = 100)
+    {
+        stickRateConfigsMutable(0)->rate[0] = rate;
+        setup(P, 100, 0);
+    }
+    // P's share of the last output, of the surface travel
+    float damping() { return pidGetAxisData()[0].P; }
+    // What P gives for a rotation with nothing commanded, once the gyro filter has settled
+    float fullDamping(float rate)
+    {
+        setupRate(0);
+        roll(0, rate, 1000);
+        return damping();
+    }
+};
+
+TEST_F(PIDCommandedRateTest, OffByDefault)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        for (uint16_t rate : stickRateConfigs(i)->rate) EXPECT_EQ(rate, 0);
+    }
+    setup(100, 100, 0);
+    const float centred = roll(0, 200, 1000).back();
+    EXPECT_LT(centred, -0.01f);
+    EXPECT_NEAR(roll(1.0f, 200, 1000).back(), mockThrow + centred, 1e-6f);
+    EXPECT_FLOAT_EQ(mockCommanded[0], 0);
+}
+
+TEST_F(PIDCommandedRateTest, SteadyRotationWithTheStickIsLeftAlone)
+{
+    for (float dir : { 1.0f, -1.0f }) {
+        for (float stick : { 0.5f, 1.0f }) {
+            setupRate(400);
+            // Slower than the stick asks for: no damping, and nothing added to speed it up
+            EXPECT_NEAR(roll(dir * stick, dir * 150, 3000).back(), dir * mockThrow * stick, 1e-5f);
+            EXPECT_NEAR(mockCommanded[0], dir * 150, 0.1f);
+        }
+    }
+    setupRate(400);
+    EXPECT_FLOAT_EQ(roll(1.0f, 0, 1000).back(), mockThrow);
+}
+
+TEST_F(PIDCommandedRateTest, OnlyTheExcessIsDamped)
+{
+    const float excess = fullDamping(300);
+    setupRate(400);
+    EXPECT_NEAR(roll(0.5f, 500, 3000).back(), mockThrow * 0.5f + excess, 1e-5f);
+    EXPECT_NEAR(mockCommanded[0], 200, 1e-3f);
+}
+
+TEST_F(PIDCommandedRateTest, RotationTheStickDoesNotExplainIsDampedInFull)
+{
+    const float full = fullDamping(200);
+    setupRate(400);
+    EXPECT_NEAR(roll(0, 200, 1000).back(), full, 1e-6f);
+    EXPECT_NEAR(roll(-1.0f, 200, 1000).back(), -mockThrow + full, 1e-6f);
+    EXPECT_NEAR(roll(1.0f, -200, 1000).back(), mockThrow - full, 1e-6f);
+}
+
+// Letting go of a roll brings all the damping back in the same loop
+TEST_F(PIDCommandedRateTest, ReleaseDampsAtOnce)
+{
+    const float full = fullDamping(300);
+    setupRate(400);
+    roll(1.0f, 300, 3000);
+    EXPECT_NEAR(damping(), 0, 1e-5f);
+    EXPECT_NEAR(roll(0, 300, 1).back(), full, 1e-5f);
+}
+
+// Only sustained rotation counts: a wobble while holding stick is damped in both directions
+TEST_F(PIDCommandedRateTest, WobbleWhileHoldingStickIsDamped)
+{
+    auto wobble = [this](uint16_t rate, float stick) {
+        setupRate(rate);
+        double along = 0;
+        for (int i = 0; i < 3000; i++) {
+            const float g = 100 + 50 * sinf(2 * M_PIf * 4 * i * 0.001f);
+            roll(stick, g, 1);
+            if (i >= 2000) along += damping() * (g - 100);
+        }
+        return along;
+    };
+    const double full = wobble(0, 1.0f);
+    ASSERT_LT(full, 0);
+    EXPECT_GT(wobble(400, 1.0f) / full, 0.8);
+}
+
+TEST_F(PIDCommandedRateTest, TimeIndependentOfLoopRate)
+{
+    setupRate(400);
+    roll(1.0f, 200, 200);
+    EXPECT_NEAR(mockCommanded[0], 200 * (1 - expf(-1)), 1.0f);
+
+    gyro.targetLooptime = 250;
+    setupRate(400);
+    pid.commandedRate[0] = 0;
+    roll(1.0f, 200, 800);
+    gyro.targetLooptime = 1000;
+    EXPECT_NEAR(mockCommanded[0], 200 * (1 - expf(-1)), 1.0f);
+}
+
+// RATE and leveling close their own loop: the setting changes nothing there
+TEST_F(PIDCommandedRateTest, OnlyInDamped)
+{
+    for (auto mode : { RATE_MODE, ANGLE_MODE }) {
+        float out[2];
+        for (int on = 0; on < 2; on++) {
+            stickRateConfigsMutable(0)->rate[0] = on ? 400 : 0;
+            setup(100, 100, 0);
+            ENABLE_FLIGHT_MODE(mode);
+            out[on] = roll(0.5f, 150, 1000).back();
+            DISABLE_FLIGHT_MODE(mode);
+        }
+        EXPECT_FLOAT_EQ(out[0], out[1]);
+    }
+}
+
+// Yaw's gyro and setpoint have the sign opposite to the stick's
+TEST_F(PIDCommandedRateTest, YawSign)
+{
+    stickRateConfigsMutable(0)->rate[2] = 200;
+    setup(0, 0, 0);
+    PIDIO input;
+    for (int i = 0; i < 2000; i++) {
+        for (int axis = 0; axis < 4; axis++) input[axis].push_back(axis == 2 ? 1.0f : 0);
+    }
+    gyro.gyroADCf[2] = -100;
+    getResponse(input);
+    EXPECT_NEAR(mockCommanded[2], -100, 0.1f);
+    gyro.gyroADCf[2] = 100;
+    getResponse(input);
+    EXPECT_FLOAT_EQ(mockCommanded[2], 0);
+    gyro.gyroADCf[2] = 0;
+}
+
+// A bad gyro reading clears it and does not stay in the filter; values are clamped on load
+TEST_F(PIDCommandedRateTest, BadGyroAndOutOfRangeSetting)
+{
+    setupRate(400);
+    roll(1.0f, 200, 1000);
+    ASSERT_GT(mockCommanded[0], 100);
+    roll(1.0f, NAN, 1);
+    EXPECT_FLOAT_EQ(mockCommanded[0], 0);
+    roll(1.0f, 200, 1000);
+    EXPECT_GT(mockCommanded[0], 100);
+
+    pid = {};
+    setupRate(60000);
+    roll(1.0f, 5000, 5000);
+    EXPECT_NEAR(mockCommanded[0], DAMPED_STICK_RATE_MAX, 1);
+}
+
+TEST_F(PIDCommandedRateTest, CopiedWithTheProfile)
+{
+    stickRateConfigsMutable(0)->rate[1] = 260;
+    pidCopyProfile(1, 0);
+    EXPECT_EQ(stickRateConfigs(1)->rate[1], 260);
 }
 
 // RATE: F is the feedforward match, the throw at the full-stick rate times F %

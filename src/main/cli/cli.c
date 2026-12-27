@@ -912,6 +912,8 @@ static uint16_t getValueOffset(const clivalue_t *value)
             return value->offset + sizeof(pidAxisConfig_t) * getPidProfileIndexToUse();
         case PG_DAMPED_LOCK_CONFIG:
             return value->offset + sizeof(dampedLockConfig_t) * getPidProfileIndexToUse();
+        case PG_STICK_RATE_CONFIG:
+            return value->offset + sizeof(stickRateConfig_t) * getPidProfileIndexToUse();
         default:
             return value->offset + sizeof(pidProfile_t) * getPidProfileIndexToUse();
         }

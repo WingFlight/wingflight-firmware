@@ -145,7 +145,7 @@ class DampedLockTest : public ::testing::Test {
         rMat[2][0] = 2 * (q.x*q.z - q.w*q.y);
         rMat[2][1] = 2 * (q.y*q.z + q.w*q.x);
         rMat[2][2] = 1 - 2 * (q.x*q.x + q.y*q.y);
-        dampedLockUpdate(rates, damped, release);
+        dampedLockUpdate(rates, commanded, damped, release);
         for (int i = 0; i < 3; i++) {
             rates[i] = 0;
             out[i] = dampedLockApply(i);
@@ -162,6 +162,7 @@ class DampedLockTest : public ::testing::Test {
     dampedLockConfig_t config;
     bool damped;
     float rates[3] = {};
+    float commanded[3] = {};    // the part of rates the stick explains
     float release = 0;
 };
 
@@ -402,6 +403,66 @@ TEST_F(DampedLockTest, StickTakesOver)
     rotate(0, 5, 0);
     step(out);
     EXPECT_LT(out[FD_PITCH], -0.035f);
+}
+
+// Rotation the stick explains builds no error at any stick position; the rest still does
+TEST_F(DampedLockTest, CommandedRotationBuildsNoError)
+{
+    float out[3];
+    stick[FD_ROLL] = 0.2f;
+    for (int i = 0; i < 1000; i++) {
+        rates[0] = commanded[0] = 60;
+        step(out);
+        EXPECT_NEAR(out[0], 0, 1e-5f);
+    }
+
+    // Faster than commanded: only the excess, the same as that rate with nothing commanded
+    for (int i = 0; i < 300; i++) { rates[0] = 90; step(out); }
+    const float excess = out[0];
+    EXPECT_LT(excess, -0.005f);
+    init();
+    commanded[0] = 0;
+    for (int i = 0; i < 300; i++) { rates[0] = 30; step(out); }
+    EXPECT_NEAR(out[0], excess, 1e-4f);
+}
+
+// The commanded rate is the smoothed rotation, so a wobble on top of it swings below it as much as
+// above: it must average out, not add up to an error against the stick
+TEST_F(DampedLockTest, WobbleOnCommandedRotationDoesNotAddUp)
+{
+    float out[3];
+    stick[FD_ROLL] = 0.1f;
+    double sum = 0;
+    for (int i = 0; i < 8000; i++) {
+        rates[0] = 40 + 60 * sinf(2 * M_PIf * 2 * i * 0.001f);
+        // As updateCommandedRate() in pid.c, with a rate limit above the mean
+        commanded[0] = constrainf(commanded[0] + (rates[0] - commanded[0]) * loopDT / (0.2f + loopDT), 0, 80);
+        step(out);
+        if (i >= 4000) sum += out[0];
+    }
+    EXPECT_NEAR(sum / 4000, 0, 0.005);
+}
+
+// A banked turn held with elevator is all heading. The commanded pitch rate alone is not, and
+// must not move the held attitude
+TEST_F(DampedLockTest, CommandedPitchInBankedTurnBuildsNoError)
+{
+    for (float bank : { 45.0f, 60.0f }) {
+        float out[3];
+        stick[FD_PITCH] = 0;
+        commanded[1] = 0;
+        qEst = { 1, 0, 0, 0 };
+        rotate(bank, 0, 0);
+        init();
+        stick[FD_PITCH] = 0.15f;
+        const float turnRate = 9.81f / 20 * tanf(DEGREES_TO_RADIANS(bank)) * RADIANS_TO_DEGREES(1.0f);
+        for (int i = 0; i < 10000; i++) {
+            turn(turnRate * loopDT);
+            commanded[1] = 0.8f * rates[1];
+            step(out);
+            for (float surface : out) ASSERT_NEAR(surface, 0, 1e-3f) << bank << " " << i;
+        }
+    }
 }
 
 // Where another loop closes the axis (RATE, leveling, ATT HOLD), pid.c passes weight 0

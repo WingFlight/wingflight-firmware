@@ -31,7 +31,8 @@ void dampedLockInit(const dampedLockConfig_t *config);
 void dampedLockSetState(bool enabled);
 
 // Once before summing any axis. Rates are filtered body gyro readings in deg/s, or NULL to reset.
-void dampedLockUpdate(const float rate[3], bool damped, float rollRelease);
+// commanded is the part of them the stick explains, which the held attitude follows.
+void dampedLockUpdate(const float rate[3], const float commanded[3], bool damped, float rollRelease);
 float dampedLockApply(int axis);
 
 typedef struct {

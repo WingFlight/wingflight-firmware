@@ -86,6 +86,28 @@ motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
 vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
 `REVERSE_FLIGHT`.
 
+## DAMPED leaves the rotation the stick asks for alone
+
+In logs the gyro took back 26-42 % of the roll throw at small sticks and 16-27 % at
+full stick, and the lock pushed against small commanded rolls too. New per-axis PID
+profile setting `damped_stick_rate` (roll, pitch, yaw; deg/s, 0-2000, default 0 =
+off): how fast the aircraft turns at full stick in DAMPED (`updateCommandedRate()` in
+`src/main/flight/pid.c`).
+
+- Sustained rotation (0.2 s) in the stick's direction, up to that rate times the
+  throw shape, is commanded. P damps only the rest, and the DAMPED lock's held
+  attitude follows it (`src/main/flight/damped_lock.c`).
+- Rotation against the stick, with a centred stick or faster than asked for is damped
+  as before, and most of a wobble while holding stick is. Letting go brings all the
+  damping back at once.
+- It is no rate loop: a steady rotation slower than asked for gets nothing added.
+  RATE and the leveling modes are unchanged, and so is D.
+- It is not a rate setting. Too high gives away damping of gusts in the stick's
+  direction: set it at or below the rate the model reaches in a log.
+- `MSP2_WING_BASE_MODE_CONFIG` ends with U16 x3 `damped_stick_rate`, and the set
+  takes 20 bytes with it. The payload version stays 5 and the shorter sets still work.
+- Stored in a new parameter group (`PG_STICK_RATE_CONFIG`), so nothing is reset.
+
 ## DAMPED lock is weaker and its knob scales the saved strength
 
 Flight logs showed the lock was far too strong over most of its range. At
