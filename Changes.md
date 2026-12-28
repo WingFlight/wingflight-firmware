@@ -3,6 +3,13 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock strength
+
+100% now gives the previous 20% correction, capped at 2.1% of surface
+travel. Continuous adjustment 126 sets strength directly from 0 to 100%
+across profiles. Removing it restores the active profile's saved strength.
+Stored values are unchanged. See `src/main/flight/damped_lock.c`.
+
 ## Bidirectional (4D) Throttle and Reverse Flight
 
 `throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and
