@@ -32,13 +32,16 @@
 
 #include "common/axis.h"
 #include "common/maths.h"
+#include "common/utils.h"
 
 #include "config/feature.h"
 
+#include "drivers/time.h"
 
 #include "config/config.h"
 #include "fc/core.h"
 #include "fc/rc.h"
+#include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
 #include "flight/pid.h"
@@ -50,6 +53,7 @@
 #include "io/gps.h"
 
 #include "pg/arming.h"
+#include "pg/modes.h"
 #include "pg/rx.h"
 
 #include "rx/rx.h"
@@ -106,6 +110,52 @@ bool areSticksInApModePosition(uint16_t ap_mode)
     doNotRepeat = false; \
 } while (0)
 
+#ifdef USE_RX_INPUT_BACKUP
+// How long the arm switch must read off on a backup RX before it disarms.
+// Longer than any single frame: SBUS has no checksum, and rcDisarmTicks counts
+// RX task cycles, of which there are several per frame with a backup configured.
+#define BACKUP_DISARM_DELAY_MS 100
+
+// A backup RX is flying the model and carries every channel the arm switch uses.
+// A channel it doesn't carry reads as stick center, which must not disarm in flight.
+static bool isArmSwitchFromBackup(void)
+{
+    bool found = false;
+
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(i);
+
+        if (mac->modeId == BOXARM && isAuxChannelValid(mac->auxChannelIndex) && isRangeUsable(&mac->range)) {
+            if (!rxIsChannelFromBackup(mac->auxChannelIndex + CONTROL_CHANNEL_COUNT)) {
+                return false;
+            }
+            found = true;
+        }
+    }
+
+    return found;
+}
+
+// Call every cycle: `restart` while the switch is on or a disarm doesn't apply
+static bool isBackupDisarmConfirmed(bool restart)
+{
+    static bool pending = false;
+    static timeMs_t offSinceMs;
+
+    if (restart || rxIsReceivingSignal() || !isArmSwitchFromBackup()) {
+        pending = false;
+        return false;
+    }
+
+    if (!pending) {
+        pending = true;
+        offSinceMs = millis();
+    }
+
+    return cmp32(millis(), offSinceMs) >= BACKUP_DISARM_DELAY_MS;
+}
+#endif
+
 void processRcStickPositions(void)
 {
     // time the sticks are maintained
@@ -148,6 +198,9 @@ void processRcStickPositions(void)
     if (!isUsingStickArming) {
         if (IS_RC_MODE_ACTIVE(BOXARM)) {
             rcDisarmTicks = 0;
+#ifdef USE_RX_INPUT_BACKUP
+            isBackupDisarmConfirmed(true);
+#endif
             // Arming via ARM BOX
             tryArm();
         } else {
@@ -160,6 +213,11 @@ void processRcStickPositions(void)
                     disarm(DISARM_REASON_SWITCH);
                 }
             }
+#ifdef USE_RX_INPUT_BACKUP
+            if (isBackupDisarmConfirmed(!ARMING_FLAG(ARMED) || failsafeIsActive())) {
+                disarm(DISARM_REASON_SWITCH);
+            }
+#endif
         }
     } else if (stickArmingAllowed && rcSticks == COL_LO + YAW_LO + PIT_CE + ROL_CE) {
         if (rcDelayMs >= ARM_DELAY_MS && !doNotRepeat) {
