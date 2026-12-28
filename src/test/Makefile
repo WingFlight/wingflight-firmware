@@ -622,6 +622,21 @@ setpoint_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
 
+governor_unittest_SRC := \
+		$(USER_DIR)/flight/governor.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/governor.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+governor_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
+rc_modes_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
 rc_modes_unittest_SRC := \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/common/bitarray.c \

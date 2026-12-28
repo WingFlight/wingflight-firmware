@@ -26,6 +26,7 @@
 
 #include "common/bitarray.h"
 #include "common/maths.h"
+#include "common/utils.h"
 
 #include "drivers/time.h"
 
@@ -45,6 +46,10 @@
 #include "rc_modes.h"
 
 boxBitmask_t rcModeActivationMask; // one bit per mode defined in boxId_e
+
+#ifdef USE_RX_INPUT_BACKUP
+static boxBitmask_t modeSwitchMissingMask;
+#endif
 
 static int activeMacCount = 0;
 static uint8_t activeMacArray[MAX_MODE_ACTIVATION_CONDITION_COUNT];
@@ -70,6 +75,53 @@ void rcModeUpdate(boxBitmask_t *newState)
 {
     rcModeActivationMask = *newState;
 }
+
+bool isModeSwitchMissing(boxId_e boxId)
+{
+#ifdef USE_RX_INPUT_BACKUP
+    return bitArrayGet(&modeSwitchMissingMask, boxId);
+#else
+    UNUSED(boxId);
+    return false;
+#endif
+}
+
+#ifdef USE_RX_INPUT_BACKUP
+// Updated together with the modes, so it always describes the values they were read from.
+// Between a link change and the next mode update, the modes are still the old ones.
+static void updateModeSwitchMissing(void)
+{
+    const bool backupInControl = rxIsBackupInControl();
+
+    if (!backupInControl && !rxIsReceivingSignal()) {
+        // No link: the channels hold what the last receiver left in them
+        return;
+    }
+
+    memset(&modeSwitchMissingMask, 0, sizeof(modeSwitchMissingMask));
+
+    if (!backupInControl) {
+        return;
+    }
+
+    for (int i = 0; i < activeMacCount; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(activeMacArray[i]);
+
+        if (mac->modeId < CHECKBOX_ITEM_COUNT && isAuxChannelValid(mac->auxChannelIndex) && isRangeUsable(&mac->range) &&
+            !rxIsChannelFromBackup(mac->auxChannelIndex + CONTROL_CHANNEL_COUNT)) {
+            bitArraySet(&modeSwitchMissingMask, mac->modeId);
+        }
+    }
+
+    for (int i = 0; i < activeLinkedMacCount; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(activeLinkedMacArray[i]);
+
+        if (bitArrayGet(&modeSwitchMissingMask, mac->linkedTo)) {
+            bitArraySet(&modeSwitchMissingMask, mac->modeId);
+        }
+    }
+}
+#endif
 
 /*
  *  updateMasksForMac:
@@ -137,6 +189,10 @@ void updateActivatedModes(void)
     }
 
     rcModeUpdate(&newMask);
+
+#ifdef USE_RX_INPUT_BACKUP
+    updateModeSwitchMissing();
+#endif
 }
 
 // Only modes that are useful on the bench and harmless to force. ARM, FAILSAFE and the

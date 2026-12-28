@@ -672,6 +672,11 @@ bool rxAreFlightChannelsValid(void)
 }
 
 #ifdef USE_RX_INPUT_BACKUP
+bool rxIsBackupInControl(void)
+{
+    return !rxSignalReceived && rxInputBackupGetActiveIndex() >= 0;
+}
+
 bool rxIsChannelFromBackup(uint8_t channel)
 {
     const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;

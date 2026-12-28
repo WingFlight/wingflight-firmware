@@ -189,6 +189,8 @@ bool rxIsReceivingSignal(void);
 bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
 #ifdef USE_RX_INPUT_BACKUP
+// The main RX is down and a live backup RX is flying the model
+bool rxIsBackupInControl(void);
 // The main RX is down and a live backup RX that carries this channel is flying the model
 bool rxIsChannelFromBackup(uint8_t channel);
 #endif

@@ -37,6 +37,9 @@ extern "C" {
 #include "gtest/gtest.h"
 
 static timeUs_t nowUs;
+static bool mainLinkUp;
+static bool backupInControl;
+static int backupChannels;
 
 extern "C" {
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
@@ -44,6 +47,9 @@ uint8_t armingFlags;
 timeUs_t micros(void) { return nowUs; }
 timeMs_t millis(void) { return nowUs / 1000; }
 void pinioBoxTaskControl(void) {}
+bool rxIsReceivingSignal(void) { return mainLinkUp; }
+bool rxIsBackupInControl(void) { return backupInControl; }
+bool rxIsChannelFromBackup(uint8_t channel) { return backupInControl && channel < backupChannels; }
 }
 
 class RcModesTest : public ::testing::Test {
@@ -55,6 +61,9 @@ class RcModesTest : public ::testing::Test {
         nowUs = 10 * 1000 * 1000;   // well past the sticky-mode boot delay
         macCount = 0;
         armingFlags = 0;
+        mainLinkUp = true;
+        backupInControl = false;
+        backupChannels = 16;
         clearModeOverride();
         boxBitmask_t none;
         memset(&none, 0, sizeof(none));
@@ -408,4 +417,53 @@ TEST_F(RcModesTest, RcModeUpdateSetsMask)
 
     EXPECT_TRUE(IS_RC_MODE_ACTIVE(BOXFAILSAFE));
     EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXARM));
+}
+
+TEST_F(RcModesTest, SwitchMissingOnlyOnABackupWithoutItsChannel)
+{
+    addRange(BOXARM, 0, 50, 125);
+    addRange(BOXGOVERNOR, 13, 50, 125);     // channel 19
+    addLink(BOXBEEPERON, BOXGOVERNOR);
+    addRange(BOXHORIZON, 14, 50, 50);       // unusable
+    addRange(BOXPASSTHROUGH, 255, 50, 125); // no channel picked
+    analyze();
+
+    updateActivatedModes();
+    EXPECT_FALSE(isModeSwitchMissing(BOXGOVERNOR));
+
+    mainLinkUp = false;
+    backupInControl = true;
+    updateActivatedModes();
+    EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
+    EXPECT_TRUE(isModeSwitchMissing(BOXBEEPERON));
+    EXPECT_FALSE(isModeSwitchMissing(BOXARM));
+    EXPECT_FALSE(isModeSwitchMissing(BOXHORIZON));
+    EXPECT_FALSE(isModeSwitchMissing(BOXPASSTHROUGH));
+
+    backupChannels = 24;
+    updateActivatedModes();
+    EXPECT_FALSE(isModeSwitchMissing(BOXGOVERNOR));
+    EXPECT_FALSE(isModeSwitchMissing(BOXBEEPERON));
+}
+
+TEST_F(RcModesTest, SwitchMissingFollowsTheModesNotTheLink)
+{
+    addRange(BOXGOVERNOR, 13, 50, 125);
+    analyze();
+
+    mainLinkUp = false;
+    backupInControl = true;
+    updateActivatedModes();
+    EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
+
+    // Every link down: the channel still holds the backup's stick center
+    backupInControl = false;
+    updateActivatedModes();
+    EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
+
+    // The main RX is back, but the modes haven't been read from it yet
+    mainLinkUp = true;
+    EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
+    updateActivatedModes();
+    EXPECT_FALSE(isModeSwitchMissing(BOXGOVERNOR));
 }
