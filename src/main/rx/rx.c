@@ -675,7 +675,8 @@ bool rxAreFlightChannelsValid(void)
 bool rxIsChannelFromBackup(uint8_t channel)
 {
     const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
-    if (backupIndex < 0) {
+    // A takeover only copies activeRcChannelCount channels to rcInput
+    if (backupIndex < 0 || channel >= activeRcChannelCount) {
         return false;
     }
 

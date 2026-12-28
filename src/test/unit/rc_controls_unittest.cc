@@ -244,6 +244,32 @@ TEST_F(RcControlsTest, BackupWithoutTheArmChannelDoesntDisarm)
     EXPECT_EQ(0, disarmCount);
 }
 
+TEST_F(RcControlsTest, ArmChannelBeyondTheMainChannelCountDoesntDisarm)
+{
+    // The main RX has 16 channels, so channel 17 of the backup never reaches rcInput.
+    // Armed by channel 5; on the backup only channel 17 is on.
+    DISABLE_ARMING_FLAG(ARMED);
+    *modeActivationConditionsMutable(1) = *modeActivationConditions(0);
+    modeActivationConditionsMutable(1)->auxChannelIndex = 0;
+    rxInit();
+    rxRuntimeState.rxProvider = RX_PROVIDER_SERIAL;
+    rxRuntimeState.rcReadRawFn = fakeReadRawRC;
+    rxRuntimeState.rcFrameStatusFn = fakeFrameStatus;
+    rxRuntimeState.rcProcessFrameFn = fakeProcessFrame;
+    activeRcChannelCount = 16;
+    rcControlsInit();
+    rxChannels[CONTROL_CHANNEL_COUNT] = 2000;
+    backup.channel[CONTROL_CHANNEL_COUNT] = 1000;
+    run(200);
+    ASSERT_TRUE(IS_RC_MODE_ACTIVE(BOXARM));
+    ENABLE_ARMING_FLAG(ARMED);
+
+    loseMain();
+    EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXARM));
+    run(1000, RX_FRAME_PENDING);
+    EXPECT_EQ(0, disarmCount);
+}
+
 TEST_F(RcControlsTest, NoLinkOrFailsafeDoesntDisarm)
 {
     // Every link down, switch last seen on, then stage 1 sets it off
