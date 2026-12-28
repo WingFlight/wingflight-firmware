@@ -49,8 +49,8 @@
 // The correction at damped_lock = 100: surface travel per degree of error, and the cap it eases
 // into (1.0 = full travel). Both scale with the strength. Sized from flight logs: 0.04 and 0.30
 // held far too hard over most of the range.
-#define DAMPED_LOCK_GAIN_MAX     0.014f
-#define DAMPED_LOCK_CAP_MAX      0.105f
+#define DAMPED_LOCK_GAIN_MAX     0.0028f
+#define DAMPED_LOCK_CAP_MAX      0.021f
 
 // Lock strength before takeoff, as angleModeApply and ATT HOLD use, so the lock can be tested on
 // the bench without full-strength surface kicks. The held attitude also follows the aircraft at
@@ -79,7 +79,7 @@ typedef struct {
     bool        holding;
     float       profileStrength;
     bool        knobAssigned;   // false: the profile strength applies as it is
-    float       knob;           // 0..1 of the profile strength
+    float       knob;           // 0..1 over the receiver span
     float       strength;       // 0..1
     float       leakRate;       // 1/s
     float       relaxRate;      // 1/s
@@ -100,7 +100,7 @@ static FAST_DATA_ZERO_INIT dampedLockState_t lock;
 // without ever writing the result back to either profile.
 static void applyKnob(void)
 {
-    lock.strength = lock.profileStrength * (lock.knobAssigned ? lock.knob : 1.0f);
+    lock.strength = lock.knobAssigned ? lock.knob : lock.profileStrength;
 }
 
 void dampedLockSetKnob(int pulse)

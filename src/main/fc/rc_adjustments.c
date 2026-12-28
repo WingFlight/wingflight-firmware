@@ -386,7 +386,7 @@ void processRcAdjustments(void)
                     lockAssigned = true;
                     if (!adjRange->adjStep) {
                         // Absolute lock knobs use the full receiver span, with
-                        // off to the profile strength. No dirty flag or beeps.
+                        // off to 100%. No dirty flag or beeps.
                         dampedLockSetKnob(rcInput[lockChannel]);
                         continue;
                     }
