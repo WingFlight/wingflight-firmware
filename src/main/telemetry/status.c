@@ -186,7 +186,7 @@ uint32_t telemetrySystemStatus(void)
         // backup raises the radio's "backup lost" alert just like a dead first one.
         if (rxInputBackupAllLinked())
             status |= TELEM_STATUS_RX_BACKUP_LINK_UP;
-        if (!mainLinkUp && rxInputBackupIsActive())
+        if (rxGetBackupInControl() >= 0)
             status |= TELEM_STATUS_RX_BACKUP_IN_CONTROL;
     }
 #endif

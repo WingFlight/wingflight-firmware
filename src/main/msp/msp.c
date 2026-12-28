@@ -145,6 +145,7 @@
 #endif
 
 #include "rx/rx.h"
+#include "rx/rx_vote.h"
 #include "rx/rx_bind.h"
 #include "rx/msp.h"
 
@@ -1663,11 +1664,17 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // in control".
         // Appended after the port-0 channels: `portCount`, then for each further
         // port: enabled, provider, linkUp, channelCount, channelCount x U16.
+        //
+        // Payload version 5: appends `voting` (1 = rx_input_backup_mode is VOTE and
+        // all three receivers are configured), `outvotedMask` (bit 0 = main RX,
+        // bit n = backup n) and `allAgree`; the last two are 0 while not voting.
+        // `activeSource` can now name a backup while `mainLinkUp` is 1: the main RX
+        // has been voted out.
         const bool mainLinkUp = rxIsReceivingSignal();
-        const int8_t activeIndex = rxInputBackupGetActiveIndex();
-        const uint8_t activeSource = (!mainLinkUp && activeIndex >= 0) ? (uint8_t)(activeIndex + 1) : 0;
+        const uint8_t activeSource = (uint8_t)(rxGetBackupInControl() + 1);
+        const bool voting = rxIsVoting();
 
-        sbufWriteU8(dst, 4); // payload version
+        sbufWriteU8(dst, 5); // payload version
         for (uint8_t port = 0; port < RX_INPUT_BACKUP_COUNT; port++) {
             const bool enabled = rxInputBackupPortIsEnabled(port);
             const bool linkUp = enabled && rxInputBackupPortIsActive(port);
@@ -1693,6 +1700,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
                 sbufWriteU8(dst, RX_INPUT_BACKUP_COUNT); // ports that follow, including this one
             }
         }
+        sbufWriteU8(dst, voting ? 1 : 0);
+        sbufWriteU8(dst, voting ? rxVoteGetOutvotedMask() : 0);
+        sbufWriteU8(dst, voting && rxVoteAllAgree() ? 1 : 0);
         break;
     }
 
@@ -1705,7 +1715,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         //
         // Payload version 2: port 0's four fields stay where version 1 had them,
         // followed by `portCount` and the same four fields for each further port.
-        sbufWriteU8(dst, 2); // payload version
+        //
+        // Payload version 3: appends `mode` (rxInputBackupMode_e).
+        sbufWriteU8(dst, 3); // payload version
         for (uint8_t port = 0; port < RX_INPUT_BACKUP_COUNT; port++) {
             const rxInputBackupPortConfig_t *cfg = &rxInputBackupConfig()->port[port];
             sbufWriteU8(dst, cfg->provider);
@@ -1716,6 +1728,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
                 sbufWriteU8(dst, RX_INPUT_BACKUP_COUNT);
             }
         }
+        sbufWriteU8(dst, rxInputBackupConfig()->mode);
         break;
     }
 #endif
@@ -5199,7 +5212,8 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     case MSP2_WING_SET_RX_INPUT_BACKUP_CONFIG:
         // Version 1 payload (5 bytes) sets backup port 0 only and leaves the
         // others alone. Version 2 appends `portCount` and four bytes per further
-        // port, mirroring MSP2_WING_RX_INPUT_BACKUP_CONFIG.
+        // port, mirroring MSP2_WING_RX_INPUT_BACKUP_CONFIG. Version 3 appends
+        // `mode`; without it the mode is left alone.
         if (dataSize < 5) {
             return MSP_RESULT_ERROR;
         }
@@ -5221,6 +5235,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
                 if (portCount < 2) {
                     break;
                 }
+            }
+        }
+        if (sbufBytesRemaining(src) >= 1) {
+            const uint8_t mode = sbufReadU8(src);
+            if (mode < RX_INPUT_BACKUP_MODE_COUNT) {
+                rxInputBackupConfigMutable()->mode = mode;
             }
         }
         // Unlike MSP2_WING_SET_FBUS_MASTER_CONFIG above, there's no live-reload

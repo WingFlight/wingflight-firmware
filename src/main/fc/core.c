@@ -103,6 +103,7 @@
 #include "pg/rx.h"
 
 #include "rx/rx.h"
+#include "rx/rx_vote.h"
 
 #include "scheduler/scheduler.h"
 
@@ -413,7 +414,9 @@ void updateArmingStatus(void)
         // the settleMs discussion at https://doc.wingflight.org/contributing/tech/rx-wiring-autodetect/ for typical link-up
         // timing per protocol.
         if (rxInputBackupIsEnabled() && !(getArmingDisableFlags() & ARMING_DISABLED_BOOT_GRACE_TIME)) {
-            if (rxInputBackupAllLinked() || ARMING_FLAG(WAS_EVER_ARMED)) {
+            // When voting, all three receivers also have to agree with each other
+            const bool backupReady = rxInputBackupAllLinked() && (!rxIsVoting() || rxVoteAllAgree());
+            if (backupReady || ARMING_FLAG(WAS_EVER_ARMED)) {
                 unsetArmingDisabled(ARMING_DISABLED_RX_INPUT_BACKUP);
             } else {
                 setArmingDisabled(ARMING_DISABLED_RX_INPUT_BACKUP);

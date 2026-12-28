@@ -3,6 +3,41 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Receiver Voting
+
+`rx_input_backup_mode = VOTE` compares the four stick channels of the main RX
+and both backups, and flies on another receiver when one disagrees with the
+other two (`rx/rx_vote.c`). `PRIORITY`, the default, keeps the fixed order main,
+backup 1, backup 2, switching only when a link goes silent.
+
+- The receivers may use different protocols, but must be bound to the same
+  transmitter and carry the same channels in the same order.
+- One whole receiver is used at a time, for every channel. Aux channels are not
+  compared.
+- A receiver is voted out after 150 ms more than 100 us away from the other two,
+  and let back in once it has followed a real stick movement for a second.
+- With fewer than three links up nothing is voted out, and a receiver already
+  voted out is used last. Without both backups configured, `VOTE` acts as `PRIORITY`.
+- All three must be up and agree before the first arm.
+- Set every receiver to send no pulses on failsafe. Two receivers that both
+  silently hold their last position look like a majority. They are not allowed to
+  vote out a receiver that is still moving, but the model stays on whichever
+  receiver was in control, which may be a frozen one.
+
+Changes that apply in both modes:
+
+- Channel values from main RX frames flagged as failsafe or lost are no longer
+  used while waiting for the 100 ms signal timeout.
+- RX channels passed on to SBUS / F.Bus outputs follow the backup in control.
+- The backup receiver settings reset to their defaults on update (parameter
+  group version 3) and need setting up again.
+
+MSP: `MSP2_WING_RX_INPUT_BACKUP_STATUS` version 5 appends `voting`,
+`outvotedMask` and `allAgree`; `activeSource` can name a backup while the main
+link is up. `MSP2_WING_RX_INPUT_BACKUP_CONFIG` version 3 and its `SET` append
+`mode`. Blackbox slow frames add `rxSource` and `rxOutvoted`; `RX_SIGNAL_LOSS`
+debug 4 and 5 show the same.
+
 ## Bidirectional (4D) Throttle and Reverse Flight
 
 `throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and

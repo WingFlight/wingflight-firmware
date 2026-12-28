@@ -314,6 +314,20 @@ rx_rx_unittest_SRC := \
 rx_rx_unittest_DEFINES := \
 		USE_RX_LINK_QUALITY_INFO=
 
+rx_backup_unittest_SRC := \
+		$(rx_rx_unittest_SRC) \
+		$(USER_DIR)/rx/rx_vote.c \
+		$(USER_DIR)/pg/rx_input_backup.c
+
+rx_backup_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
+rx_vote_unittest_SRC := \
+		$(USER_DIR)/rx/rx_vote.c
+
+rx_vote_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
 rx_sumd_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c \

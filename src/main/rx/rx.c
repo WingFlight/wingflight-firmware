@@ -58,6 +58,7 @@
 #include "telemetry/sensors.h"
 
 #include "rx/rx.h"
+#include "rx/rx_vote.h"
 #include "rx/pwm.h"
 #include "rx/fport.h"
 #include "rx/fbus.h"
@@ -105,6 +106,8 @@ static bool auxiliaryProcessingRequired = false;
 
 static bool rxSignalReceived = false;
 static bool rxFlightChannelsValid = false;
+// The main RX flagged its latest frame as failsafe or lost
+static bool rxFrameRejected = false;
 
 static timeUs_t needRxSignalBefore = 0;
 static timeUs_t suspendRxSignalUntil = 0;
@@ -115,6 +118,15 @@ uint8_t activeRcChannelCount = 0;
 float rcRawChannel[MAX_SUPPORTED_RC_CHANNEL_COUNT];       // last received "raw" channel value, as it comes
 float rcChannel[MAX_SUPPORTED_RC_CHANNEL_COUNT];          // last received mapped value
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];            // actual value used (RC or Failsafe)
+
+static float mainChannel[MAX_SUPPORTED_RC_CHANNEL_COUNT]; // mapped value from the main RX
+
+#ifdef USE_RX_INPUT_BACKUP
+static int8_t backupInControl = -1;
+
+STATIC_ASSERT(RX_VOTE_SOURCE_COUNT == 1 + RX_INPUT_BACKUP_COUNT, rx_vote_source_count_mismatch);
+STATIC_ASSERT(RX_VOTE_STICK_COUNT == CONTROL_CHANNEL_COUNT, rx_vote_stick_count_mismatch);
+#endif
 
 uint32_t validRxSignalTimeout[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
@@ -566,6 +578,11 @@ void rxInit(void)
 
     rcSampleIndex = 0;
     rxChannelsSeen = 0;
+    rxFrameRejected = false;
+#ifdef USE_RX_INPUT_BACKUP
+    backupInControl = -1;
+    rxVoteReset();
+#endif
 
     for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
         rcInput[i] = rcControlsConfig()->rc_center;
@@ -805,6 +822,11 @@ void rxFrameCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs)
             const uint8_t frameStatus = rxRuntimeState.rcFrameStatusFn(&rxRuntimeState);
             DEBUG_SET(DEBUG_RX_SIGNAL_LOSS, 1, (frameStatus & RX_FRAME_FAILSAFE));
             signalReceived = (frameStatus & RX_FRAME_COMPLETE) && !(frameStatus & (RX_FRAME_FAILSAFE | RX_FRAME_DROPPED));
+            if (frameStatus & (RX_FRAME_FAILSAFE | RX_FRAME_DROPPED)) {
+                rxFrameRejected = true;
+            } else if (signalReceived) {
+                rxFrameRejected = false;
+            }
             setLinkQuality(signalReceived, currentDeltaTimeUs);
             auxiliaryProcessingRequired |= (frameStatus & RX_FRAME_PROCESSING_REQUIRED);
         }
@@ -884,11 +906,17 @@ static uint16_t getRxfailValue(uint8_t channel)
 
 static void readRxChannels(void)
 {
+    // The driver has already decoded a rejected frame into its channel data, and
+    // that may hold the receiver's failsafe positions. The signal counts as up
+    // for another 100 ms, so keep the last good values until then.
+    const bool keepLast = rxSignalReceived && rxFrameRejected;
+
     for (int channel = 0; channel < activeRcChannelCount; channel++) {
 
         const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
-        float sample = rxRuntimeState.rcReadRawFn(&rxRuntimeState, rawChannel);
+        const float sample = keepLast ? mainChannel[channel] : rxRuntimeState.rcReadRawFn(&rxRuntimeState, rawChannel);
 
+        mainChannel[channel] = sample;
         rcRawChannel[rawChannel] = (rxSignalReceived) ? sample : 0;
         rcChannel[channel] = sample;
 
@@ -897,6 +925,66 @@ static void readRxChannels(void)
         }
     }
 }
+
+#ifdef USE_RX_INPUT_BACKUP
+bool rxIsVoting(void)
+{
+    if (rxInputBackupConfig()->mode != RX_INPUT_BACKUP_MODE_VOTE) {
+        return false;
+    }
+    for (int i = 0; i < RX_INPUT_BACKUP_COUNT; i++) {
+        if (!rxInputBackupPortIsEnabled(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int8_t rxGetBackupInControl(void)
+{
+    return backupInControl;
+}
+
+static float getBackupChannel(uint8_t backupIndex, uint8_t channel)
+{
+    // Same logical-to-raw rcmap lookup readRxChannels() applies to the main RX -
+    // without it, a non-default channel map would land backup channels on the
+    // wrong flight axis or mode switch the instant a failover happens.
+    const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
+    // Channels the backup's latest frame doesn't carry (e.g. CH19-24 from
+    // a 16-channel frame) come back as stick center - see
+    // rxInputBackupPortGetChannel().
+    return constrainf(rxInputBackupPortGetChannel(backupIndex, rawChannel), PWM_PULSE_MIN, PWM_PULSE_MAX);
+}
+
+// Backup port to fly on this cycle, -1 for the main RX or when every link is down
+static int8_t selectBackup(timeMs_t currentTimeMs)
+{
+    if (!rxIsVoting()) {
+        return !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
+    }
+
+    rxVoteInput_t input[RX_VOTE_SOURCE_COUNT];
+
+    input[0].fresh = rxSignalReceived;
+    for (int channel = 0; channel < RX_VOTE_STICK_COUNT; channel++) {
+        input[0].stick[channel] = mainChannel[channel];
+    }
+    for (int i = 0; i < RX_INPUT_BACKUP_COUNT; i++) {
+        input[i + 1].fresh = rxInputBackupPortIsActive(i);
+        for (int channel = 0; channel < RX_VOTE_STICK_COUNT; channel++) {
+            input[i + 1].stick[channel] = getBackupChannel(i, channel);
+        }
+    }
+
+    rxVoteUpdate(input, currentTimeMs);
+
+    DEBUG_SET(DEBUG_RX_SIGNAL_LOSS, 5, rxVoteGetOutvotedMask());
+
+    // Source 0 is the main RX, no source at all is -1
+    return MAX(rxVoteGetSource() - 1, -1);
+}
+#endif
 
 void detectAndApplySignalLossBehaviour(void)
 {
@@ -939,17 +1027,18 @@ void detectAndApplySignalLossBehaviour(void)
     // protocol's normal frame spacing. Still far faster than doing nothing here at all -
     // rxFlightChannelsValid's own stage-1 hold otherwise runs for MAX_INVALID_PULSE_TIME_MS
     // (300ms) before a channel is even declared failed.
-    const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
+    //
+    // In VOTE mode a backup also takes over while the main link is up, when the
+    // main RX disagrees with both backups (rx/rx_vote.h).
+    const int8_t backupIndex = selectBackup(currentTimeMs);
+    backupInControl = backupIndex;
+    DEBUG_SET(DEBUG_RX_SIGNAL_LOSS, 4, backupIndex + 1);
+
     if (backupIndex >= 0) {
         for (int channel = 0; channel < activeRcChannelCount; channel++) {
-            // Same logical-to-raw rcmap lookup readRxChannels() applies to the main RX -
-            // without it, a non-default channel map would land backup channels on the
-            // wrong flight axis or mode switch the instant a failover happens.
-            const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
-            // Channels the backup's latest frame doesn't carry (e.g. CH19-24 from
-            // a 16-channel frame) come back as stick center - see
-            // rxInputBackupPortGetChannel().
-            rcInput[channel] = constrainf(rxInputBackupPortGetChannel(backupIndex, rawChannel), PWM_PULSE_MIN, PWM_PULSE_MAX);
+            rcInput[channel] = getBackupChannel(backupIndex, channel);
+            // RX channels passed on to bus outputs follow the receiver in control too
+            rcChannel[channel] = rcInput[channel];
         }
 
         rxFlightChannelsValid = !failsafeAuxSwitch;
@@ -970,7 +1059,7 @@ void detectAndApplySignalLossBehaviour(void)
 
     for (int channel = 0; channel < activeRcChannelCount; channel++) {
 
-        float sample = rcChannel[channel];
+        float sample = mainChannel[channel];
 
         // Failsafe switch causes control channels to go invalid
         const bool thisChannelValid = rxSignalReceived && isPulseValid(sample) &&

@@ -248,6 +248,12 @@ static const char * const lookupTableRxInputBackupProvider[] = {
     "EXBUS",
     "CRSF",
 };
+
+// Keep in sync with pg/rx_input_backup.h's rxInputBackupMode_e (same order).
+static const char * const lookupTableRxInputBackupMode[] = {
+    "PRIORITY",
+    "VOTE",
+};
 #endif
 
 #if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
@@ -530,6 +536,7 @@ const lookupTableEntry_t lookupTables[] = {
 #endif
 #ifdef USE_RX_INPUT_BACKUP
     LOOKUP_TABLE_ENTRY(lookupTableRxInputBackupProvider),
+    LOOKUP_TABLE_ENTRY(lookupTableRxInputBackupMode),
 #endif
 #if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
     LOOKUP_TABLE_ENTRY(lookupTableBusOutChannels),
@@ -1552,6 +1559,7 @@ const clivalue_t valueTable[] = {
 #endif
 
 #ifdef USE_RX_INPUT_BACKUP
+    { "rx_input_backup_mode",          VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_RX_INPUT_BACKUP_MODE}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, mode) },
     // Backup RX 1 (FUNCTION_RX_INPUT_BACKUP, port[0]) keeps the original names.
     { "rx_input_backup_provider",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_RX_INPUT_BACKUP_PROVIDER}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].provider) },
     { "rx_input_backup_pinswap",       VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].pinSwap) },

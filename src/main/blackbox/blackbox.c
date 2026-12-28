@@ -81,6 +81,7 @@
 #include "pg/rx.h"
 
 #include "rx/rx.h"
+#include "rx/rx_vote.h"
 
 #include "sensors/acceleration.h"
 #include "sensors/adcinternal.h"
@@ -364,7 +365,11 @@ static const blackboxSimpleFieldDefinition_t blackboxSlowFields[] = {
 
     {"failsafePhase",         -1, UNSIGNED, PREDICT(0),      ENCODING(TAG2_3S32)},
     {"rxSignalReceived",      -1, UNSIGNED, PREDICT(0),      ENCODING(TAG2_3S32)},
-    {"rxFlightChannelsValid", -1, UNSIGNED, PREDICT(0),      ENCODING(TAG2_3S32)}
+    {"rxFlightChannelsValid", -1, UNSIGNED, PREDICT(0),      ENCODING(TAG2_3S32)},
+#ifdef USE_RX_INPUT_BACKUP
+    {"rxSource",              -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)}, // 0 = main RX, n = backup n
+    {"rxOutvoted",            -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)}, // bit 0 = main RX, bit n = backup n
+#endif
 };
 
 typedef enum BlackboxState {
@@ -490,6 +495,10 @@ typedef struct blackboxSlowState_s {
     uint8_t failsafePhase;
     bool rxSignalReceived;
     bool rxFlightChannelsValid;
+#ifdef USE_RX_INPUT_BACKUP
+    uint8_t rxSource;
+    uint8_t rxOutvoted;
+#endif
 } __attribute__((__packed__)) blackboxSlowState_t; // We pack this struct so that padding doesn't interfere with memcmp()
 
 //From rc_controls.c
@@ -1179,6 +1188,11 @@ static void writeSlowFrame(void)
     values[1] = slowHistory.rxSignalReceived ? 1 : 0;
     values[2] = slowHistory.rxFlightChannelsValid ? 1 : 0;
     blackboxWriteTag2_3S32(values);
+
+#ifdef USE_RX_INPUT_BACKUP
+    blackboxWriteUnsignedVB(slowHistory.rxSource);
+    blackboxWriteUnsignedVB(slowHistory.rxOutvoted);
+#endif
 }
 
 /**
@@ -1199,6 +1213,10 @@ static void loadSlowState(blackboxSlowState_t *slow)
     slow->failsafePhase = failsafePhase();
     slow->rxSignalReceived = rxIsReceivingSignal();
     slow->rxFlightChannelsValid = rxAreFlightChannelsValid();
+#ifdef USE_RX_INPUT_BACKUP
+    slow->rxSource = rxGetBackupInControl() + 1;
+    slow->rxOutvoted = rxVoteGetOutvotedMask();
+#endif
 }
 
 /**

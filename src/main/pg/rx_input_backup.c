@@ -25,9 +25,9 @@
 // Version 2: the single provider/inverted/halfDuplex/pinSwap record became
 // an array of RX_INPUT_BACKUP_COUNT records, one per backup port. Bump this
 // again any time a field is added, removed, or reordered, or the array
-// length changes.
+// length changes. Version 3: added mode.
 PG_REGISTER_WITH_RESET_FN(rxInputBackupConfig_t, rxInputBackupConfig,
-                          PG_DRIVER_RX_INPUT_BACKUP_CONFIG, 2);
+                          PG_DRIVER_RX_INPUT_BACKUP_CONFIG, 3);
 
 void pgResetFn_rxInputBackupConfig(rxInputBackupConfig_t *config)
 {
@@ -37,6 +37,7 @@ void pgResetFn_rxInputBackupConfig(rxInputBackupConfig_t *config)
         config->port[i].halfDuplex = 0;
         config->port[i].pinSwap = 0;
     }
+    config->mode = RX_INPUT_BACKUP_MODE_PRIORITY;
 }
 
 #endif

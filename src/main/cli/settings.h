@@ -55,6 +55,7 @@ typedef enum {
 #endif
 #ifdef USE_RX_INPUT_BACKUP
     TABLE_RX_INPUT_BACKUP_PROVIDER,
+    TABLE_RX_INPUT_BACKUP_MODE,
 #endif
 #if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
     TABLE_BUS_OUT_CHANNELS,

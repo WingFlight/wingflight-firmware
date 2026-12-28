@@ -61,7 +61,7 @@ bool hasMotorOverride(uint8_t motor) { return fc.motorOverride && motor == 1; }
 bool isRpmSourceActive(void) { return fc.rpm; }
 bool rxIsReceivingSignal(void) { return fc.rxLink; }
 bool rxInputBackupIsEnabled(void) { return fc.backupEnabled; }
-bool rxInputBackupIsActive(void) { return fc.backupActive; }
+int8_t rxGetBackupInControl(void) { return !fc.rxLink && fc.backupActive ? 0 : -1; }
 bool rxInputBackupAllLinked(void) { return fc.backupActive; }
 failsafePhase_e failsafePhase(void) { return fc.failsafe; }
 bool gpsIsHealthy(void) { return fc.gpsHealthy; }

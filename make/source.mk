@@ -141,6 +141,7 @@ COMMON_SRC = \
             rx/pwm.c \
             rx/frsky_crc.c \
             rx/rx.c \
+            rx/rx_vote.c \
             rx/rx_bind.c \
             rx/rx_spi.c \
             rx/rx_spi_common.c \

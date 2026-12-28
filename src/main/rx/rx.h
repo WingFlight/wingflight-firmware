@@ -189,6 +189,13 @@ bool rxIsReceivingSignal(void);
 bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
 
+#ifdef USE_RX_INPUT_BACKUP
+// Index of the backup port flying the model, or -1: the main RX is, or every link is down
+int8_t rxGetBackupInControl(void);
+// rx_input_backup_mode is VOTE and all three receivers are configured
+bool rxIsVoting(void);
+#endif
+
 #ifdef USE_SERIAL_RX
 // RX serial wiring auto-detect ("trial mode") - for the already-selected
 // serialrx_provider, cycles serialrx_inverted/halfDuplex/pinSwap live (no

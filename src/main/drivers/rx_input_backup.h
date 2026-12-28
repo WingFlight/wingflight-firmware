@@ -29,7 +29,8 @@
 // Up to RX_INPUT_BACKUP_COUNT independent RX inputs used as fallbacks when
 // the main RX link's signal is lost. Failover is a fixed priority chain: the
 // main RX, then backup port 0 (FUNCTION_RX_INPUT_BACKUP), then backup port 1
-// (FUNCTION_RX_INPUT_BACKUP2). See rx_input_backup.c for the parser/failover
+// (FUNCTION_RX_INPUT_BACKUP2), unless rx_input_backup_mode is VOTE
+// (rx/rx_vote.h). See rx_input_backup.c for the parser/failover
 // rationale and rx.c's detectAndApplySignalLossBehaviour() for the takeover
 // logic itself.
 //

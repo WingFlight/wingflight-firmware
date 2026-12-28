@@ -23,7 +23,8 @@
 // Number of independent backup RX ports. Slot 0 is the first backup
 // (FUNCTION_RX_INPUT_BACKUP, "Backup 1"), slot 1 the second
 // (FUNCTION_RX_INPUT_BACKUP2, "Backup 2"). Failover runs in this order:
-// main RX, then slot 0, then slot 1 (drivers/rx_input_backup.c).
+// main RX, then slot 0, then slot 1 (drivers/rx_input_backup.c), unless
+// `mode` is RX_INPUT_BACKUP_MODE_VOTE.
 #define RX_INPUT_BACKUP_COUNT 2
 
 // Electrical/protocol settings for one backup RX port (drivers/rx_input_backup.c).
@@ -70,8 +71,16 @@ typedef struct rxInputBackupPortConfig_s {
     uint8_t pinSwap;
 } rxInputBackupPortConfig_t;
 
+// Keep in sync with cli/settings.c's lookupTableRxInputBackupMode[] (same order).
+typedef enum {
+    RX_INPUT_BACKUP_MODE_PRIORITY = 0,  // first receiver with a live link
+    RX_INPUT_BACKUP_MODE_VOTE,          // two-out-of-three vote (rx/rx_vote.h), needs both backups
+    RX_INPUT_BACKUP_MODE_COUNT
+} rxInputBackupMode_e;
+
 typedef struct rxInputBackupConfig_s {
     rxInputBackupPortConfig_t port[RX_INPUT_BACKUP_COUNT];
+    uint8_t mode;                       // rxInputBackupMode_e
 } rxInputBackupConfig_t;
 
 PG_DECLARE(rxInputBackupConfig_t, rxInputBackupConfig);

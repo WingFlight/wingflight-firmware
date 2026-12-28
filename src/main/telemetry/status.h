@@ -37,7 +37,7 @@
 #define TELEM_STATUS_MOTORS_RUNNING         (1u << 2)   // areMotorsRunning()
 #define TELEM_STATUS_RX_LINK_UP             (1u << 3)   // main RX receiving
 #define TELEM_STATUS_RX_BACKUP_LINK_UP      (1u << 4)   // every configured backup RX has fresh frames
-#define TELEM_STATUS_RX_BACKUP_IN_CONTROL   (1u << 5)   // main RX down, a backup RX flying the model
+#define TELEM_STATUS_RX_BACKUP_IN_CONTROL   (1u << 5)   // main RX down or voted out, a backup RX flying the model
 
 #define TELEM_STATUS_FAILSAFE_PHASE_SHIFT   6           // failsafePhase_e, 0 = idle
 #define TELEM_STATUS_FAILSAFE_PHASE_MASK    0x7u
