@@ -328,6 +328,15 @@ rx_vote_unittest_SRC := \
 rx_vote_unittest_DEFINES := \
 		USE_RX_INPUT_BACKUP=
 
+rc_controls_unittest_SRC := \
+		$(rx_backup_unittest_SRC) \
+		$(USER_DIR)/fc/rc_controls.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/arming.c
+
+rc_controls_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
 rx_sumd_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c \

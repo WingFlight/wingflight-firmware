@@ -109,6 +109,7 @@ void rxInputBackupTrialTick(void) {}
 bool rxInputBackupIsEnabled(void) { return backup[0].enabled || backup[1].enabled; }
 bool rxInputBackupPortIsEnabled(uint8_t index) { return backup[index].enabled; }
 bool rxInputBackupPortIsActive(uint8_t index) { return backup[index].active; }
+uint8_t rxInputBackupPortGetChannelCount(uint8_t) { return MAX_SUPPORTED_RC_CHANNEL_COUNT; }
 float rxInputBackupPortGetChannel(uint8_t index, uint8_t channel) { return backup[index].channel[channel]; }
 int8_t rxInputBackupGetActiveIndex(void) { return backup[0].active ? 0 : backup[1].active ? 1 : -1; }
 }

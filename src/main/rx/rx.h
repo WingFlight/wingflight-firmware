@@ -188,6 +188,10 @@ void rxFrameCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs);
 bool rxIsReceivingSignal(void);
 bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
+#ifdef USE_RX_INPUT_BACKUP
+// A live backup RX that carries this channel is flying the model
+bool rxIsChannelFromBackup(uint8_t channel);
+#endif
 
 #ifdef USE_RX_INPUT_BACKUP
 // Index of the backup port flying the model, or -1: the main RX is, or every link is down
