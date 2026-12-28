@@ -91,16 +91,16 @@ bool isModeSwitchMissing(boxId_e boxId)
 // Between a link change and the next mode update, the modes are still the old ones.
 static void updateModeSwitchMissing(void)
 {
-    const bool backupInControl = rxIsBackupInControl();
+    const bool fromBackup = rxAreChannelsFromBackup();
 
-    if (!backupInControl && !rxIsReceivingSignal()) {
+    if (!fromBackup && !rxIsReceivingSignal()) {
         // No link: the channels hold what the last receiver left in them
         return;
     }
 
     memset(&modeSwitchMissingMask, 0, sizeof(modeSwitchMissingMask));
 
-    if (!backupInControl) {
+    if (!fromBackup) {
         return;
     }
 

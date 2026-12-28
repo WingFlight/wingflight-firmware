@@ -38,7 +38,7 @@ extern "C" {
 
 static timeUs_t nowUs;
 static bool mainLinkUp;
-static bool backupInControl;
+static bool fromBackup;
 static int backupChannels;
 
 extern "C" {
@@ -48,8 +48,8 @@ timeUs_t micros(void) { return nowUs; }
 timeMs_t millis(void) { return nowUs / 1000; }
 void pinioBoxTaskControl(void) {}
 bool rxIsReceivingSignal(void) { return mainLinkUp; }
-bool rxIsBackupInControl(void) { return backupInControl; }
-bool rxIsChannelFromBackup(uint8_t channel) { return backupInControl && channel < backupChannels; }
+bool rxAreChannelsFromBackup(void) { return fromBackup; }
+bool rxIsChannelFromBackup(uint8_t channel) { return fromBackup && channel < backupChannels; }
 }
 
 class RcModesTest : public ::testing::Test {
@@ -62,7 +62,7 @@ class RcModesTest : public ::testing::Test {
         macCount = 0;
         armingFlags = 0;
         mainLinkUp = true;
-        backupInControl = false;
+        fromBackup = false;
         backupChannels = 16;
         clearModeOverride();
         boxBitmask_t none;
@@ -432,7 +432,7 @@ TEST_F(RcModesTest, SwitchMissingOnlyOnABackupWithoutItsChannel)
     EXPECT_FALSE(isModeSwitchMissing(BOXGOVERNOR));
 
     mainLinkUp = false;
-    backupInControl = true;
+    fromBackup = true;
     updateActivatedModes();
     EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
     EXPECT_TRUE(isModeSwitchMissing(BOXBEEPERON));
@@ -452,12 +452,12 @@ TEST_F(RcModesTest, SwitchMissingFollowsTheModesNotTheLink)
     analyze();
 
     mainLinkUp = false;
-    backupInControl = true;
+    fromBackup = true;
     updateActivatedModes();
     EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
 
     // Every link down: the channel still holds the backup's stick center
-    backupInControl = false;
+    fromBackup = false;
     updateActivatedModes();
     EXPECT_TRUE(isModeSwitchMissing(BOXGOVERNOR));
 
