@@ -671,6 +671,20 @@ bool rxAreFlightChannelsValid(void)
     return rxFlightChannelsValid;
 }
 
+#ifdef USE_RX_INPUT_BACKUP
+bool rxIsChannelFromBackup(uint8_t channel)
+{
+    const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
+    // A takeover only copies activeRcChannelCount channels to rcInput
+    if (backupIndex < 0 || channel >= activeRcChannelCount) {
+        return false;
+    }
+
+    const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
+    return rawChannel < rxInputBackupPortGetChannelCount(backupIndex);
+}
+#endif
+
 void suspendRxSignal(void)
 {
 #if defined(USE_PWM) || defined(USE_PPM)
