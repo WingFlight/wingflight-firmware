@@ -69,7 +69,7 @@ static struct {
     bool active;
     uint8_t channelCount;
     float channel[MAX_SUPPORTED_RC_CHANNEL_COUNT];
-} backup;
+} backup, backup2;
 static bool failsafeActive;
 static int disarmCount;
 
@@ -111,10 +111,14 @@ void closeSerialPort(serialPort_t *) {}
 void rxInputBackupPoll(void) {}
 void rxInputBackupTrialTick(void) {}
 bool rxInputBackupIsEnabled(void) { return true; }
-int8_t rxInputBackupGetActiveIndex(void) { return backup.active ? 0 : -1; }
-uint8_t rxInputBackupPortGetChannelCount(uint8_t) { return backup.channelCount; }
+int8_t rxInputBackupGetActiveIndex(void) { return backup.active ? 0 : backup2.active ? 1 : -1; }
+uint8_t rxInputBackupPortGetChannelCount(uint8_t index) { return (index ? backup2 : backup).channelCount; }
 // As the driver: a channel the frame doesn't carry reads as stick center
-float rxInputBackupPortGetChannel(uint8_t, uint8_t channel) { return channel < backup.channelCount ? backup.channel[channel] : 1500; }
+float rxInputBackupPortGetChannel(uint8_t index, uint8_t channel)
+{
+    const auto &b = index ? backup2 : backup;
+    return channel < b.channelCount ? b.channel[channel] : 1500;
+}
 
 bool failsafeIsActive(void) { return failsafeActive; }
 void disarm(flightLogDisarmReason_e reason)
@@ -157,8 +161,10 @@ class RcControlsTest : public ::testing::Test {
         disarmCount = 0;
         backup.active = true;
         backup.channelCount = 18;
+        backup2.active = false;
+        backup2.channelCount = 18;
         for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++)
-            rxChannels[i] = backup.channel[i] = 1500;
+            rxChannels[i] = backup.channel[i] = backup2.channel[i] = 1500;
 
         modeActivationConditionsMutable(0)->modeId = BOXARM;
         modeActivationConditionsMutable(0)->auxChannelIndex = ARM_CHANNEL - CONTROL_CHANNEL_COUNT;
@@ -285,4 +291,25 @@ TEST_F(RcControlsTest, NoLinkOrFailsafeDoesntDisarm)
     armSwitch(false);
     run(1000, RX_FRAME_PENDING);
     EXPECT_EQ(0, disarmCount);
+}
+
+TEST_F(RcControlsTest, SwitchStaysMissingUntilTheNextBackupIsRead)
+{
+    // Backup 1 lacks the channel, backup 2 carries it with the switch on
+    backup.channelCount = 16;
+    backup2.active = true;
+    backup2.channel[ARM_CHANNEL] = 2000;
+    loseMain();
+    EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXARM));
+    EXPECT_TRUE(isModeSwitchMissing(BOXARM));
+
+    // Backup 1 goes stale between the channel copy and the mode update
+    backup.active = false;
+    updateActivatedModes();
+    EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXARM));
+    EXPECT_TRUE(isModeSwitchMissing(BOXARM));
+
+    run(5, RX_FRAME_PENDING);
+    EXPECT_TRUE(IS_RC_MODE_ACTIVE(BOXARM));
+    EXPECT_FALSE(isModeSwitchMissing(BOXARM));
 }

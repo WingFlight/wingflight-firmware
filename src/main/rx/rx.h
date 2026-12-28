@@ -189,7 +189,11 @@ bool rxIsReceivingSignal(void);
 bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
 #ifdef USE_RX_INPUT_BACKUP
-// The main RX is down and a live backup RX that carries this channel is flying the model
+// The main RX is down and a live backup RX is flying the model
+bool rxIsBackupInControl(void);
+// The channels in use were copied from a backup RX, even if the link has changed since
+bool rxAreChannelsFromBackup(void);
+// As above, and that backup RX carries this channel
 bool rxIsChannelFromBackup(uint8_t channel);
 #endif
 

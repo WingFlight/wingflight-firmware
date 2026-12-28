@@ -134,6 +134,12 @@ STATIC_ASSERT(MAX_SUPPORTED_RC_CHANNEL_COUNT <= 32, rx_channels_seen_too_small);
 rxRuntimeState_t rxRuntimeState;
 static uint8_t rcSampleIndex = 0;
 
+#ifdef USE_RX_INPUT_BACKUP
+// Where the values now in rcInput came from. The live backup can change before they are used.
+static bool rcInputFromBackup = false;
+static uint8_t rcInputBackupChannelCount = 0;
+#endif
+
 void pgResetFn_rxFailsafeChannelConfigs(rxFailsafeChannelConfig_t *rxFailsafeChannelConfigs)
 {
     for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
@@ -566,6 +572,9 @@ void rxInit(void)
 
     rcSampleIndex = 0;
     rxChannelsSeen = 0;
+#ifdef USE_RX_INPUT_BACKUP
+    rcInputFromBackup = false;
+#endif
 
     for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
         rcInput[i] = rcControlsConfig()->rc_center;
@@ -672,16 +681,25 @@ bool rxAreFlightChannelsValid(void)
 }
 
 #ifdef USE_RX_INPUT_BACKUP
+bool rxIsBackupInControl(void)
+{
+    return !rxSignalReceived && rxInputBackupGetActiveIndex() >= 0;
+}
+
+bool rxAreChannelsFromBackup(void)
+{
+    return rcInputFromBackup;
+}
+
 bool rxIsChannelFromBackup(uint8_t channel)
 {
-    const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
     // A takeover only copies activeRcChannelCount channels to rcInput
-    if (backupIndex < 0 || channel >= activeRcChannelCount) {
+    if (!rcInputFromBackup || channel >= activeRcChannelCount) {
         return false;
     }
 
     const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
-    return rawChannel < rxInputBackupPortGetChannelCount(backupIndex);
+    return rawChannel < rcInputBackupChannelCount;
 }
 #endif
 
@@ -954,7 +972,9 @@ void detectAndApplySignalLossBehaviour(void)
     // rxFlightChannelsValid's own stage-1 hold otherwise runs for MAX_INVALID_PULSE_TIME_MS
     // (300ms) before a channel is even declared failed.
     const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
-    if (backupIndex >= 0) {
+    rcInputFromBackup = backupIndex >= 0;
+    if (rcInputFromBackup) {
+        rcInputBackupChannelCount = rxInputBackupPortGetChannelCount(backupIndex);
         for (int channel = 0; channel < activeRcChannelCount; channel++) {
             // Same logical-to-raw rcmap lookup readRxChannels() applies to the main RX -
             // without it, a non-default channel map would land backup channels on the

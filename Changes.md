@@ -754,6 +754,17 @@ first arm. A backup with a protocol selected whose UART fails to open counts as
 configured but never linked, so it blocks the first arm rather than being
 skipped.
 
+## Governor on a Backup Receiver
+
+The governor now keeps running while a backup receiver flies the model
+(`flight/governor.c`). Before, losing the main RX bypassed it: the idle hold and
+RPM control stopped, and a governor switch in the off position no longer held the
+motor off. It is still bypassed, with the throttle stick in direct control, when
+every link is down or in failsafe, and when the backup doesn't carry the governor
+switch's channel (`isModeSwitchMissing()`, `fc/rc_modes.c`). A missing switch also
+no longer ends the in-flight state at low throttle (`fc/core.c`). No MSP, CLI or
+PG change.
+
 ## No I-Term Build-Up Before Takeoff
 
 The rate loop's I-term no longer accumulates until the aircraft is airborne

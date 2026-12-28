@@ -122,6 +122,10 @@ typedef struct modeActivationProfile_s {
 bool IS_RC_MODE_ACTIVE(boxId_e boxId);
 void rcModeUpdate(boxBitmask_t *newState);
 
+// A backup RX is flying the model and doesn't carry a channel this mode's switch uses, so
+// IS_RC_MODE_ACTIVE() only reflects stick center, not the switch
+bool isModeSwitchMissing(boxId_e boxId);
+
 void updateActivatedModes(void);
 bool isModeActivationConditionPresent(boxId_e modeId);
 bool isModeActivationConditionLinked(boxId_e modeId);

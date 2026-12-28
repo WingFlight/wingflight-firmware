@@ -927,7 +927,7 @@ void processRxModes(timeUs_t currentTimeUs)
                 if (governorActive || getThrottle() > 0.35f || altitudeGain) {
                     inFlightLatched = true;
                 }
-            } else if (governorUsedThisFlight && !governorActive &&
+            } else if (governorUsedThisFlight && !governorActive && !isModeSwitchMissing(BOXGOVERNOR) &&
                        getThrottle() < (governorConfig()->governor_handover / 100.0f)) {
                 // The governor switch was relied on this flight and has just been switched off
                 // with throttle back at idle -- read as the pilot signalling "landed and done", not
