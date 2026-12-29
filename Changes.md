@@ -2381,6 +2381,13 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### A setting set back after an in-flight adjustment is saved again
+
+The save after the disarm left the change detection on the settings of the last
+load. A setting then set back to its value from before the adjustment was taken
+for unchanged: the save was skipped and the adjusted value came back. Ported
+from rotorflight-firmware#653. No MSP or configuration changes.
+
 ### Endless restart after a firmware update with default settings
 
 When the stored version of a parameter group had changed and the board still had
