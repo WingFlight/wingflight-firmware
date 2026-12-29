@@ -352,23 +352,28 @@ static uint32_t decodeOversampledTelemetry(int motorIndex, const uint32_t *buffe
     failCount += lastFailReason != FAIL_NONE;
     successCountM0 += motorIndex == 0 && lastFailReason == FAIL_NONE;
     if ((lastFailReason != FAIL_NONE && (failCount % 16384) == 1) || (motorIndex == 0 && ((successCountM0 % 65536) == 1))) {
-        uint16_t eRPM = (decodedValue >> 4) & 0xFFF;
+        uint16_t period = (decodedValue >> 4) & 0xFFF;
 
-        bprintf("diffs (1->2 %d 2->3 %d) %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d  %d %d %d %d M%d %s: eRPM=%u (raw=%04x) edges=%d cal=%d",
+        bprintf("diffs (1->2 %d 2->3 %d) %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d  %d %d %d %d M%d %s: period=%03x (raw=%04x) edges=%d cal=%d",
                 lengthTransitions[1], lengthTransitions[2],
                 edgeDiffs[0], edgeDiffs[1], edgeDiffs[2], edgeDiffs[3], edgeDiffs[4], edgeDiffs[5], edgeDiffs[6], edgeDiffs[7], 
                 edgeDiffs[8], edgeDiffs[9], edgeDiffs[10], edgeDiffs[11], edgeDiffs[12], edgeDiffs[13], edgeDiffs[14], edgeDiffs[15], 
                 edgeDiffs[16], edgeDiffs[17], edgeDiffs[18], edgeDiffs[19],
                 motorIndex, lastFailReason == FAIL_NONE ? "OK" : "Fail",
-                eRPM, decodedValue, edgeCount, calibrationComplete);
+                period, decodedValue, edgeCount, calibrationComplete);
 
         uint32_t c5 = getCycleCounter();
         bprintf("cycles %d %d %d %d %d",c1-c0,c2-c1,c3-c2,c4-c3,c5-c4);
     }
 #endif
 
-    // Return 12-bit eRPM (remove 4-bit checksum)
-    return  lastFailReason == FAIL_NONE ? (decodedValue >> 4) & 0xFFF : PICO_DSHOT_TELEMETRY_INVALID;
+    if (lastFailReason != FAIL_NONE) {
+        return PICO_DSHOT_TELEMETRY_INVALID;
+    }
+
+    // Drop the 4-bit checksum; what is left is a period, not a speed
+    const uint16_t erpm = dshotTelemetryPeriodToErpm((decodedValue >> 4) & 0xFFF);
+    return erpm == DSHOT_TELEMETRY_PERIOD_INVALID ? PICO_DSHOT_TELEMETRY_INVALID : erpm;
 }
 
 bool dshotDecodeTelemetry(void)
