@@ -216,10 +216,19 @@ static int8_t storage_get_capacity(uint8_t lun, uint32_t *block_count, uint32_t 
     return msc_storage->GetCapacity(lun, block_count, block_size);
 }
 
+// TinyUSB does not check the address the host asks for
+static bool storage_in_range(uint8_t lun, uint32_t lba, uint32_t bufsize)
+{
+    uint32_t count, size;
+    const uint32_t blocks = (bufsize + 511u) / 512u;
+
+    return storage_get_capacity(lun, &count, &size) == 0 && lba < count && blocks <= count - lba;
+}
+
 // TinyUSB: Called when received SCSI READ10/WRITE10 command.
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize)
 {
-    if (!msc_storage) {
+    if (!msc_storage || !storage_in_range(lun, lba, bufsize)) {
         return -1;
     }
     // offset is always 0 for 512-byte block alignment, but handle generically
@@ -253,7 +262,7 @@ bool tud_msc_is_writable_cb(uint8_t lun)
 
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize)
 {
-    if (!msc_storage) {
+    if (!msc_storage || !storage_in_range(lun, lba, bufsize)) {
         return -1;
     }
     if (msc_storage->IsWriteProtected(lun) != 0) {

@@ -168,6 +168,12 @@ blackbox_encoding_unittest_SRC :=  \
 bus_i2c_utils_unittest_SRC := \
 		$(USER_DIR)/drivers/bus_i2c_utils.c
 
+bus_i2c_pico_unittest_INCLUDE_DIRS := \
+		$(TEST_DIR)/pico_stubs
+
+bus_i2c_pico_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
 cli_unittest_SRC := \
 		$(USER_DIR)/cli/cli.c \
 		$(USER_DIR)/common/crc.c \
@@ -445,7 +451,13 @@ rcdevice_unittest_SRC := \
 rcdevice_unittest_DEFINES := \
 		USE_RCDEVICE=
 
+dshot_telemetry_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
 multicore_ringbuffer_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
+softserial_pico_unittest_SRC := \
 		$(USER_DIR)/common/maths.c
 
 pwm_slice_pico_unittest_SRC := \

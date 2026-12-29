@@ -58,6 +58,7 @@ SECTIONS
         */cli/*(*.text*)
         */config/*(*.text*)
         */pg/*(*.text*)
+        */msc/emfat*(*.text*)
         . = ALIGN(4);
     } > FLASH
 
@@ -89,6 +90,7 @@ SECTIONS
         */cli/*(*.rodata*)
         */config/*(*.rodata*)
         */pg/*(*.rodata*)
+        */msc/emfat*(*.rodata*)
         . = ALIGN(4);
     } > FLASH
 

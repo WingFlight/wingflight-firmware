@@ -31,6 +31,7 @@
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "pico/flash.h"
+#include "pico/multicore.h"
 #endif
 
 #if !defined(CONFIG_IN_FLASH)
@@ -370,6 +371,9 @@ static void getFLASHSectorForEEPROM(uint32_t *bank, uint32_t *sector)
 #if defined(CONFIG_IN_FLASH) && defined(PICO)
 // Erase+program callback run by flash_safe_execute() with interrupts off and
 // (under USE_MULTICORE) core 1 parked outside XIP - see write_word() below.
+// A running core 1 answers within microseconds
+#define PICO_CORE1_LOCKOUT_TIMEOUT_MS 100
+
 typedef struct picoFlashWriteOp_s {
     uint32_t flashOffset;
     const uint8_t *data;
@@ -462,19 +466,21 @@ static int write_word(config_streamer_t *c, config_streamer_buffer_align_type_t 
 
 #elif defined(CONFIG_IN_FLASH) && defined(PICO)
 
-    // flash_safe_execute() disables interrupts on this core and - when core 1
-    // is running and has registered via flash_safe_execute_core_init() (see
-    // core1_main() in drivers/multicore.c) - parks the other core outside XIP
-    // for the duration, so the erase/program can't collide with core 1
-    // fetching code from flash. Without USE_MULTICORE core 1 is never
-    // launched and this degrades to the plain IRQ-disable it replaces.
+    // flash_safe_execute() parks core 1, which registered for this in
+    // core1_main() (drivers/multicore.c), outside XIP for the duration, so
+    // that it does not fetch code from flash during the erase.
     const picoFlashWriteOp_t op = {
         .flashOffset = (uint32_t)c->address - XIP_BASE,
         .data = (const uint8_t *)buffer,
     };
 
-    if (flash_safe_execute(picoFlashWriteUnsafe, (void *)&op, UINT32_MAX) != PICO_OK) {
-        return -2;
+    if (flash_safe_execute(picoFlashWriteUnsafe, (void *)&op, PICO_CORE1_LOCKOUT_TIMEOUT_MS) != PICO_OK) {
+        // Core 1 is not running or has crashed. Losing USB is better than
+        // losing the configuration: keep it in reset and write without it.
+        multicore_reset_core1();
+        const uint32_t irqState = save_and_disable_interrupts();
+        picoFlashWriteUnsafe((void *)&op);
+        restore_interrupts(irqState);
     }
 
 #elif defined(CONFIG_IN_FLASH)

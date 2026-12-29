@@ -67,6 +67,10 @@ bool multicoreRegisterConsumer(multicoreConsumerDrainFn_t *drainFn, void *ctx);
 // no lost-wakeup window to reason about.
 void multicoreSignalWork(void);
 
+// For interrupt handlers on core 1 that leave work to its main loop: go round
+// once more before sleeping.
+void multicoreCore1NoteWork(void);
+
 // Core-0-only liveness probe, and the latched verdict.
 //
 // Core 0 must never depend on a core-1 result for flight (see the porting

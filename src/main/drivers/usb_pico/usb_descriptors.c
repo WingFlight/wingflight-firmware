@@ -48,7 +48,6 @@ extern bool pico_msc_active;
 #endif
 #endif
 
-// Device descriptor (keep CDC as it was; MSC uses same device desc)
 static tusb_desc_device_t const desc_device = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
@@ -66,9 +65,26 @@ static tusb_desc_device_t const desc_device = {
     .bNumConfigurations = 0x01
 };
 
+// Mass storage has a single interface and so must not claim to be a composite
+// device: Windows would look for a driver for class EF and find none.
+static tusb_desc_device_t const msc_desc_device = {
+    .bLength            = sizeof(tusb_desc_device_t),
+    .bDescriptorType    = TUSB_DESC_DEVICE,
+    .bcdUSB             = 0x0200,
+    .bDeviceClass       = TUSB_CLASS_UNSPECIFIED,
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor           = USBD_VID,
+    .idProduct          = USBD_PID,
+    .bcdDevice          = 0x0100,
+    .iManufacturer      = 0x01,
+    .iProduct           = 0x02,
+    .iSerialNumber      = 0x03,
+    .bNumConfigurations = 0x01
+};
+
 const uint8_t * tud_descriptor_device_cb(void)
 {
-  return (const uint8_t *) &desc_device;
+  return (const uint8_t *) (pico_msc_active ? &msc_desc_device : &desc_device);
 }
 
 // CDC-only configuration (match original CDC descriptor: notify 0x81, OUT 0x02, IN 0x82)
@@ -166,6 +182,12 @@ uint16_t const* tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     if (chr_count > 31) chr_count = 31;
     for (uint8_t i = 0; i < chr_count; i++) {
       _desc_str[1 + i] = str[i];
+    }
+
+    if (index == USB_SERIAL_STRING_INDEX && pico_msc_active && chr_count < 31) {
+      // Windows remembers the driver by VID, PID and serial number, so the
+      // disk needs one of its own. Only hex digits are allowed here.
+      _desc_str[1 + chr_count++] = 'D';
     }
   }
   _desc_str[0] = (TUSB_DESC_STRING << 8) | (2*chr_count + 2);

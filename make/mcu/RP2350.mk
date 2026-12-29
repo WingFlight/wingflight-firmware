@@ -320,6 +320,7 @@ DEVICE_FLAGS    += \
             -DLIB_PICO_INT64_OPS_COMPILER=1 \
             -DLIB_PICO_MALLOC=1 \
             -DLIB_PICO_MEM_OPS=1 \
+            -DLIB_PICO_MULTICORE=1 \
             -DLIB_PICO_MEM_OPS_COMPILER=1 \
             -DLIB_PICO_NEWLIB_INTERFACE=1 \
             -DLIB_PICO_PLATFORM=1 \

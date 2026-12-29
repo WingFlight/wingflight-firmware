@@ -91,6 +91,30 @@ static inline uint16_t multicoreRingBufferBytesFree(const multicoreRingBuffer_t 
     return (uint16_t)(rb->capacity - multicoreRingBufferBytesUsed(rb));
 }
 
+// Watches for a consumer that has stopped taking data
+typedef struct multicoreRingStall_s {
+    uint16_t tail;
+    uint32_t sinceUs;
+} multicoreRingStall_t;
+
+// Producer side, called before each push: true when the ring has held data for
+// timeoutUs without any of it being taken. Stays true until the consumer moves.
+static inline bool multicoreRingBufferStalled(const multicoreRingBuffer_t *rb, multicoreRingStall_t *stall, uint32_t nowUs, uint32_t timeoutUs)
+{
+    const uint16_t tail = rb->tail;
+
+    if (tail == rb->head || tail != stall->tail) {
+        stall->tail = tail;
+        stall->sinceUs = nowUs;
+        return false;
+    }
+    if (nowUs - stall->sinceUs <= timeoutUs) {
+        return false;
+    }
+    stall->sinceUs = nowUs - timeoutUs - 1; // the clock wraps after 71 minutes
+    return true;
+}
+
 // Bulk variants of the two calls above. Byte-at-a-time works for a trickle of
 // characters but not for a stream (a CLI dump, an MSP reply): each byte would
 // otherwise cost its own fence pair, and the consumer could not hand a

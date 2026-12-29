@@ -72,10 +72,19 @@ static uint8_t multicoreCore1Strikes;
 // is still delivered when it does.
 static int multicoreDoorbell = -1;
 
+// Set by core 1's interrupt handlers, so that an interrupt taken after the main
+// loop looked for work, but before it sleeps, is not lost.
+static volatile bool multicoreCore1WorkPending;
+
+void multicoreCore1NoteWork(void)
+{
+    multicoreCore1WorkPending = true;
+}
+
 static void multicoreDoorbellHandler(void)
 {
-    // Clearing is all it has to do; waking core 1 out of WFI is the point.
     multicore_doorbell_clear_current_core(multicoreDoorbell);
+    multicoreCore1NoteWork();
 }
 
 void multicoreSignalWork(void)
@@ -132,11 +141,11 @@ bool multicoreEnableIrqOnCore1(uint irqNum)
         return false;
     }
     multicoreCore1Irqs[multicoreCore1IrqCount] = (uint8_t)irqNum;
-    multicoreSignalWork();
     // Release fence, as in multicoreRegisterConsumer(): core 1 polls the
     // count, and must not see it before the entry it refers to.
     __atomic_thread_fence(__ATOMIC_RELEASE);
     multicoreCore1IrqCount++;
+    multicoreSignalWork();
     return true;
 }
 
@@ -161,13 +170,13 @@ bool multicoreRegisterConsumer(multicoreConsumerDrainFn_t *drainFn, void *ctx)
     }
     multicoreConsumers[multicoreConsumerCount].drainFn = drainFn;
     multicoreConsumers[multicoreConsumerCount].ctx = ctx;
-    multicoreSignalWork();
     // Release fence: core 1 polls multicoreConsumerCount from its loop, and
     // Armv8-M normal memory is weakly ordered - without this it could
     // observe the incremented count before the entry stores above and call
     // a garbage/NULL drainFn.
     __atomic_thread_fence(__ATOMIC_RELEASE);
     multicoreConsumerCount++;
+    multicoreSignalWork();
     return true;
 }
 
@@ -199,6 +208,7 @@ static void core1_main(void)
         // is nothing to come back for, and core 1 sleeps at the bottom of the
         // loop rather than spinning.
         bool busy = false;
+        multicoreCore1WorkPending = false;
 
         core_message_t msg;
         if (queue_try_remove(&core1_queue, &msg)) {
@@ -263,13 +273,13 @@ static void core1_main(void)
             // port - and burn the power for it, hundreds of thousands of times
             // a second, to find there is nothing to do.
             //
-            // Masking interrupts around the wait is what closes the race with
-            // core 0: an interrupt that arrives from here on stays pending
-            // instead of being taken and silently consumed, and a pending
-            // interrupt still wakes WFI even with PRIMASK set. So work that
-            // lands in this window is not slept through.
+            // Work that arrived since the top of the loop has left its mark.
+            // From here on an interrupt stays pending instead of being taken,
+            // and a pending interrupt wakes WFI even with PRIMASK set.
             const uint32_t irqState = save_and_disable_interrupts();
-            __wfi();
+            if (!multicoreCore1WorkPending) {
+                __wfi();
+            }
             restore_interrupts(irqState);
         }
     }
@@ -335,6 +345,10 @@ bool multicoreRegisterConsumer(multicoreConsumerDrainFn_t *drainFn, void *ctx)
 void multicoreSignalWork(void)
 {
     // no core 1 to wake
+}
+
+void multicoreCore1NoteWork(void)
+{
 }
 
 bool multicoreCheckCore1Alive(void)

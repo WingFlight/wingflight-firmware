@@ -109,6 +109,33 @@ TEST(MulticoreRingBufferTest, APartlyAcceptedRunIsOfferedAgain)
 
 // A producer and a consumer thread, over many index wraps: nothing may be
 // lost, repeated or reordered
+TEST(MulticoreRingBufferTest, StallIsAConsumerThatTakesNothing)
+{
+    uint8_t buffer[8];
+    multicoreRingBuffer_t rb = MULTICORE_RINGBUFFER_INIT(buffer, sizeof(buffer));
+    multicoreRingStall_t stall = {};
+    uint32_t now = 0xffffff00;  // about to wrap
+    uint8_t byte;
+
+    // Idle for however long is no stall, nor is data that was just queued
+    EXPECT_FALSE(multicoreRingBufferStalled(&rb, &stall, now, 1000));
+    now += 5000;
+    EXPECT_FALSE(multicoreRingBufferStalled(&rb, &stall, now, 1000));
+    multicoreRingBufferPush(&rb, 1);
+    multicoreRingBufferPush(&rb, 2);
+    EXPECT_FALSE(multicoreRingBufferStalled(&rb, &stall, now + 1000, 1000));
+    EXPECT_TRUE(multicoreRingBufferStalled(&rb, &stall, now + 1001, 1000));
+
+    // It stays one, also across a wrap of the clock, until something is taken
+    for (int i = 0; i < 10; i++) {
+        now += 0x30000000;
+        EXPECT_TRUE(multicoreRingBufferStalled(&rb, &stall, now, 1000));
+    }
+    multicoreRingBufferPop(&rb, &byte);
+    EXPECT_FALSE(multicoreRingBufferStalled(&rb, &stall, now, 1000));
+    EXPECT_TRUE(multicoreRingBufferStalled(&rb, &stall, now + 1001, 1000));
+}
+
 TEST(MulticoreRingBufferTest, StreamBetweenTwoThreads)
 {
     static uint8_t buffer[64];

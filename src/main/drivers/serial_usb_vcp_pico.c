@@ -59,13 +59,11 @@ static vcpPort_t vcpPort = { 0 };
 #ifdef USE_MULTICORE
 #define VCP_TX_RING_SIZE 2048 // power of two, see multicore_ringbuffer.h
 
-// How long core 0 keeps offering a chunk while the ring refuses to take any
-// more of it. The clock restarts on every byte accepted, so this is "the host
-// has stopped reading entirely", not "the host is slower than the CLI" - a
-// bulk dump that outruns the host stalls here exactly as it did when the write
-// went straight to cdc_usb_write(), instead of losing a block of output. Only
-// a host that has genuinely gone away hits the limit, and then the data is
-// dropped rather than the loop stalled indefinitely.
+// How long core 0 waits for the ring to move. The clock restarts whenever the
+// host takes something, so this is "the host has stopped reading entirely",
+// not "the host is slower than the CLI": a bulk dump that outruns the host
+// waits here instead of losing a block of output. Once the limit is hit, data
+// is dropped without waiting again until the host resumes.
 #define VCP_TX_STALL_TIMEOUT_US 250000
 
 // The budget above is for a host that has stopped reading. A core 1 that has
@@ -90,6 +88,7 @@ static bool vcpCore1Failed;
 static uint8_t vcpTxRingBuffer[VCP_TX_RING_SIZE];
 static multicoreRingBuffer_t vcpTxRing = MULTICORE_RINGBUFFER_INIT(vcpTxRingBuffer, VCP_TX_RING_SIZE);
 static bool vcpTxOffloaded;
+static multicoreRingStall_t vcpTxStall;
 
 // Receive goes the other way through a ring of its own: core 1 lifts bytes out
 // of the USB stack, core 0 pops them. Reading directly meant core 0 taking the
@@ -175,9 +174,12 @@ static bool usbVcpSend(const uint8_t *data, int count)
     }
 
     if (vcpTxOffloaded) {
-        timeUs_t lastProgressUs = microsISR();
-        timeUs_t core1SeenUs = lastProgressUs;
+        timeUs_t core1SeenUs = microsISR();
         uint32_t core1SeenHeartbeat = multicoreGetHeartbeat();
+
+        if (multicoreRingBufferStalled(&vcpTxRing, &vcpTxStall, core1SeenUs, VCP_TX_STALL_TIMEOUT_US)) {
+            return false;
+        }
 
         while (count > 0) {
             const uint16_t taken = multicoreRingBufferPushBuf(&vcpTxRing, data, (uint16_t)MIN(count, UINT16_MAX));
@@ -186,7 +188,6 @@ static bool usbVcpSend(const uint8_t *data, int count)
 
             if (taken) {
                 multicoreSignalWork(); // there is something to drain now
-                lastProgressUs = microsISR();
                 continue;
             }
 
@@ -204,7 +205,7 @@ static bool usbVcpSend(const uint8_t *data, int count)
                 return false;
             }
 
-            if (cmpTimeUs(nowUs, lastProgressUs) > VCP_TX_STALL_TIMEOUT_US) {
+            if (multicoreRingBufferStalled(&vcpTxRing, &vcpTxStall, nowUs, VCP_TX_STALL_TIMEOUT_US)) {
                 return false; // host has stopped reading; drop the rest
             }
         }
@@ -293,12 +294,28 @@ static void usbVcpSetBaudRateCb(serialPort_t *instance, void (*cb)(serialPort_t 
     baudRateCb = cb;
 }
 
+#ifdef USE_MULTICORE
+// Polled by everything that would otherwise wait for core 1. The probe
+// rate-limits itself.
+static bool vcpCheckCore1(void)
+{
+    if (!multicoreCheckCore1Alive()) {
+        vcpCore1Failed = true;
+        vcpTxOffloaded = false;
+    }
+    return vcpTxOffloaded;
+}
+#endif
+
 static bool isUsbVcpTransmitBufferEmpty(const serialPort_t *instance)
 {
     UNUSED(instance);
 #ifdef USE_MULTICORE
-    if (vcpTxOffloaded) {
-        return multicoreRingBufferBytesUsed(&vcpTxRing) == 0;
+    if (vcpTxOffloaded && vcpCheckCore1()) {
+        // Callers wait for this before a reboot, so what nobody is going to
+        // read counts as sent
+        return multicoreRingBufferStalled(&vcpTxRing, &vcpTxStall, microsISR(), VCP_TX_STALL_TIMEOUT_US)
+            || multicoreRingBufferBytesUsed(&vcpTxRing) == 0;
     }
 #endif
     return true;
@@ -314,11 +331,8 @@ static uint32_t usbVcpRxBytesAvailable(const serialPort_t *instance)
     if (vcpTxOffloaded) {
         // taskHandleSerial() polls this about 100 times a second, which makes
         // it the natural place to run core 1's liveness probe: a driver-level
-        // hook, and the call whose answer depends on core 1 being alive. The
-        // probe rate-limits itself internally.
-        if (!multicoreCheckCore1Alive()) {
-            vcpCore1Failed = true;
-            vcpTxOffloaded = false;
+        // hook, and the call whose answer depends on core 1 being alive.
+        if (!vcpCheckCore1()) {
             return 0;
         }
         return multicoreRingBufferBytesUsed(&vcpRxRing);

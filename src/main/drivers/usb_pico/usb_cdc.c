@@ -129,6 +129,11 @@ void cdc_usb_background_task(void)
 
 static void low_priority_worker_irq(void)
 {
+#ifdef USE_MULTICORE
+    if (cdc_usb_core_num != 0) {
+        multicoreCore1NoteWork(); // received data and free endpoints are for the main loop
+    }
+#endif
 #ifdef USE_USB_MSC
     // In MSC mode tud_task() runs the SCSI callbacks, which do blocking SD-card
     // I/O (pico-sdk panics on sleeping in an exception handler). Leave the
@@ -305,13 +310,18 @@ bool cdc_usb_move_to_core1(void)
     if (!irq_has_shared_handler(USBCTRL_IRQ)) {
         return false;
     }
-    if (!multicoreEnableIrqOnCore1(USBCTRL_IRQ) || !multicoreEnableIrqOnCore1(low_priority_irq_num)) {
-        return false;
-    }
 
+    // Off here before it goes on there: core 1 picks these up at once
     irq_set_enabled(USBCTRL_IRQ, false);
     irq_set_enabled(low_priority_irq_num, false);
     cdc_usb_core_num = 1;
+
+    if (!multicoreEnableIrqOnCore1(low_priority_irq_num) || !multicoreEnableIrqOnCore1(USBCTRL_IRQ)) {
+        cdc_usb_core_num = 0;
+        irq_set_enabled(low_priority_irq_num, true);
+        irq_set_enabled(USBCTRL_IRQ, true);
+        return false;
+    }
     return true;
 }
 #endif
