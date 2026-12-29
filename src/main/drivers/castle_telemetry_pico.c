@@ -290,6 +290,7 @@ void castlePicoEnable(void)
 {
     if (castleState.sm >= 0) {
         pio_gpio_init(castleState.pio, castleState.pin);
+        gpio_set_pulls(castleState.pin, true, false); // the line is open drain
     }
 }
 

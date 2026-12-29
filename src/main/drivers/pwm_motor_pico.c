@@ -58,6 +58,7 @@ static bool useUnsyncedPwm = false;
 #ifdef USE_TELEMETRY_CASTLE
 // Motor driven by the Castle Link PIO program instead of a PWM slice (-1: none)
 static int8_t castleMotorIndex = -1;
+static bool castleProtocol;
 #endif
 
 static FAST_DATA_ZERO_INIT motorDevice_t motorPwmDevice;
@@ -172,6 +173,12 @@ bool pwmEnableMotors(void)
     for (int index = 0; index < motorPwmDevice.count; index++) {
         if (picoPwmMotors[index].initialised) {
             gpio_set_function(IO_Pin(motors[index].io), GPIO_FUNC_PWM);
+#ifdef USE_TELEMETRY_CASTLE
+            if (castleProtocol) {
+                // gpio_set_function() clears the inverter
+                gpio_set_outover(IO_Pin(motors[index].io), GPIO_OVERRIDE_INVERT);
+            }
+#endif
         }
     }
 #ifdef USE_TELEMETRY_CASTLE
@@ -194,6 +201,10 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorDevConfig, uint8_t m
     memset(picoPwmMotors, 0, sizeof(picoPwmMotors));
 
     useUnsyncedPwm = motorDevConfig->useUnsyncedPwm;
+
+#ifdef USE_TELEMETRY_CASTLE
+    castleProtocol = motorDevConfig->motorPwmProtocol == PWM_TYPE_CASTLE_LINK;
+#endif
 
     float sMin = 0;
     float sLen = 0;
@@ -260,8 +271,7 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorDevConfig, uint8_t m
         // Castle Link: the first motor gets the PIO program that also reads
         // the telemetry ticks, with the level written in us; the others
         // (no telemetry, as on STM32) the inverted PWM below.
-        const bool castle = motorDevConfig->motorPwmProtocol == PWM_TYPE_CASTLE_LINK;
-        if (castle && castleMotorIndex < 0 && castlePicoInit(motors[motorIndex].io, motorDevConfig->motorPwmRate)) {
+        if (castleProtocol && castleMotorIndex < 0 && castlePicoInit(motors[motorIndex].io, motorDevConfig->motorPwmRate)) {
             castleMotorIndex = motorIndex;
             motors[motorIndex].pulseScale = sLen * 1e6f / 1000.0f;
             motors[motorIndex].pulseOffset = (sMin * 1e6f) - (motors[motorIndex].pulseScale * 1000);
@@ -298,7 +308,7 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorDevConfig, uint8_t m
         pwm_config_set_wrap(&config, timing.wrap);
         gpio_set_function(pin, GPIO_FUNC_PWM);
 #ifdef USE_TELEMETRY_CASTLE
-        if (castle) {
+        if (castleProtocol) {
             gpio_set_outover(pin, GPIO_OVERRIDE_INVERT); // Castle pulses are active low
         }
 #endif
