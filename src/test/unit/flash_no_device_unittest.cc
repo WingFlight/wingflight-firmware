@@ -30,6 +30,7 @@ extern "C" {
 #include "platform.h"
 #include "drivers/bus_spi.h"
 #include "drivers/flash.h"
+#include "drivers/flash_m25p16.h"
 #include "drivers/io.h"
 #include "drivers/time.h"
 #include "pg/flash.h"
@@ -51,6 +52,7 @@ uint16_t spiCalculateDivider(uint32_t) { return 2; }
 void spiReadRegBuf(const extDevice_t *, uint8_t, uint8_t *, uint8_t) {}
 void spiPreinitRegister(ioTag_t, const uint8_t, const uint8_t) {}
 void spiPreinitByTag(ioTag_t) {}
+bool m25p16_detect(flashDevice_t *, uint32_t) { return false; }
 }
 
 class FlashNoDeviceTest : public ::testing::Test {

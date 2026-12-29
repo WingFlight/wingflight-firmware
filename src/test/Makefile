@@ -616,6 +616,7 @@ flash_no_device_unittest_SRC := \
 
 flash_no_device_unittest_DEFINES := \
 		USE_FLASH_CHIP= \
+		USE_FLASH_M25P16= \
 		USE_FLASHFS= \
 		USE_SPI= \
 		SPI_IO_CS_CFG=0
