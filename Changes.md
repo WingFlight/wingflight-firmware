@@ -2381,6 +2381,12 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### MSP_REBOOT is refused while armed
+
+`MSP_REBOOT` restarted an armed board and stopped the motor. It is now answered
+with an error, on serial ports and over telemetry. Ported from
+rotorflight-firmware#645. No layout changes.
+
 ### A setting set back after an in-flight adjustment is saved again
 
 The save after the disarm left the change detection on the settings of the last

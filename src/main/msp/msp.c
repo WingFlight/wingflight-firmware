@@ -364,6 +364,11 @@ static void mspRebootFn(serialPort_t *serialPort)
 {
     UNUSED(serialPort);
 
+    // may have been armed since the request
+    if (ARMING_FLAG(ARMED)) {
+        return;
+    }
+
     switch (rebootMode) {
     case MSP_REBOOT_FIRMWARE:
         systemReset(RESET_NONE);
@@ -405,10 +410,6 @@ static void mspRebootFn(serialPort_t *serialPort)
 void mspReboot(dispatchEntry_t* self)
 {
     UNUSED(self);
-
-    if (ARMING_FLAG(ARMED)) {
-        return;
-    }
 
     mspRebootFn(NULL);
 }
@@ -3209,6 +3210,10 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         }
         break;        
     case MSP_REBOOT:
+        if (ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+
         if (sbufBytesRemaining(src)) {
             rebootMode = sbufReadU8(src);
 

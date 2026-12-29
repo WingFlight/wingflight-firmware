@@ -16,7 +16,8 @@ Runs the SITL executable in a fresh temporary directory and checks, in order:
   3. CLI: an ARM switch on AUX1 is set and saved (the save ends the process)
   4. with a level FDM feed on UDP 9003 and RC frames over MSP RX: the accelerometer
      calibrates, all arming blockers clear, the switch arms, full throttle drives
-     motor 1 on the UDP 9002 output, the switch disarms and motor 1 stops
+     motor 1 on the UDP 9002 output, MSP_REBOOT is refused, the switch disarms and
+     motor 1 stops
   5. the default fixed-wing mixer, armed: a roll stick moves the ailerons (S1, S2)
      in opposite directions, pitch the elevator (S3), yaw the rudder (S4); with the
      sticks centred, a measured roll rate makes the ailerons counter it, opposite to
@@ -54,6 +55,7 @@ def uart_port(n):
 MSP_API_VERSION = 1
 MSP_FC_VARIANT = 2
 MSP_BOARD_INFO = 4
+MSP_REBOOT = 68
 MSP_STATUS = 101
 MSP_PID_TUNING = 112
 MSP_SET_RAW_RC = 200
@@ -81,6 +83,10 @@ def rc_frame(throttle=1000, aux1=1000, roll=CENTER, pitch=CENTER, yaw=CENTER, au
 
 class Failure(Exception):
     pass
+
+
+class Rejected(Failure):
+    """An MSP error reply."""
 
 
 def log(msg):
@@ -153,7 +159,7 @@ class Msp:
                 size = buf[i + 3]
                 if len(buf) >= i + 6 + size:
                     if buf[i + 2:i + 3] == b"!":
-                        raise Failure("MSP command %d rejected" % cmd)
+                        raise Rejected("MSP command %d rejected" % cmd)
                     return buf[i + 5:i + 5 + size]
         raise Failure("no MSP reply to command %d within 3 s" % cmd)
 
@@ -290,6 +296,22 @@ def wait_for_no_blockers(msp, seconds, **sticks):
         armed, flags = hold(msp, 0.2, **sticks)
     if flags:
         raise Failure("arming blockers did not clear within %d s: %s" % (seconds, flags))
+
+
+def check_refused_armed(msp, outputs, cmd, name, payloads):
+    """Armed at full throttle: the command gets an error reply and the motor keeps running."""
+    for payload in payloads:
+        try:
+            msp.request(cmd, payload)
+        except Rejected:
+            pass
+        else:
+            raise Failure("%s %s accepted while armed" % (name, payload.hex() or "without payload"))
+        armed, flags = hold(msp, 0.5, throttle=2000, aux1=1900)
+        motors = outputs.motors()
+        if not armed or motors[0] < 0.9:
+            raise Failure("%s while armed: armed=%s motors=%s" % (name, armed, motors))
+    log("PASS %s refused while armed, motor 1 keeps running" % name)
 
 
 def surfaces(outputs, msp, seconds=0.6, **sticks):
@@ -483,6 +505,9 @@ def run(elf, rundir, lock):
             raise Failure("full throttle: armed=%s motors=%s" % (armed, motors))
         log("PASS full throttle: motor 1 = %.3f, %d output packets of %d bytes"
             % (motors[0], outputs.count, len(outputs.latest)))
+
+        # firmware (without a payload and as type 0), ROM bootloader
+        check_refused_armed(msp, outputs, MSP_REBOOT, "MSP_REBOOT", [b"", b"\0", b"\1"])
 
         check_surfaces(msp, outputs, feed, lock)
 
