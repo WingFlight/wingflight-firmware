@@ -16,8 +16,8 @@ Runs the SITL executable in a fresh temporary directory and checks, in order:
   3. CLI: an ARM switch on AUX1 is set and saved (the save ends the process)
   4. with a level FDM feed on UDP 9003 and RC frames over MSP RX: the accelerometer
      calibrates, all arming blockers clear, the switch arms, full throttle drives
-     motor 1 on the UDP 9002 output, MSP_REBOOT is refused, the switch disarms and
-     motor 1 stops
+     motor 1 on the UDP 9002 output, MSP_REBOOT and MSP_SET_PASSTHROUGH
+     are refused, the switch disarms and motor 1 stops
   5. the default fixed-wing mixer, armed: a roll stick moves the ailerons (S1, S2)
      in opposite directions, pitch the elevator (S3), yaw the rudder (S4); with the
      sticks centred, a measured roll rate makes the ailerons counter it, opposite to
@@ -61,6 +61,7 @@ MSP_PID_TUNING = 112
 MSP_SET_RAW_RC = 200
 MSP_SET_PID_TUNING = 202
 MSP_ACC_CALIBRATION = 205
+MSP_SET_PASSTHROUGH = 245
 MSP_EEPROM_WRITE = 250
 
 # fc/runtime_config.c armingDisableFlagNames
@@ -508,6 +509,9 @@ def run(elf, rundir, lock):
 
         # firmware (without a payload and as type 0), ROM bootloader
         check_refused_armed(msp, outputs, MSP_REBOOT, "MSP_REBOOT", [b"", b"\0", b"\1"])
+        # passthrough to the port of a function, and the default: the ESC 4way interface
+        check_refused_armed(msp, outputs, MSP_SET_PASSTHROUGH, "MSP_SET_PASSTHROUGH",
+                            [bytes([0xFD, 1]), b""])
 
         check_surfaces(msp, outputs, feed, lock)
 

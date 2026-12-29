@@ -2381,6 +2381,12 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### MSP_SET_PASSTHROUGH is refused while armed
+
+Serial passthrough and the ESC 4way interface could be started on an armed board,
+which stopped the motor outputs. The request is now answered with an error.
+Ported from rotorflight-firmware#646. No layout changes.
+
 ### MSP_REBOOT is refused while armed
 
 `MSP_REBOOT` restarted an armed board and stopped the motor. It is now answered
