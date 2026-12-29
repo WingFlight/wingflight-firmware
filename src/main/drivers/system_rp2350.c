@@ -258,12 +258,12 @@ timeUs_t microsISR(void)
 
 void delayMicroseconds(uint32_t us)
 {
-    sleep_us(us);
+    busy_wait_us(us); // sleep_us() panics in an exception handler, see HardFault_Handler()
 }
 
 void delay(uint32_t ms)
 {
-    sleep_ms(ms);
+    busy_wait_us((uint64_t)ms * 1000);
 }
 
 uint32_t getCycleCounter(void)
