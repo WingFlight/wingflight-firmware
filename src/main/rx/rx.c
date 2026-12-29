@@ -118,6 +118,10 @@ float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];            // actual value used (
 
 uint32_t validRxSignalTimeout[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
+// One bit per channel that has had a valid pulse since rxInit(). Until then rcInput is only a default.
+static uint32_t rxChannelsSeen = 0;
+STATIC_ASSERT(MAX_SUPPORTED_RC_CHANNEL_COUNT <= 32, rx_channels_seen_too_small);
+
 #define MAX_INVALID_PULSE_TIME_MS 300                   // hold time in milliseconds after bad channel or Rx link loss
 // will not be actioned until the nearest multiple of 100ms
 #define PPM_AND_PWM_SAMPLE_COUNT 3
@@ -129,6 +133,12 @@ uint32_t validRxSignalTimeout[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 rxRuntimeState_t rxRuntimeState;
 static uint8_t rcSampleIndex = 0;
+
+#ifdef USE_RX_INPUT_BACKUP
+// Where the values now in rcInput came from. The live backup can change before they are used.
+static bool rcInputFromBackup = false;
+static uint8_t rcInputBackupChannelCount = 0;
+#endif
 
 void pgResetFn_rxFailsafeChannelConfigs(rxFailsafeChannelConfig_t *rxFailsafeChannelConfigs)
 {
@@ -292,6 +302,7 @@ typedef struct rxSerialTrialRuntime_s {
     uint8_t savedCrsfUseNegotiatedBaud;
     uint8_t savedSbusBaudFast;
     uint8_t savedSrxl2BaudFast;
+    bool hasSavedSettings;      // true from the capture of the above until they are put back
 } rxSerialTrialRuntime_t;
 
 static rxSerialTrialRuntime_t rxSerialTrial = { .state = RX_SERIAL_TRIAL_IDLE };
@@ -375,6 +386,7 @@ static void rxSerialTrialRestore(void)
     rxConfigMutable()->crsf_use_negotiated_baud = rxSerialTrial.savedCrsfUseNegotiatedBaud;
     rxConfigMutable()->sbus_baud_fast    = rxSerialTrial.savedSbusBaudFast;
     rxConfigMutable()->srxl2_baud_fast   = rxSerialTrial.savedSrxl2BaudFast;
+    rxSerialTrial.hasSavedSettings = false;
 
     rxSerialTrialReinit();
 }
@@ -401,6 +413,7 @@ bool rxSerialTrialStart(void)
     rxSerialTrial.savedCrsfUseNegotiatedBaud = rxConfig()->crsf_use_negotiated_baud;
     rxSerialTrial.savedSbusBaudFast = rxConfig()->sbus_baud_fast;
     rxSerialTrial.savedSrxl2BaudFast = rxConfig()->srxl2_baud_fast;
+    rxSerialTrial.hasSavedSettings = true;
 
     rxConfigMutable()->crsf_use_negotiated_baud = 0;
     rxConfigMutable()->sbus_baud_fast = 0;
@@ -442,7 +455,13 @@ void rxSerialTrialStop(void)
         return;
     }
 
-    rxSerialTrialRestore();
+    // Only captured settings that are still outstanding are put back. A
+    // rejected start captured nothing: restoring then would write stale values
+    // (zeros on a fresh boot) over the receiver settings in use. A rejected
+    // start after a success still owes the restore of that success.
+    if (rxSerialTrial.hasSavedSettings) {
+        rxSerialTrialRestore();
+    }
     rxSerialTrial.state = RX_SERIAL_TRIAL_IDLE;
 }
 
@@ -552,19 +571,27 @@ void rxInit(void)
     rxRuntimeState.rxRefreshRate = 50000;
 
     rcSampleIndex = 0;
+    rxChannelsSeen = 0;
+#ifdef USE_RX_INPUT_BACKUP
+    rcInputFromBackup = false;
+#endif
 
     for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) {
         rcInput[i] = rcControlsConfig()->rc_center;
         validRxSignalTimeout[i] = millis() + MAX_INVALID_PULSE_TIME_MS;
     }
 
-    rcInput[THROTTLE] = RX_PWM_PULSE_MIN;
+    // Zero thrust until the receiver sends something: the low end normally, mid stick
+    // with bidirectional (4D) throttle, where the low end is full reverse.
+    rcInput[THROTTLE] = isThrottleBidirectional() ? getThrottleNeutral() : RX_PWM_PULSE_MIN;
 
     // Initialize ARM switch to OFF position when arming via switch is defined
     // TODO - move to rc_mode.c
     for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         const modeActivationCondition_t *modeActivationCondition = modeActivationConditions(i);
-        if (modeActivationCondition->modeId == BOXARM && isRangeUsable(&modeActivationCondition->range)) {
+        if (modeActivationCondition->modeId == BOXARM &&
+            isAuxChannelValid(modeActivationCondition->auxChannelIndex) &&
+            isRangeUsable(&modeActivationCondition->range)) {
             // ARM switch is defined, determine an OFF value
             uint16_t value;
             if (modeActivationCondition->range.startStep > 0) {
@@ -643,10 +670,38 @@ bool rxIsReceivingSignal(void)
     return rxSignalReceived;
 }
 
+bool rxHasChannelBeenValid(uint8_t channel)
+{
+    return channel < MAX_SUPPORTED_RC_CHANNEL_COUNT && (rxChannelsSeen & (1U << channel));
+}
+
 bool rxAreFlightChannelsValid(void)
 {
     return rxFlightChannelsValid;
 }
+
+#ifdef USE_RX_INPUT_BACKUP
+bool rxIsBackupInControl(void)
+{
+    return !rxSignalReceived && rxInputBackupGetActiveIndex() >= 0;
+}
+
+bool rxAreChannelsFromBackup(void)
+{
+    return rcInputFromBackup;
+}
+
+bool rxIsChannelFromBackup(uint8_t channel)
+{
+    // A takeover only copies activeRcChannelCount channels to rcInput
+    if (!rcInputFromBackup || channel >= activeRcChannelCount) {
+        return false;
+    }
+
+    const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
+    return rawChannel < rcInputBackupChannelCount;
+}
+#endif
 
 void suspendRxSignal(void)
 {
@@ -895,10 +950,16 @@ void detectAndApplySignalLossBehaviour(void)
     // aux/mode switches) from it, exactly as a physical backup satellite receiver would,
     // and tell failsafe this is a valid link so its staged hold/land behaviour does not
     // engage on top of it. A BOXFAILSAFE aux switch still invalidates channels here too,
-    // same as the main-RX path below. If the backup link is also down (or not
+    // same as the main-RX path below. If every backup link is also down (or none is
     // configured), rxInputBackupIsActive() is false and this falls through unmodified to
     // the existing staged failsafe logic below - that stays the single backstop for
-    // "both links down".
+    // "all links down".
+    //
+    // With two backup ports the first active one in priority order (backup 1, then
+    // backup 2) is used, and control moves between them on the same ~50ms staleness
+    // rule, returning to the higher priority port as soon as it has fresh frames
+    // again. The port is chosen once per cycle so every channel below comes from
+    // the same receiver, even if backup 1 goes stale part-way through the loop.
     //
     // Bypasses the *staged* failsafe machinery (hold/land/cut) entirely, but is bounded
     // by rxSignalReceived's own existing detection window, not per-missed-frame: per
@@ -910,7 +971,10 @@ void detectAndApplySignalLossBehaviour(void)
     // protocol's normal frame spacing. Still far faster than doing nothing here at all -
     // rxFlightChannelsValid's own stage-1 hold otherwise runs for MAX_INVALID_PULSE_TIME_MS
     // (300ms) before a channel is even declared failed.
-    if (!rxSignalReceived && rxInputBackupIsActive()) {
+    const int8_t backupIndex = !rxSignalReceived ? rxInputBackupGetActiveIndex() : -1;
+    rcInputFromBackup = backupIndex >= 0;
+    if (rcInputFromBackup) {
+        rcInputBackupChannelCount = rxInputBackupPortGetChannelCount(backupIndex);
         for (int channel = 0; channel < activeRcChannelCount; channel++) {
             // Same logical-to-raw rcmap lookup readRxChannels() applies to the main RX -
             // without it, a non-default channel map would land backup channels on the
@@ -918,8 +982,8 @@ void detectAndApplySignalLossBehaviour(void)
             const uint8_t rawChannel = channel < RX_MAPPABLE_CHANNEL_COUNT ? rxConfig()->rcmap[channel] : channel;
             // Channels the backup's latest frame doesn't carry (e.g. CH19-24 from
             // a 16-channel frame) come back as stick center - see
-            // rxInputBackupGetChannel().
-            rcInput[channel] = constrainf(rxInputBackupGetChannel(rawChannel), PWM_PULSE_MIN, PWM_PULSE_MAX);
+            // rxInputBackupPortGetChannel().
+            rcInput[channel] = constrainf(rxInputBackupPortGetChannel(backupIndex, rawChannel), PWM_PULSE_MIN, PWM_PULSE_MAX);
         }
 
         rxFlightChannelsValid = !failsafeAuxSwitch;
@@ -949,6 +1013,7 @@ void detectAndApplySignalLossBehaviour(void)
         if (thisChannelValid) {
             //  reset the invalid pulse period timer for every good channel
             validRxSignalTimeout[channel] = currentTimeMs + MAX_INVALID_PULSE_TIME_MS;
+            rxChannelsSeen |= 1U << channel;
         }
         else {
             // Stage 1 failsafe start

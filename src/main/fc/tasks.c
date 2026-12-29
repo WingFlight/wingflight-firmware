@@ -53,8 +53,10 @@
 #include "fc/rc_controls.h"
 #include "fc/runtime_config.h"
 
+#include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/imu.h"
+#include "flight/base_mode.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 
@@ -202,7 +204,13 @@ static void taskUpdateRxMain(timeUs_t currentTimeUs)
     case RX_STATE_UPDATE:
         // updateRcCommands sets rcCommand, which is needed by updateAltHoldState and updateSonarAltHoldState
         updateRcCommands();
+        // DAMPED or RATE base mode
+        baseModeUpdate();
         updateArmingStatus();
+#ifdef USE_SERVOS
+        // In-flight trim capture, after this frame's mode and arming state
+        trimCaptureUpdate(currentTimeUs);
+#endif
 
 #ifdef USE_USB_CDC_HID
         if (!ARMING_FLAG(ARMED)) {
@@ -300,9 +308,10 @@ static void taskTelemetry(timeUs_t currentTimeUs)
 static void taskSportMaster(timeUs_t currentTimeUs)
 {
     handleSportMaster(currentTimeUs);
-#ifndef USE_FBUS_MASTER
+    // Copy cached sensor data (GPS position, timeouts) into gpsSol etc.
+    // The F.Bus master task does this too, but it only runs with an
+    // F.Bus master port, so an S.Port master port must do it itself.
     fbusSensorUpdate(currentTimeUs);
-#endif
 }
 #endif
 
@@ -494,7 +503,7 @@ void tasksInit(void)
 #endif
 
 #ifdef USE_GPS
-    setTaskEnabled(TASK_GPS, featureIsEnabled(FEATURE_GPS));
+    setTaskEnabled(TASK_GPS, gpsIsEnabled());
 #endif
 
 #ifdef USE_MAG
@@ -570,7 +579,7 @@ void tasksInit(void)
 #endif
 
 #ifdef USE_FBUS_MASTER
-    rescheduleTask(TASK_FBUS_MASTER, TASK_PERIOD_HZ(fbusMasterConfig()->frameRate));
+    rescheduleTask(TASK_FBUS_MASTER, TASK_PERIOD_HZ(fbusMasterFrameRateHz()));
     setTaskEnabled(TASK_FBUS_MASTER, fbusMasterIsEnabled());
 #endif
 

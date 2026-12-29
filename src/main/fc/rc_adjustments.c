@@ -43,11 +43,11 @@
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "flight/mixer.h"
-#include "flight/servos.h"
 #include "flight/trainer.h"
 #include "flight/leveling.h"
-#include "flight/autohover.h"
 #include "flight/atthold.h"
+#include "flight/damped_lock.h"
+#include "flight/tune_advisor.h"
 
 #include "io/beeper.h"
 #include "io/ledstrip.h"
@@ -73,26 +73,6 @@
 // No consegutive changes closer than this milliseconds
 #define REPEAT_DELAY     200
 
-// Servo trims are meant to be nudged continuously in flight via a momentary switch,
-// so they repeat much faster than other stepped adjustments (e.g. PID gains, rates).
-#define TRIM_REPEAT_DELAY 20
-
-// Continuous ("Absolute") SERVO_TRIM_* maps a channel position straight to a servo
-// center with no per-tick increment of its own, unlike stepped mode's adjStep -- so
-// once the link-settle gate below trusts a reading, it would otherwise move the
-// physical servo center by the whole adjustment range in a single tick. Cap how far
-// one applied tick may move it instead -- this is what actually prevents a snap (the
-// settle gate only decides when a reading is trusted, not how fast it may move the
-// output), and it's what lets continuous mode track the channel live on every tick
-// with no hold-still debounce: a bad reading can only nudge the output a little
-// before the next good one corrects it back. TRIM_REPEAT_DELAY (20ms) is the fastest
-// consecutive applies can land (see the deadTime assignment below), so this yields a
-// worst-case rate of ~200us/sec -- the full +-200 range takes ~2s, matching
-// AUTOTRIM_WINDOW_MS's order of magnitude. Any real tick rate slower than that only
-// makes the effective rate more conservative, never faster. Stepped mode is
-// unaffected: it already can't snap.
-#define SERVO_TRIM_MAX_STEP_PER_TICK 4
-
 // Continuous ("Absolute") adjustments map the channel straight to a value, so a pot
 // that isn't perfectly still (ADC/RX noise, or resting right on a value boundary)
 // flips the result by +-1 every tick, and every flip is a config write plus a
@@ -102,16 +82,11 @@
 // range (e.g. 975 values over 1250us) this costs about two counts of resolution.
 #define CONTINUOUS_CHANNEL_DEADBAND 3
 
-// Servo trims move physical control surfaces, so their adjustment channels are
-// treated as untrustworthy until the RX link has been continuously valid for this
-// long. This rides out the garbage/failsafe-hold frames some receivers emit for a
-// moment right at boot, or when the link is reacquired after a brief drop, before
-// the pilot's actual stick/pot positions can be trusted -- mirrors the RX layer's
-// own MAX_INVALID_PULSE_TIME_MS hold window for bad channel data. Some setups (e.g.
-// a channel fed by a secondary receiver or a telemetry-derived source) bring the
-// adjustment channel online noticeably later than the link itself, so this is kept
-// generous: a trim is not worth acting on until well after everything has settled.
-#define SERVO_TRIM_LINK_SETTLE_MS 1000
+// How far (us) outside its range a continuous adjustment still follows the
+// channel, clamped to the range's end. Radios send about 988-2012 us at full
+// travel, so a range drawn at 1000-2000 would otherwise ignore the last few
+// microseconds of a pot and leave the value wherever it was last in range.
+#define CONTINUOUS_RANGE_MARGIN     25
 
 // Timeout for the last changed adjustment (report for telemetry)
 #define ADJUSTMENT_LATENCY_MS 3000
@@ -185,9 +160,7 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     // see rc_adjustments.h. adjConfig->cfgName == NULL is already checked in
     // processRcAdjustments() below, so this hole is handled safely.
 
-    ADJ_ENTRY(PITCH_SRATE,                  0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
-    ADJ_ENTRY(ROLL_SRATE,                   0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
-    ADJ_ENTRY(YAW_SRATE,                    0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX),
+    // ADJUSTMENT_*_SRATE (5-7) intentionally have no entries -- reserved, see rc_adjustments.h.
     ADJ_ENTRY(PITCH_RC_RATE,                1, CONTROL_RATE_CONFIG_RC_RATES_MAX),
     ADJ_ENTRY(ROLL_RC_RATE,                 1, CONTROL_RATE_CONFIG_RC_RATES_MAX),
     ADJ_ENTRY(YAW_RC_RATE,                  1, CONTROL_RATE_CONFIG_RC_RATES_MAX),
@@ -206,15 +179,15 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     ADJ_ENTRY(PITCH_P_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(PITCH_I_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(PITCH_D_GAIN,                 0, PID_GAIN_MAX),
-    ADJ_ENTRY(PITCH_F_GAIN,                 0, PID_GAIN_MAX),
+    ADJ_ENTRY(PITCH_F_GAIN,                 PID_F_GAIN_MIN, PID_F_GAIN_MAX),
     ADJ_ENTRY(ROLL_P_GAIN,                  0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_I_GAIN,                  0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_D_GAIN,                  0, PID_GAIN_MAX),
-    ADJ_ENTRY(ROLL_F_GAIN,                  0, PID_GAIN_MAX),
+    ADJ_ENTRY(ROLL_F_GAIN,                  PID_F_GAIN_MIN, PID_F_GAIN_MAX),
     ADJ_ENTRY(YAW_P_GAIN,                   0, PID_GAIN_MAX),
     ADJ_ENTRY(YAW_I_GAIN,                   0, PID_GAIN_MAX),
     ADJ_ENTRY(YAW_D_GAIN,                   0, PID_GAIN_MAX),
-    ADJ_ENTRY(YAW_F_GAIN,                   0, PID_GAIN_MAX),
+    ADJ_ENTRY(YAW_F_GAIN,                   PID_F_GAIN_MIN, PID_F_GAIN_MAX),
 
     ADJ_ENTRY(PITCH_B_GAIN,                 0, PID_GAIN_MAX),
     ADJ_ENTRY(ROLL_B_GAIN,                  0, PID_GAIN_MAX),
@@ -229,7 +202,7 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
     ADJ_ENTRY(YAW_DTERM_CUTOFF,             0, 250),
 
     ADJ_ENTRY(ANGLE_LEVEL_GAIN,             0, 200),
-    ADJ_ENTRY(HORIZON_LEVEL_GAIN,           0, 200),
+    // ADJUSTMENT_HORIZON_LEVEL_GAIN (46) intentionally has no entry -- reserved.
 #ifdef USE_ACRO_TRAINER
     ADJ_ENTRY(ACRO_TRAINER_GAIN,            25, 255),
 #endif
@@ -239,21 +212,37 @@ static const adjustmentConfig_t adjustmentConfigs[ADJUSTMENT_FUNCTION_COUNT] =
 
     ADJ_ENTRY(BATTERY_PROFILE,              1, BATTERY_PROFILE_COUNT),
 
-    ADJ_ENTRY(MASTER_GAIN_PITCH,            25, 1000),
-    ADJ_ENTRY(MASTER_GAIN_ROLL,             25, 1000),
-    ADJ_ENTRY(MASTER_GAIN_YAW,              25, 1000),
+    ADJ_ENTRY(MASTER_GAIN_PITCH,            MASTER_GAIN_MIN, MASTER_GAIN_MAX),
+    ADJ_ENTRY(MASTER_GAIN_ROLL,             MASTER_GAIN_MIN, MASTER_GAIN_MAX),
+    ADJ_ENTRY(MASTER_GAIN_YAW,              MASTER_GAIN_MIN, MASTER_GAIN_MAX),
 
-    ADJ_ENTRY(AUTOHOVER_GAIN,               0, 250),
+    ADJ_ENTRY(ITERM_DECAY_TIME_ROLL,        ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(ITERM_DECAY_TIME_PITCH,       ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(ITERM_DECAY_TIME_YAW,         ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(ITERM_RELAX_ROLL,      ITERM_RELAX_MIN, ITERM_RELAX_MAX),
+    ADJ_ENTRY(ITERM_RELAX_PITCH,     ITERM_RELAX_MIN, ITERM_RELAX_MAX),
+    ADJ_ENTRY(ITERM_RELAX_YAW,       ITERM_RELAX_MIN, ITERM_RELAX_MAX),
+
+    // ADJUSTMENT_AUTOHOVER_GAIN (87) intentionally has no entry -- reserved, like
+    // ADJUSTMENT_OSD_PROFILE above.
 
     ADJ_ENTRY(ATTHOLD_GAIN,                 0, 250),
 
-    ADJ_ENTRY(SERVO_TRIM_ROLL,             -200, 200),
-    ADJ_ENTRY(SERVO_TRIM_PITCH,            -200, 200),
-    ADJ_ENTRY(SERVO_TRIM_YAW,             -200, 200),
+    ADJ_ENTRY(DAMPED_LOCK,                  0, DAMPED_LOCK_MAX),
 
-    ADJ_ENTRY(TV_MASTER_GAIN_ROLL,          25, 1000),
-    ADJ_ENTRY(TV_MASTER_GAIN_PITCH,         25, 1000),
-    ADJ_ENTRY(TV_MASTER_GAIN_YAW,           25, 1000),
+    // ADJUSTMENT_SERVO_TRIM_ROLL/PITCH/YAW (89-91) intentionally have no entry --
+    // reserved (servo trim adjustments removed).
+
+    ADJ_ENTRY(TV_MASTER_GAIN_ROLL,          MASTER_GAIN_MIN, MASTER_GAIN_MAX),
+    ADJ_ENTRY(TV_MASTER_GAIN_PITCH,         MASTER_GAIN_MIN, MASTER_GAIN_MAX),
+    ADJ_ENTRY(TV_MASTER_GAIN_YAW,           MASTER_GAIN_MIN, MASTER_GAIN_MAX),
+
+    ADJ_ENTRY(TV_ITERM_DECAY_TIME_ROLL,     ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(TV_ITERM_DECAY_TIME_PITCH,    ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(TV_ITERM_DECAY_TIME_YAW,      ITERM_DECAY_TIME_MIN, ITERM_DECAY_TIME_MAX),
+    ADJ_ENTRY(TV_ITERM_RELAX_ROLL,   ITERM_RELAX_MIN, ITERM_RELAX_MAX),
+    ADJ_ENTRY(TV_ITERM_RELAX_PITCH,  ITERM_RELAX_MIN, ITERM_RELAX_MAX),
+    ADJ_ENTRY(TV_ITERM_RELAX_YAW,    ITERM_RELAX_MIN, ITERM_RELAX_MAX),
 
     ADJ_ENTRY(TV_ROLL_P_GAIN,               0, PID_GAIN_MAX),
     ADJ_ENTRY(TV_ROLL_I_GAIN,               0, PID_GAIN_MAX),
@@ -309,87 +298,6 @@ static void blackboxAdjustmentEvent(int adjFunc, int value)
 #endif
 }
 
-static bool isServoTrimAdjustment(int adjFunc)
-{
-    return adjFunc == ADJUSTMENT_SERVO_TRIM_ROLL ||
-        adjFunc == ADJUSTMENT_SERVO_TRIM_PITCH ||
-        adjFunc == ADJUSTMENT_SERVO_TRIM_YAW;
-}
-
-/*
- * Continuous ("Absolute") SERVO_TRIM_* maps a pot/channel position straight to a
- * value, so that value must not be saved: after a reboot the pot would apply itself
- * again on top of the saved result. It drives a runtime-only axis trim instead (see
- * setServoAxisRuntimeTrim()), which starts from zero and just follows the pot.
- * Switch-stepped SERVO_TRIM_* is relative, so it edits the servo center as before.
- */
-static bool isRuntimeServoTrim(const adjustmentRange_t *adjRange)
-{
-    return isServoTrimAdjustment(adjRange->function) && !adjRange->adjStep;
-}
-
-static int servoTrimAxis(int adjFunc)
-{
-    return adjFunc - ADJUSTMENT_SERVO_TRIM_ROLL;
-}
-
-static int getAdjustmentValue(const adjustmentRange_t *adjRange, const adjustmentConfig_t *adjConfig)
-{
-    if (isRuntimeServoTrim(adjRange))
-        return getServoAxisRuntimeTrim(servoTrimAxis(adjRange->function));
-
-    return adjConfig->cfgGet();
-}
-
-static void setAdjustmentValue(const adjustmentRange_t *adjRange, const adjustmentConfig_t *adjConfig, int value)
-{
-    if (isRuntimeServoTrim(adjRange))
-        setServoAxisRuntimeTrim(servoTrimAxis(adjRange->function), value);
-    else
-        adjConfig->cfgSet(value);
-}
-
-/*
- * The SERVO_TRIM_* adjustments are re-baselined to zero whenever the servo
- * mid points get persisted (see servoTrimCommit()), so that further trim is
- * only ever allowed to move +-200us away from the last saved value. Every
- * adjustment range driving one of those functions must be resynced right
- * after that happens, otherwise adjState->adjValue keeps the stale
- * pre-commit value and the next (possibly tiny) stick movement is compared
- * against it, producing a large, discontinuous jump in cfgSet()'s delta.
- */
-void resyncServoTrimAdjustments(void)
-{
-    for (int index = 0; index < MAX_ADJUSTMENT_RANGE_COUNT; index++) {
-        if (isServoTrimAdjustment(adjustmentRanges(index)->function)) {
-            adjustmentRangeReset(index);
-        }
-    }
-}
-
-/*
- * Tracks how long the RX link has been continuously up, used by
- * processRcAdjustments() to gate SERVO_TRIM_* adjustments. Must be called on
- * every processRcAdjustments() tick (regardless of whether the signal is
- * currently present) so the timer correctly restarts on every fresh
- * acquisition/reacquisition, not just the very first one at boot.
- */
-static bool isServoTrimLinkSettled(void)
-{
-    static bool wasReceivingSignal = false;
-    static timeMs_t signalAcquiredAt = 0;
-
-    const bool receiving = rxIsReceivingSignal();
-    const timeMs_t now = millis();
-
-    if (receiving && !wasReceivingSignal) {
-        signalAcquiredAt = now;
-    }
-    wasReceivingSignal = receiving;
-
-    return receiving && cmp32(now, signalAcquiredAt + SERVO_TRIM_LINK_SETTLE_MS) >= 0;
-}
-
 static void updateAdjustmentData(int adjFunc, int value)
 {
     const timeMs_t now = millis();
@@ -411,16 +319,39 @@ static void updateAdjustmentData(int adjFunc, int value)
     }
 }
 
+// AUX indices already exclude the primary controls. A mode or profile
+// switch must never double as the lock knob. Gain knobs may be shared.
+bool dampedLockChannelAvailable(int index, uint8_t channel)
+{
+    if (!isAuxChannelValid(channel)) {
+        return false;
+    }
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        const modeActivationCondition_t *mode = modeActivationConditions(i);
+        if (!mode->linkedTo && mode->auxChannelIndex == channel && isRangeUsable(&mode->range)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        const adjustmentRange_t *range = adjustmentRanges(i);
+        if (i != index && range->function == ADJUSTMENT_DAMPED_LOCK && isAuxChannelValid(range->adjChannel)) {
+            return false;
+        }
+        if (i != index && range->adjChannel == channel && (range->function == ADJUSTMENT_PID_PROFILE ||
+            range->function == ADJUSTMENT_RATE_PROFILE || range->function == ADJUSTMENT_TV_PROFILE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void processRcAdjustments(void)
 {
     bool changed = false;
 
-    // Always evaluated, even if the signal is currently down, so the settle timer
-    // below tracks every link acquisition rather than just the first one at boot.
-    const bool servoTrimLinkSettled = isServoTrimLinkSettled();
-
     if (rxIsReceivingSignal())
     {
+        bool lockAssigned = false;
         for (int index = 0; index < MAX_ADJUSTMENT_RANGE_COUNT; index++)
         {
             const adjustmentRange_t * adjRange = adjustmentRanges(index);
@@ -436,22 +367,39 @@ void processRcAdjustments(void)
             if (adjConfig->cfgName == NULL)
                 continue;
 
-            // Refuse to touch a servo center on a link that hasn't proven stable yet --
-            // see SERVO_TRIM_LINK_SETTLE_MS.
-            if (isServoTrimAdjustment(adjFunc) && !servoTrimLinkSettled)
+            // No value channel assigned
+            if (!isAuxChannelValid(adjRange->adjChannel))
                 continue;
 
             if (adjRange->enaChannel == 0xff || isRangeActive(adjRange->enaChannel, &adjRange->enaRange))
             {
+                if (adjFunc == ADJUSTMENT_DAMPED_LOCK) {
+                    if (!dampedLockChannelAvailable(index, adjRange->adjChannel)) {
+                        continue;
+                    }
+                    const uint8_t lockChannel = adjRange->adjChannel + CONTROL_CHANNEL_COUNT;
+                    if (!adjRange->adjStep && !rxHasChannelBeenValid(lockChannel)) {
+                        // Not received yet: rcInput is still the centre default, not a knob
+                        // position. The profile strength applies in full until it is.
+                        continue;
+                    }
+                    lockAssigned = true;
+                    if (!adjRange->adjStep) {
+                        // Absolute lock knobs use the full receiver span, with
+                        // off to 100%. No dirty flag or beeps.
+                        dampedLockSetKnob(rcInput[lockChannel]);
+                        continue;
+                    }
+                }
                 adjustmentState_t * adjState = &adjustmentState[index];
                 const timeMs_t now = millis();
 
                 int adjval = adjState->adjValue;
 
+                const int chValue = rcInput[adjRange->adjChannel + CONTROL_CHANNEL_COUNT];
+
                 if (cmp32(now, adjState->deadTime) < 0)
                     continue;
-
-                const int chValue = rcInput[adjRange->adjChannel + CONTROL_CHANNEL_COUNT];
 
                 // Stepped adjustment
                 if (adjRange->adjStep) {
@@ -464,25 +412,25 @@ void processRcAdjustments(void)
                         continue;
                     }
                     if (isRangeActive(adjRange->adjChannel, &adjRange->adjRange1)) {
-                        adjval = adjConfig->cfgGet() - adjRange->adjStep;
+                        adjval = -adjRange->adjStep;
                     }
                     else if (isRangeActive(adjRange->adjChannel, &adjRange->adjRange2)) {
-                        adjval = adjConfig->cfgGet() + adjRange->adjStep;
+                        adjval = adjRange->adjStep;
                     }
                     else {
                         continue;
                     }
+                    // A step works on the value that is live now, so compare against that
+                    // too. The value this slot wrote last can be out of date: a profile
+                    // switch or an MSP/CLI write changes the value underneath it, and a
+                    // step landing on the old value would be dropped as "no change".
+                    adjState->adjValue = adjConfig->cfgGet();
+                    adjval += adjState->adjValue;
                 }
                 // Continuous adjustment
                 else {
                     // This branch has no debounce of its own: it applies whatever the channel
-                    // reads on every single tick. For SERVO_TRIM_*, that's intentional -- the
-                    // whole point of this mode is to track a pot/channel live. Snap protection
-                    // comes from the settle gate above (don't trust a reading until the link
-                    // has proven stable) and the output-side slew limit below (can't move the
-                    // servo center faster than SERVO_TRIM_MAX_STEP_PER_TICK regardless of what
-                    // the input reports), not from requiring the input to sit still first --
-                    // that would defeat live tracking, which is what continuous mode is for.
+                    // reads on every single tick.
                     const int rangeLower = STEP_TO_CHANNEL_VALUE(adjRange->adjRange1.startStep);
                     const int rangeUpper = STEP_TO_CHANNEL_VALUE(adjRange->adjRange1.endStep);
                     const int rangeWidth = rangeUpper - rangeLower;
@@ -498,28 +446,23 @@ void processRcAdjustments(void)
                     const int heldValue = adjState->chValue;
 
                     if (rangeWidth > 0 && valueWidth > 0) {
-                        const int rangeMargin = MAX(5, rangeWidth / (valueWidth * 2));
+                        const int rangeMargin = MAX(CONTINUOUS_RANGE_MARGIN, rangeWidth / (valueWidth * 2));
                         if (heldValue > rangeLower - rangeMargin && heldValue < rangeUpper + rangeMargin) {
                             const int offset = rangeWidth / 2;
                             adjval = adjRange->adjMin + ((heldValue - rangeLower) * valueWidth + offset) / rangeWidth;
                         }
                     }
-
-                    // See SERVO_TRIM_MAX_STEP_PER_TICK -- slew the applied value toward the
-                    // mapped target instead of jumping straight to it, so a single trusted
-                    // frame can no longer snap the servo center outright.
-                    if (isServoTrimAdjustment(adjFunc)) {
-                        adjval = adjState->adjValue + constrain(adjval - adjState->adjValue,
-                            -SERVO_TRIM_MAX_STEP_PER_TICK, SERVO_TRIM_MAX_STEP_PER_TICK);
-                    }
                 }
 
-                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
+                // Range first, config bounds last: a range saved for wider bounds (an F range
+                // from before the 0-200 % ceiling) must not take a value past what is stored
                 adjval = constrain(adjval, adjRange->adjMin, adjRange->adjMax);
+                adjval = constrain(adjval, adjConfig->cfgMin, adjConfig->cfgMax);
 
                 if (adjval != adjState->adjValue) {
-                    setAdjustmentValue(adjRange, adjConfig, adjval);
-                    adjval = getAdjustmentValue(adjRange, adjConfig);
+                    adjConfig->cfgSet(adjval);
+                    tuneAdvisorTuneChanged();
+                    adjval = adjConfig->cfgGet();
 
                     if (adjval != adjState->adjValue) {
                         updateAdjustmentData(adjFunc, adjval);
@@ -530,17 +473,20 @@ void processRcAdjustments(void)
                         if (adjFunc != ADJUSTMENT_PID_PROFILE && adjFunc != ADJUSTMENT_TV_PROFILE)
                             beeperConfirmationBeeps(1);
 
-                        // A runtime-only trim is not part of the saved config.
-                        if (!isRuntimeServoTrim(adjRange))
+                        if (adjFunc != ADJUSTMENT_DAMPED_LOCK) {
                             setConfigDirty();
+                        }
 
-                        adjState->deadTime = now + (isServoTrimAdjustment(adjFunc) ? TRIM_REPEAT_DELAY : REPEAT_DELAY);
+                        adjState->deadTime = now + REPEAT_DELAY;
                         adjState->adjValue = adjval;
 
                         changed = true;
                     }
                 }
             }
+        }
+        if (!lockAssigned) {
+            dampedLockReleaseKnob();
         }
     }
 
@@ -584,6 +530,6 @@ INIT_CODE void adjustmentRangeReset(int index)
         const adjustmentConfig_t * adjConfig = &adjustmentConfigs[adjFunc];
 
         if (adjConfig->cfgGet)
-            adjustmentState[index].adjValue = getAdjustmentValue(adjustmentRanges(index), adjConfig);
+            adjustmentState[index].adjValue = adjConfig->cfgGet();
     }
 }

@@ -21,8 +21,8 @@
 #include "pg/pg.h"
 #include "pg/bus_servo.h"
 
-#define FBUS_MIN 192
-#define FBUS_MAX 1792
+#include "drivers/io_types.h"
+
 
 #define FBUS_MASTER_MAX_FORWARDED_SENSORS 8
 
@@ -30,6 +30,12 @@
 #define FBUS_MASTER_TELEMETRY_RATE_MAX_HZ 550
 #define FBUS_MASTER_DISCOVERY_TIME_MIN_MS 100
 #define FBUS_MASTER_DISCOVERY_TIME_MAX_MS 10000
+
+#define FBUS_MASTER_BAUD_FAST 460800
+#define FBUS_MASTER_BAUD_SLOW 115200
+
+// At 115200 a frame plus the sensor reply takes 4-5ms, so the frame rate is capped
+#define FBUS_MASTER_FRAME_RATE_MAX_SLOW_HZ 150
 
 typedef struct fbusMasterConfig_s {
     uint16_t frameRate;
@@ -48,6 +54,11 @@ typedef struct fbusMasterConfig_s {
     // Channel count, busOutChannels_e (pg/bus_servo.h): 8 uses the 8-channel
     // frame, 12 and 16 the 16-channel frame, 24 the 24-channel frame.
     uint8_t channels;
+    // Optional GPIO, high while the master transmits (direction control for
+    // an external FBUS mux / FPGA). Only supported by the HAL UART driver.
+    ioTag_t sendPin;
+    // ON = 460800 baud (FBUS), OFF = 115200 baud (F.Port2 speed)
+    uint8_t baudFast;
 
 } fbusMasterConfig_t;
 

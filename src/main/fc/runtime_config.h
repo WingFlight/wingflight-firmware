@@ -45,7 +45,7 @@ typedef enum {
     ARMING_DISABLED_RX_FAILSAFE     = (1 << 2),
     ARMING_DISABLED_BAD_RX_RECOVERY = (1 << 3),
     ARMING_DISABLED_BOXFAILSAFE     = (1 << 4),
-    ARMING_DISABLED_GOVERNOR        = (1 << 5), // reserved (heli governor removed) -- never set
+    ARMING_DISABLED_GOVERNOR        = (1 << 5), // governor switch engaged
     ARMING_DISABLED_RPM_SIGNAL      = (1 << 6),
     ARMING_DISABLED_THROTTLE        = (1 << 7),
     ARMING_DISABLED_ANGLE           = (1 << 8),
@@ -54,10 +54,10 @@ typedef enum {
     ARMING_DISABLED_LOAD            = (1 << 11),
     ARMING_DISABLED_CALIBRATING     = (1 << 12),
     ARMING_DISABLED_CLI             = (1 << 13),
-    ARMING_DISABLED_CMS_MENU        = (1 << 14), // reserved (CMS removed) -- never set
+    ARMING_DISABLED_NO_ARM_SWITCH   = (1 << 14), // bidirectional (4D) throttle needs an ARM switch (was CMS_MENU, never set since CMS was removed)
     ARMING_DISABLED_BST             = (1 << 15),
     ARMING_DISABLED_MSP             = (1 << 16),
-    ARMING_DISABLED_PARALYZE        = (1 << 17),
+    ARMING_DISABLED_PARALYZE        = (1 << 17), // reserved (PARALYZE removed) -- never set
     ARMING_DISABLED_GPS             = (1 << 18),
     ARMING_DISABLED_RESC            = (1 << 19),
     ARMING_DISABLED_RPMFILTER       = (1 << 20),
@@ -72,6 +72,15 @@ typedef enum {
 
 #define ARMING_DISABLE_FLAGS_COUNT (LOG2(ARMING_DISABLED_ARM_SWITCH) + 1)
 
+// Bench overrides set over MSP (forced modes, servo and mixer overrides, servo probes)
+// can carry a timeout: they lapse unless the client re-sends them in time, so a client
+// that disconnects or crashes cannot leave them on. Every one of them blocks arming
+// (ARMING_DISABLED_OVERRIDE) and none is ever part of a parameter group.
+#define OVERRIDE_TIMEOUT_MIN_MS   500
+#define OVERRIDE_TIMEOUT_MAX_MS   30000
+#define OVERRIDE_EXPIRY_MS(now, timeoutMs)     ((now) + constrain((timeoutMs), OVERRIDE_TIMEOUT_MIN_MS, OVERRIDE_TIMEOUT_MAX_MS))
+#define OVERRIDE_EXPIRED(now, expiryMs)   ((int32_t)((now) - (expiryMs)) >= 0)
+
 extern const char *armingDisableFlagNames[ARMING_DISABLE_FLAGS_COUNT];
 
 void setArmingDisabled(armingDisableFlags_e flag);
@@ -82,32 +91,30 @@ armingDisableFlags_e getArmingDisableFlags(void);
 typedef enum {
     FAILSAFE_MODE_BIT    = 0,
     ANGLE_MODE_BIT       = 1,
-    HORIZON_MODE_BIT     = 2,
+    // bit 2 reserved (was HORIZON_MODE, removed) -- do not reuse, telemetry and logs still carry it
     TRAINER_MODE_BIT     = 3,
-    ALTHOLD_MODE_BIT     = 4,
+    // bit 4 reserved (was ALTHOLD_MODE, never implemented) -- do not reuse, telemetry and logs still carry it
     ATTHOLD_MODE_BIT     = 5,
     GPS_RESCUE_MODE_BIT  = 6,
     PASSTHROUGH_MODE_BIT = 7,
     INFLIGHT_MODE_BIT    = 8,
-    AUTOHOVER_MODE_BIT   = 9,
+    // bit 9 reserved (was AUTOHOVER_MODE, removed) -- do not reuse, telemetry and logs still carry it
     MANUAL_MODE_BIT      = 10,
-    AUTOTRIM_MODE_BIT    = 11,
+    TRIM_CAPTURE_MODE_BIT = 11,
     LOITER_MODE_BIT      = 12,
     RTH_MODE_BIT         = 13,
-    TRADITIONAL_MODE_BIT = 14,
+    // bit 14 reserved (was TRADITIONAL_MODE, retired) -- do not reuse, telemetry and logs still carry it
+    RATE_MODE_BIT        = 15,
 } flightModeBits_e;
 
 typedef enum {
     FAILSAFE_MODE        = BIT(FAILSAFE_MODE_BIT),
     ANGLE_MODE           = BIT(ANGLE_MODE_BIT),
-    HORIZON_MODE         = BIT(HORIZON_MODE_BIT),
     TRAINER_MODE         = BIT(TRAINER_MODE_BIT),
-    ALTHOLD_MODE         = BIT(ALTHOLD_MODE_BIT),
     // ATT HOLD: quaternion-based hold of whatever attitude the aircraft was in when every stick
     // last returned to center -- any orientation, not just level or vertical. See flight/atthold.c;
-    // generalizes AUTOHOVER_MODE's quaternion approach (same gimbal-lock reasoning applies here,
-    // since this must survive inverted/knife-edge attitudes too) but freezes/tracks based on a
-    // stick deadband instead of AUTOHOVER's always-on bounded offset.
+    // quaternions because this must survive inverted/knife-edge attitudes, where Euler angles
+    // hit gimbal lock. Freezes/tracks each axis based on a stick deadband.
     ATTHOLD_MODE         = BIT(ATTHOLD_MODE_BIT),
     GPS_RESCUE_MODE      = BIT(GPS_RESCUE_MODE_BIT),
     PASSTHROUGH_MODE     = BIT(PASSTHROUGH_MODE_BIT),
@@ -122,29 +129,23 @@ typedef enum {
     // switch was used this flight and gets switched off with throttle back at idle (read as
     // "landed", since some pilots delay disarming while taxiing back).
     INFLIGHT_MODE        = BIT(INFLIGHT_MODE_BIT),
-    // AUTO HOVER: quaternion-based hold of a vertical (90 degree pitch) attitude and heading, for
-    // 3D "prop hang" hover. See flight/autohover.c for why this can't reuse ANGLE_MODE/HORIZON_MODE's
-    // Euler-angle leveling code (gimbal lock exactly at the target attitude).
-    AUTOHOVER_MODE       = BIT(AUTOHOVER_MODE_BIT),
-    // MANUAL: pilot flies the same rate/expo curve as stabilised (rate) flight, but the mixer
+    // MANUAL (was named GYRO OFF): pilot flies the same rate/expo curve as stabilised (rate) flight, but the mixer
     // takes that shaped setpoint directly instead of the gyro-corrected PID output -- no
     // stabilisation at all, unlike PASSTHROUGH_MODE which also strips the rates/expo curve itself
     // and feeds raw radio deflection straight through.
     MANUAL_MODE          = BIT(MANUAL_MODE_BIT),
-    // AUTO TRIM: mirrors BOXAUTOTRIM's switch position (not the internal capture state machine in
-    // flight/autotrim.c) purely so telemetry/OSD/Lua consumers can see it, the same way every other
-    // switch-driven mode is exposed.
-    AUTOTRIM_MODE        = BIT(AUTOTRIM_MODE_BIT),
+    // TRIM CAPTURE: mirrors BOXTRIMCAPTURE's switch position (not the internal trim capture state
+    // in flight/trim_capture.c) purely so telemetry/OSD/Lua consumers can see it, the same way every
+    // other switch-driven mode is exposed.
+    TRIM_CAPTURE_MODE    = BIT(TRIM_CAPTURE_MODE_BIT),
     // GPS LOITER / GPS RTH: basic fixed-wing position-hold and return-to-home. See flight/gps_nav.c
     // for the guidance controller; both force ANGLE_MODE-style leveling (like GPS_RESCUE_MODE) and
     // inject a bank/pitch angle on top of the pilot's stick input, throttle stays manual.
     LOITER_MODE          = BIT(LOITER_MODE_BIT),
     RTH_MODE             = BIT(RTH_MODE_BIT),
-    // TRADITIONAL: layers on top of whatever stabilisation is already active (default rate PID,
-    // ANGLE, or HORIZON) and forces that axis's I-term output to zero, so the servo snaps back
-    // immediately on stick release instead of holding -- a more traditional RC-gyro feel. Does not
-    // touch iterm_relax/iterm_decay bookkeeping, so I resumes smoothly if this mode is switched off.
-    TRADITIONAL_MODE     = BIT(TRADITIONAL_MODE_BIT),
+    // RATE: the base mode is RATE (stick = rate command, P/I/D/F/B) instead of DAMPED (stick =
+    // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch.
+    RATE_MODE            = BIT(RATE_MODE_BIT),
 } flightModeFlags_e;
 
 extern uint16_t flightModeFlags;
@@ -154,13 +155,12 @@ extern uint16_t flightModeFlags;
 #define FLIGHT_MODE(mask) (flightModeFlags & (mask))
 
 // macro to initialize map from boxId_e flightModeBits. Keep it in sync with flightModeFlags_e enum.
-// [BOXARM] and [BOXRESCUE] (heli rescue removed) are left unpopulated
+// [BOXARM], [BOXHORIZON] (HORIZON removed), [BOXALTHOLD] (never implemented) and [BOXRESCUE]
+// (heli rescue removed) are left unpopulated
 #define BOXID_TO_FLIGHT_MODE_MAP_INITIALIZER {           \
    [BOXANGLE]       = ANGLE_MODE_BIT,                    \
-   [BOXHORIZON]     = HORIZON_MODE_BIT,                  \
    [BOXTRAINER]     = TRAINER_MODE_BIT,                  \
    [BOXATTHOLD]     = ATTHOLD_MODE_BIT,                  \
-   [BOXALTHOLD]     = ALTHOLD_MODE_BIT,                  \
    [BOXLOITER]      = LOITER_MODE_BIT,                   \
    [BOXRTH]         = RTH_MODE_BIT,                      \
    [BOXFAILSAFE]    = FAILSAFE_MODE_BIT,                 \

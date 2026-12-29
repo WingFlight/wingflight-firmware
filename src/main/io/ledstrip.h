@@ -20,7 +20,7 @@
 
 #pragma once
 
-#include <stdlib.h>
+#include <stddef.h>
 
 #include "common/color.h"
 #include "common/time.h"
@@ -104,7 +104,7 @@ typedef enum {
 
 typedef enum {
     LED_MODE_ORIENTATION = 0,
-    LED_MODE_HORIZON,
+    LED_MODE_HORIZON,       // reserved (HORIZON removed) -- unused slot, keeps stored mode colors in place
     LED_MODE_ANGLE,
     LED_MODE_RESCUE,
     LED_SPECIAL,
@@ -190,8 +190,6 @@ static inline uint8_t ledGetAltColor(const ledConfig_t *lcfg)      { return ((*l
 
 static inline bool ledGetOverlayBit(const ledConfig_t *lcfg, int id) { return ((ledGetOverlay(lcfg) >> id) & 1); }
 static inline bool ledGetDirectionBit(const ledConfig_t *lcfg, int id) { return ((ledGetDirection(lcfg) >> id) & 1); }
-
-static inline int randomInt(int min, int max) { return min + rand() % (max - min); }
 
 bool parseColor(int index, const char *colorConfig);
 

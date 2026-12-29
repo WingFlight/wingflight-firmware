@@ -35,18 +35,72 @@ alignsensor_unittest_SRC := \
 		$(USER_DIR)/common/sensor_alignment.c \
 		$(USER_DIR)/common/maths.c
 
-# This test is disabled due to build errors.
-#arming_prevention_unittest_SRC := \
-#		$(USER_DIR)/fc/core.c \
-#		$(USER_DIR)/fc/dispatch.c \
-#		$(USER_DIR)/fc/rc_controls.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/fc/runtime_config.c \
-#		$(USER_DIR)/flight/gps_rescue.c \
-#		$(USER_DIR)/common/bitarray.c
+accgyro_bmi423_unittest_SRC := \
+        $(USER_DIR)/drivers/accgyro/accgyro_spi_bmi423.c \
+        $(USER_DIR)/drivers/accgyro/gyro_sync.c
 
-#arming_prevention_unittest_DEFINES := \
-#            USE_GPS_RESCUE=
+accgyro_bmi423_unittest_DEFINES := \
+        USE_ACCGYRO_BMI423= \
+        USE_SPI_GYRO= \
+        USE_DMA=
+
+accgyro_bmi423_no_dma_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_no_dma_unittest_DEFINES := \
+        USE_ACCGYRO_BMI423= \
+        USE_SPI_GYRO=
+
+accgyro_bmi423_experimental_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_experimental_unittest_DEFINES := \
+        $(accgyro_bmi423_unittest_DEFINES) \
+        USE_GYRO_DLPF_EXPERIMENTAL=
+
+accgyro_bmi423_f7_unittest_SRC := \
+        $(accgyro_bmi423_unittest_SRC)
+
+accgyro_bmi423_f7_unittest_DEFINES := \
+        $(accgyro_bmi423_unittest_DEFINES) \
+        STM32F7=
+
+accgyro_lsm6dsk320x_unittest_SRC := \
+        $(USER_DIR)/drivers/accgyro/accgyro_spi_lsm6dsk320x.c \
+        $(USER_DIR)/drivers/accgyro/gyro_sync.c
+
+accgyro_lsm6dsk320x_unittest_DEFINES := \
+        USE_ACCGYRO_LSM6DSK320X= \
+        USE_SPI_GYRO= \
+        USE_DMA=
+
+accgyro_lsm6dsk320x_no_dma_unittest_SRC := \
+        $(accgyro_lsm6dsk320x_unittest_SRC)
+
+accgyro_lsm6dsk320x_no_dma_unittest_DEFINES := \
+        USE_ACCGYRO_LSM6DSK320X= \
+        USE_SPI_GYRO=
+
+accgyro_lsm6dsk320x_experimental_unittest_SRC := \
+        $(accgyro_lsm6dsk320x_unittest_SRC)
+
+accgyro_lsm6dsk320x_experimental_unittest_DEFINES := \
+        $(accgyro_lsm6dsk320x_unittest_DEFINES) \
+        USE_GYRO_DLPF_EXPERIMENTAL=
+
+arming_prevention_unittest_SRC := \
+		$(USER_DIR)/fc/core.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/pg/arming.c \
+		$(USER_DIR)/pg/blackbox.c \
+		$(USER_DIR)/pg/governor.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 atomic_unittest_SRC := \
 		$(USER_DIR)/build/atomic.c \
@@ -80,24 +134,26 @@ baro_ms5611_unittest_DEFINES := \
                 USE_BARO_MS5611= \
                 USE_BARO_SPI_MS5611=
 
-# This test is disabled due to build errors.
-# Its source code is archived in unit/battery_unittest.cc.txt
-#
-#battery_unittest_SRC := \
-#		$(USER_DIR)/sensors/battery.c \
-#		$(USER_DIR)/common/maths.c
+battery_unittest_SRC := \
+		$(USER_DIR)/sensors/battery.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/battery.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
-
-# This test is disabled due to build errors.
-#blackbox_unittest_SRC :=  \
-#		$(USER_DIR)/blackbox/blackbox.c \
-#		$(USER_DIR)/blackbox/blackbox_encoding.c \
-#		$(USER_DIR)/blackbox/blackbox_io.c \
-#		$(USER_DIR)/common/encoding.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/drivers/accgyro/gyro_sync.c
+blackbox_unittest_SRC :=  \
+		$(USER_DIR)/blackbox/blackbox.c \
+		$(USER_DIR)/blackbox/blackbox_encoding.c \
+		$(USER_DIR)/common/encoding.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/pg/blackbox.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 blackbox_encoding_unittest_SRC :=  \
 		$(USER_DIR)/blackbox/blackbox_encoding.c \
@@ -105,26 +161,37 @@ blackbox_encoding_unittest_SRC :=  \
 		$(USER_DIR)/common/printf.c \
 		$(USER_DIR)/common/typeconversion.c
 
-# This test is disabled due to build errors.
-#cli_unittest_SRC := \
-#		$(USER_DIR)/cli/cli.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/config/feature.c \
-#		$(USER_DIR)/pg/pg.c \
-#		$(USER_DIR)/common/typeconversion.c
+cli_unittest_SRC := \
+		$(USER_DIR)/cli/cli.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/config/feature.c \
+		$(USER_DIR)/pg/adjustments.c \
+		$(USER_DIR)/pg/beeper.c \
+		$(USER_DIR)/pg/feature.c \
+		$(USER_DIR)/pg/gps.c \
+		$(USER_DIR)/pg/gyro.c \
+		$(USER_DIR)/pg/ledstrip.c \
+		$(USER_DIR)/pg/logic_condition.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pilot.c \
+		$(USER_DIR)/pg/rx.c \
+		$(USER_DIR)/pg/serial.c \
+		$(USER_DIR)/pg/servo_name.c \
+		$(USER_DIR)/pg/servos.c \
+		$(USER_DIR)/pg/system.c \
+		$(USER_DIR)/pg/pg.c
 
-#cli_unittest_DEFINES := \
-#		USE_OSD= \
-#		USE_CLI= \
-#		SystemCoreClock=1000000
+cli_unittest_DEFINES := \
+		USE_CLI= \
+		SystemCoreClock=1000000
 
-# This test is disabled due to build errors.
-#common_filter_unittest_SRC := \
-#		$(USER_DIR)/common/filter.c \
-#		$(USER_DIR)/common/maths.c
-
+common_filter_unittest_SRC := \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c
 
 curve_unittest_SRC := \
 		$(USER_DIR)/common/curve.c
@@ -133,35 +200,29 @@ encoding_unittest_SRC := \
 		$(USER_DIR)/common/encoding.c
 
 
-# This test is disabled due to build errors.
-#flight_failsafe_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/fc/runtime_config.c \
-#		$(USER_DIR)/flight/failsafe.c
+flight_failsafe_unittest_SRC := \
+		$(USER_DIR)/flight/failsafe.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/failsafe.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
-#flight_failsafe_unittest_DEFINES := \
-#		USE_GPS_RESCUE=
-
-
-# This test is disabled due to build errors.
-#flight_imu_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/config/feature.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/flight/position.c \
-#		$(USER_DIR)/flight/imu.c
-
-
-flight_mixer_unittest :=  \
-		$(USER_DIR)/flight/mixer.c \
-		$(USER_DIR)/flight/servos.c \
-		$(USER_DIR)/common/maths.c
-
+flight_imu_unittest_SRC := \
+		$(USER_DIR)/flight/imu.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/imu.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 gps_conversion_unittest_SRC := \
 		$(USER_DIR)/common/gps_conversion.c
+
+
+alt_fusion_unittest_SRC := \
+		$(USER_DIR)/flight/alt_fusion.c \
+		$(USER_DIR)/common/maths.c
 
 
 gps_nav_unittest_DEFINES := USE_GPS_NAV=
@@ -182,50 +243,37 @@ io_serial_unittest_SRC := \
 		$(USER_DIR)/pg/serial_pinconfig.c
 
 
-# This test is disabled due to build errors.
-#ledstrip_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/io/ledstrip.c
+ledstrip_unittest_SRC := \
+		$(USER_DIR)/io/ledstrip.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/strtol.c \
+		$(USER_DIR)/pg/battery.c \
+		$(USER_DIR)/pg/ledstrip.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
-#ledstrip_unittest_DEFINES := \
-#		USE_LED_STRIP=
-
+ledstrip_unittest_DEFINES := \
+		USE_LED_STRIP=
 
 maths_unittest_SRC := \
 		$(USER_DIR)/common/maths.c
 
 
-# This test is disabled due to build errors.
-#motor_output_unittest_SRC := \
-#		$(USER_DIR)/drivers/dshot.c
+streambuf_unittest_SRC := \
+		$(USER_DIR)/common/streambuf.c
 
 
-# This test is disabled due to build errors.
-#link_quality_unittest_SRC := \
-#		$(USER_DIR)/osd/osd.c \
-#		$(USER_DIR)/osd/osd_elements.c \
-#		$(USER_DIR)/osd/osd_warnings.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/drivers/display.c \
-#		$(USER_DIR)/drivers/serial.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/common/time.c \
-#		$(USER_DIR)/fc/runtime_config.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/rx/rx.c \
-#		$(USER_DIR)/pg/pg.c \
-#		$(USER_DIR)/rx/crsf.c \
-#		$(USER_DIR)/pg/rx.c
-#
-#link_quality_unittest_DEFINES := \
-#		USE_OSD= \
-#		USE_CRSF_LINK_STATISTICS= \
-#		USE_RX_LINK_QUALITY_INFO=
+msp_shared_unittest_SRC := \
+		$(USER_DIR)/telemetry/msp_shared.c \
+		$(USER_DIR)/common/streambuf.c
+
+msp_shared_unittest_DEFINES := \
+		USE_MSP_OVER_TELEMETRY=
+
 
 pg_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
@@ -233,66 +281,60 @@ pg_unittest_SRC := \
 		$(USER_DIR)/pg/pg.c
 
 
-# This test is disabled due to build errors.
-#rc_controls_unittest_SRC := \
-#		$(USER_DIR)/fc/rc_controls.c \
-#		$(USER_DIR)/pg/pg.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/fc/rc_adjustments.c \
-#		$(USER_DIR)/fc/rc_modes.c
+rx_crsf_unittest_SRC := \
+		$(USER_DIR)/rx/crsf.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/drivers/serial.c \
+		$(USER_DIR)/pg/pg.c
 
-
-# This test is disabled due to build errors.
-#rx_crsf_unittest_SRC := \
-#		$(USER_DIR)/rx/crsf.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/drivers/serial.c
-
+rx_crsf_unittest_DEFINES := \
+		USE_CRSF_V3=
 
 rx_ibus_unittest_SRC := \
 		$(USER_DIR)/rx/ibus.c
 
 
-# This test is disabled due to build errors.
-#rx_ranges_unittest_SRC := \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/rx/rx.c \
-#		$(USER_DIR)/pg/pg.c \
-#		$(USER_DIR)/pg/rx.c
+rx_rx_unittest_SRC := \
+		$(USER_DIR)/rx/rx.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/config/feature.c \
+		$(USER_DIR)/pg/rx.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/feature.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
+rx_rx_unittest_DEFINES := \
+		USE_RX_LINK_QUALITY_INFO=
 
-# This test is disabled due to build errors.
-#rx_rx_unittest_SRC := \
-#		$(USER_DIR)/rx/rx.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/config/feature.c \
-#		$(USER_DIR)/pg/rx.c
+rc_controls_unittest_SRC := \
+		$(rx_rx_unittest_SRC) \
+		$(USER_DIR)/fc/rc_controls.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/arming.c
+
+rc_controls_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
 
 rx_sumd_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c \
 		$(USER_DIR)/rx/sumd.c
 
-# This test is disabled due to test failures.
-#scheduler_unittest_SRC := \
-#		$(USER_DIR)/scheduler/scheduler.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/streambuf.c
-#
-#scheduler_unittest_DEFINES := \
-#		USE_OSD=
+scheduler_unittest_SRC := \
+		$(USER_DIR)/scheduler/scheduler.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+scheduler_unittest_DEFINES := \
+		USE_OSD=
 
 sensor_gyro_unittest_SRC := \
 		$(USER_DIR)/sensors/gyro.c \
@@ -312,49 +354,51 @@ sensor_gyro_unittest_SRC := \
 
 sensor_gyro_unittest_DEFINES := USE_FAKE_GYRO= USE_GYRO_OVERFLOW_CHECK= USE_DYN_LPF=
 #
-#telemetry_crsf_unittest_SRC := \
-#		$(USER_DIR)/rx/crsf.c \
-#		$(USER_DIR)/telemetry/crsf.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/common/gps_conversion.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/fc/runtime_config.c
-#
-#telemetry_crsf_unittest_DEFINES := \
-#		FLASH_SIZE=128 \
-#		__TARGET__="TEST" \
-#		__REVISION__="revision"
-#
-#
-#telemetry_crsf_msp_unittest_SRC := \
-#		$(USER_DIR)/rx/crsf.c \
-#		$(USER_DIR)/build/atomic.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/drivers/serial.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/telemetry/crsf.c \
-#		$(USER_DIR)/common/gps_conversion.c \
-#		$(USER_DIR)/telemetry/msp_shared.c \
-#		$(USER_DIR)/fc/runtime_config.c
-#
-#telemetry_crsf_msp_unittest_DEFINES := \
-#		USE_MSP_OVER_TELEMETRY=
-#
-#
-#telemetry_hott_unittest_SRC := \
-#		$(USER_DIR)/telemetry/hott.c \
-#		$(USER_DIR)/common/gps_conversion.c
+telemetry_crsf_unittest_SRC := \
+		$(USER_DIR)/rx/crsf.c \
+		$(USER_DIR)/telemetry/crsf.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/gps_conversion.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/fc/runtime_config.c
 
+telemetry_crsf_unittest_DEFINES := \
+		FLASH_SIZE=128 \
+		__TARGET__="TEST" \
+		__REVISION__="revision" \
+		USE_RX_EXPRESSLRS=
 
-#telemetry_ibus_unittest_SRC := \
-#		$(USER_DIR)/telemetry/ibus_shared.c \
-#		$(USER_DIR)/telemetry/ibus.c
+#
+#
+telemetry_crsf_msp_unittest_SRC := \
+		$(USER_DIR)/rx/crsf.c \
+		$(USER_DIR)/build/atomic.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/drivers/serial.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/telemetry/crsf.c \
+		$(USER_DIR)/common/gps_conversion.c \
+		$(USER_DIR)/telemetry/msp_shared.c \
+		$(USER_DIR)/fc/runtime_config.c
+
+telemetry_crsf_msp_unittest_DEFINES := \
+		USE_MSP_OVER_TELEMETRY=
+
+#
+#
+telemetry_hott_unittest_SRC := \
+		$(USER_DIR)/telemetry/hott.c \
+		$(USER_DIR)/common/gps_conversion.c
+
+telemetry_ibus_unittest_SRC := \
+		$(USER_DIR)/telemetry/ibus_shared.c \
+		$(USER_DIR)/telemetry/ibus.c
 
 timer_definition_unittest_EXPAND := yes
 
@@ -382,18 +426,17 @@ huffman_unittest_SRC := \
 huffman_unittest_DEFINES := \
 		USE_HUFFMAN=
 
-# This test is disabled due to build errors.
-#rcdevice_unittest_SRC := \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/bitarray.c \
-#		$(USER_DIR)/fc/rc_modes.c \
-#		$(USER_DIR)/io/rcdevice.c \
-#		$(USER_DIR)/io/rcdevice_cam.c \
-#		$(USER_DIR)/pg/pg.c \
-#
-#rcdevice_unittest_DEFINES := \
-#		USE_RCDEVICE=
+rcdevice_unittest_SRC := \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/io/rcdevice.c \
+		$(USER_DIR)/io/rcdevice_cam.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c
 
+rcdevice_unittest_DEFINES := \
+		USE_RCDEVICE=
 
 pid_unittest_SRC :=  \
 		$(USER_DIR)/common/filter.c \
@@ -402,6 +445,8 @@ pid_unittest_SRC :=  \
 		$(USER_DIR)/drivers/accgyro/gyro_sync.c \
 		$(USER_DIR)/fc/runtime_config.c \
 		$(USER_DIR)/flight/pid.c \
+		$(USER_DIR)/flight/reverse_flight.c \
+		$(USER_DIR)/flight/speed_atten.c \
 		$(USER_DIR)/pg/pid.c \
 		$(USER_DIR)/pg/pg.c \
 		$(USER_DIR)/common/crc.c \
@@ -414,9 +459,69 @@ airborne_unittest_SRC := \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/airborne.c
 
-# Header-only helper (flight/autohover_authority.h); maths.c only satisfies the non-empty _SRC rule.
-autohover_authority_unittest_SRC := \
-        $(USER_DIR)/common/maths.c
+damped_lock_unittest_SRC := \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/damped_lock.c \
+        $(USER_DIR)/pg/pid.c \
+        $(USER_DIR)/pg/pg.c \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c
+
+hold_engine_unittest_SRC := \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/hold_engine.c
+
+servos_unittest_SRC := \
+        $(USER_DIR)/common/curve.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/servos.c
+
+servos_unittest_DEFINES := \
+        USE_SBUS_OUTPUT=
+reverse_flight_unittest_SRC := \
+        $(USER_DIR)/build/debug.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/reverse_flight.c
+
+speed_atten_unittest_SRC := \
+        $(USER_DIR)/common/filter.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/flight/speed_atten.c
+
+rc_adjustments_unittest_SRC := \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c \
+        $(USER_DIR)/fc/rc_adjustments.c \
+        $(USER_DIR)/pg/modes.c \
+        $(USER_DIR)/pg/adjustments.c \
+        $(USER_DIR)/pg/blackbox.c \
+        $(USER_DIR)/pg/pg.c
+
+tune_advisor_unittest_SRC := \
+        $(USER_DIR)/flight/tune_advisor.c
+
+fbus_sensor_unittest_SRC := \
+        $(USER_DIR)/drivers/fbus_sensor.c
+
+fbus_sensor_unittest_DEFINES := \
+        USE_FBUS_MASTER=
+
+fbus_sniffer_unittest_SRC := \
+        $(USER_DIR)/drivers/fbus_sniffer.c
+
+fbus_sniffer_unittest_DEFINES := \
+        USE_FBUS_MASTER= \
+        USE_FBUS_SNIFFER=
+
+crsf_sniffer_unittest_SRC := \
+        $(USER_DIR)/drivers/crsf_sniffer.c
+
+crsf_sniffer_unittest_DEFINES := \
+        USE_CRSF_SENSORS= \
+        USE_CRSF_SNIFFER=
+
+tune_advisor_unittest_DEFINES := \
+        USE_TUNE_ADVISOR=
 
 trainer_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
@@ -440,35 +545,41 @@ rx_spi_spektrum_unittest_DEFINES := \
 		USE_RX_SPI= \
 		USE_RX_SPEKTRUM=
 
-# This test is disabled due to build errors.
-#rx_spi_expresslrs_unittest_SRC := \
-#        $(USER_DIR)/pg/rx_spi_expresslrs.c \
-#		$(USER_DIR)/rx/expresslrs_common.c \
-#		$(USER_DIR)/rx/expresslrs.c \
-#		$(USER_DIR)/build/atomic.c \
-#
-#rx_spi_expresslrs_unittest_DEFINES := \
-#		USE_RX_SPI= \
-#		USE_RX_SX1280= \
-#		USE_RX_SX127X=
+rx_spi_expresslrs_unittest_SRC := \
+		$(USER_DIR)/pg/rx_spi_expresslrs.c \
+		$(USER_DIR)/rx/expresslrs_common.c \
+		$(USER_DIR)/rx/expresslrs.c \
+		$(USER_DIR)/build/atomic.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+rx_spi_expresslrs_unittest_DEFINES := \
+		USE_RX_SPI= \
+		USE_RX_SX1280= \
+		USE_RX_SX127X= \
+		USE_RX_EXPRESSLRS=
+
 #		USE_RX_EXPRESSLRS= \
 #
-#rx_spi_expresslrs_telemetry_unittest_SRC := \
-#		$(USER_DIR)/rx/crsf.c \
-#		$(USER_DIR)/telemetry/crsf.c \
-#		$(USER_DIR)/common/crc.c \
-#		$(USER_DIR)/common/maths.c \
-#		$(USER_DIR)/common/streambuf.c \
-#		$(USER_DIR)/common/gps_conversion.c \
-#		$(USER_DIR)/common/printf.c \
-#		$(USER_DIR)/common/typeconversion.c \
-#		$(USER_DIR)/rx/expresslrs_telemetry.c \
-#		$(USER_DIR)/build/atomic.c \
-#		$(USER_DIR)/telemetry/msp_shared.c \
-#
-#rx_spi_expresslrs_telemetry_unittest_DEFINES := \
-#		USE_GPS= \
-#		USE_MSP_OVER_TELEMETRY=
+rx_spi_expresslrs_telemetry_unittest_SRC := \
+		$(USER_DIR)/rx/crsf.c \
+		$(USER_DIR)/telemetry/crsf.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/gps_conversion.c \
+		$(USER_DIR)/common/printf.c \
+		$(USER_DIR)/common/typeconversion.c \
+		$(USER_DIR)/rx/expresslrs_telemetry.c \
+		$(USER_DIR)/build/atomic.c \
+		$(USER_DIR)/telemetry/msp_shared.c
+
+rx_spi_expresslrs_telemetry_unittest_DEFINES := \
+		USE_GPS= \
+		USE_MSP_OVER_TELEMETRY= \
+		USE_RX_EXPRESSLRS=
+
 #		USE_RX_EXPRESSLRS= \
 
 emfat_unittest_SRC := \
@@ -488,6 +599,7 @@ telemetry_sensors_unittest_SRC := \
         $(USER_DIR)/telemetry/crsf.c \
         $(USER_DIR)/common/streambuf.c \
         $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/maths.c \
         $(USER_DIR)/telemetry/telemetry.c \
         $(USER_DIR)/rx/frsky_crc.c
 
@@ -509,6 +621,51 @@ setpoint_unittest_SRC := \
 		$(USER_DIR)/build/debug.c \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
+
+governor_unittest_SRC := \
+		$(USER_DIR)/flight/governor.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/governor.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+governor_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
+rc_modes_unittest_DEFINES := \
+		USE_RX_INPUT_BACKUP=
+
+rc_modes_unittest_SRC := \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/pg/modes.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+trim_capture_unittest_SRC := \
+		$(USER_DIR)/flight/trim_capture.c
+
+base_mode_unittest_SRC := \
+		$(USER_DIR)/flight/base_mode.c \
+		$(USER_DIR)/fc/runtime_config.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+flight_mixer_unittest_SRC :=  \
+		$(USER_DIR)/flight/mixer.c \
+		$(USER_DIR)/flight/reverse_flight.c \
+		$(USER_DIR)/build/debug.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/common/curve.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
 
 # Please tweak the following variable definitions as needed by your
 # project, except GTEST_HEADERS, which you can use in your own targets
@@ -544,7 +701,8 @@ COMMON_FLAGS = \
 	-pipe \
 	-Wno-missing-field-initializers
 
-ifeq ($(CC),clang)
+# Any clang, also when called by a versioned name (CC=clang-18)
+ifeq ($(shell $(CC) -v 2>&1 | grep -q "clang version" && echo "clang"),clang)
 COMMON_FLAGS += \
 	-Wno-error=unused-command-line-argument \
 	-Wno-c99-extensions \

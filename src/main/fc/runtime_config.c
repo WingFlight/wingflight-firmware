@@ -39,7 +39,7 @@ const char *armingDisableFlagNames[]= {
     "RXLOSS",
     "BADRX",
     "BOXFAILSAFE",
-    "RUNAWAY",
+    "GOVERNOR",
     "CRASH",
     "THROTTLE",
     "ANGLE",
@@ -48,7 +48,7 @@ const char *armingDisableFlagNames[]= {
     "LOAD",
     "CALIB",
     "CLI",
-    "CMS",
+    "NO_ARM_SWITCH",
     "BST",
     "MSP",
     "PARALYZE",
@@ -59,7 +59,7 @@ const char *armingDisableFlagNames[]= {
     "DSHOT_BBANG",
     "NO_ACC_CAL",
     "MOTOR_PROTO",
-    "OVERRIDE",
+    "SETUP",          // ARMING_DISABLED_OVERRIDE: a setup tool is holding the model
     "BACKUPRX",
     "ARMSWITCH",
 };

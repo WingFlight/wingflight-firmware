@@ -172,11 +172,25 @@
 #define PG_THRUST_VECTOR_PROFILE     1013
 #define PG_SRXL2_ESC_CONFIG          1014
 #define PG_DRIVER_RX_INPUT_BACKUP_CONFIG 1015
-#define PG_BUS_SERVO_CONFIG          1016
+// 1016 was PG_BUS_SERVO_CONFIG (bus_servo_clone_pwm), do not reuse
 #define PG_SERVO_CURVES              1017
 // Appended after master's ids: renumbering the existing ones would change stored configs.
 #define PG_DRIVER_CRSF_SENSORS_CONFIG 1018
 #define PG_ATTITUDE_LIMITS           1019
+#define PG_FW_SPA_CONFIG             1020
+#define PG_LEVEL_CONFIG              1021
+#define PG_SNAP_RELAX_CONFIG         1022
+#define PG_PROP_HANG_CONFIG          1023
+// 1024 was PG_SERVO_TRIMS (removed with the servo trim system) -- do not reuse
+#define PG_TRIM_CAPTURE_CONFIG       1031
+#define PG_FBUS_MUX_FPGA_CONFIG      1025
+#define PG_REVERSE_FLIGHT_CONFIG     1026
+#define PG_SERVO_NAMES               1027
+#define PG_PID_AXIS_CONFIG           1028   // 1027 on feature/4d, taken by PG_SERVO_NAMES here
+#define PG_THROW_CONFIG              1029
+#define PG_DAMPED_LOCK_CONFIG        1032
+#define PG_STICK_RATE_CONFIG         1033
+// 1030 was PG_BASE_MODE_CONFIG (rate_default removed; RATE is the RATE switch) -- do not reuse
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

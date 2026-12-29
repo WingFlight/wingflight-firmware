@@ -79,14 +79,18 @@ COMMON_SRC = \
             drivers/sbus_output.c \
             drivers/fbus_master.c \
             drivers/fbus_sensor.c \
+            drivers/fbus_sniffer.c \
             drivers/fbus_xact.c \
             drivers/crsf_sensors.c \
+            drivers/crsf_sniffer.c \
             drivers/rx_input_backup.c \
             drivers/rx_input_backup_sbus.c \
             drivers/rx_input_backup_fbus.c \
             drivers/rx_input_backup_fport.c \
             drivers/rx_input_backup_exbus.c \
             drivers/rx_input_backup_crsf.c \
+            drivers/fbus_mux_fpga.c \
+            drivers/fbus_mux_fpga_bitstream.c \
             drivers/rx/rx_spi.c \
             drivers/rx/rx_xn297.c \
             drivers/rx/rx_pwm.c \
@@ -98,6 +102,7 @@ COMMON_SRC = \
             fc/rc_modes.c \
             fc/rc_rates.c \
             flight/position.c \
+            flight/alt_fusion.c \
             flight/failsafe.c \
             flight/gps_rescue.c \
             flight/gps_nav.c \
@@ -106,6 +111,10 @@ COMMON_SRC = \
             flight/mixer.c \
             flight/logic_condition.c \
             flight/pid.c \
+            flight/base_mode.c \
+            flight/speed_atten.c \
+            flight/reverse_flight.c \
+            flight/tune_advisor.c \
             flight/tv_pid.c \
             flight/rpm_filter.c \
             flight/motors.c \
@@ -113,11 +122,11 @@ COMMON_SRC = \
             flight/servos.c \
             flight/trainer.c \
             flight/leveling.c \
-            flight/autohover.c \
             flight/hold_engine.c \
             flight/atthold.c \
+            flight/damped_lock.c \
             flight/tv_hold.c \
-            flight/autotrim.c \
+            flight/trim_capture.c \
             flight/setpoint.c \
             flight/wiggle.c \
             flight/airborne.c \
@@ -203,6 +212,10 @@ ifeq ($(RAM_BASED),yes)
 TARGET_FLAGS := -DUSE_EXST -DCONFIG_IN_RAM -DRAMBASED $(TARGET_FLAGS)
 endif
 
+ifeq ($(XIP),yes)
+TARGET_FLAGS := -DUSE_XIP $(TARGET_FLAGS)
+endif
+
 ifeq ($(SIMULATOR_BUILD),yes)
 TARGET_FLAGS := -DSIMULATOR_BUILD $(TARGET_FLAGS)
 endif
@@ -223,8 +236,10 @@ SPEED_OPTIMISED_SRC := $(SPEED_OPTIMISED_SRC) \
             drivers/accgyro/accgyro_spi_bmi160.c \
             drivers/accgyro/accgyro_spi_bmi270.c \
             drivers/accgyro/accgyro_spi_bmi323.c \
+            drivers/accgyro/accgyro_spi_bmi423.c \
             drivers/accgyro/accgyro_spi_bmi088.c \
             drivers/accgyro/accgyro_spi_lsm6dso.c \
+            drivers/accgyro/accgyro_spi_lsm6dsk320x.c \
             drivers/accgyro_legacy/accgyro_adxl345.c \
             drivers/accgyro_legacy/accgyro_bma280.c \
             drivers/accgyro_legacy/accgyro_l3g4200d.c \
@@ -255,6 +270,9 @@ SPEED_OPTIMISED_SRC := $(SPEED_OPTIMISED_SRC) \
             flight/mixer.c \
             flight/logic_condition.c \
             flight/pid.c \
+            flight/speed_atten.c \
+            flight/reverse_flight.c \
+            flight/tune_advisor.c \
             flight/tv_pid.c \
             flight/rpm_filter.c \
             rx/ibus.c \
@@ -327,6 +345,32 @@ SIZE_OPTIMISED_SRC := $(SIZE_OPTIMISED_SRC) \
             io/usb_cdc_hid.c \
             msp/msp_serial.c \
             rx/rx_bind.c
+
+# Code run only from slow tasks (MSP, telemetry, GPS, LED strip, sensor decoders).
+# Not telemetry/sbus2.c (8 kHz slot timer), drivers/crsf_sensors.c, sensors/esc_sensor.c
+# or telemetry/sport_master.c (UART receive callbacks, interrupt context). Not
+# telemetry/crsf.c (MSP, command, displayport and device info handling run in the
+# CRSF UART receive callback) or telemetry/ibus_shared.c (checksum and telemetry
+# reply run from the per-loop RX frame check).
+SIZE_OPTIMISED_SRC := $(SIZE_OPTIMISED_SRC) \
+            io/gps.c \
+            io/ledstrip.c \
+            msp/msp.c \
+            msp/msp_box.c \
+            telemetry/frsky_hub.c \
+            telemetry/ghst.c \
+            telemetry/hott.c \
+            telemetry/ibus.c \
+            telemetry/jetiexbus.c \
+            telemetry/ltm.c \
+            telemetry/mavlink.c \
+            telemetry/msp_shared.c \
+            telemetry/sbus2_sensors.c \
+            telemetry/sensors.c \
+            telemetry/smartport.c \
+            telemetry/srxl.c \
+            telemetry/status.c \
+            telemetry/telemetry.c
 
 # Gyro driver files that only contain initialization and configuration code - not runtime code
 SIZE_OPTIMISED_SRC := $(SIZE_OPTIMISED_SRC) \

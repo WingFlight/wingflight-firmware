@@ -30,7 +30,7 @@
 void levelingInit(const pidProfile_t *pidProfile);
 
 float angleModeApply(int axis, float pidSetpoint);
-float horizonModeApply(int axis, float pidSetpoint);
+void angleModeReset(void);
+bool levelingBenchCheck(void);
 
 ADJFUN_DECLARE(ANGLE_LEVEL_GAIN)
-ADJFUN_DECLARE(HORIZON_LEVEL_GAIN)

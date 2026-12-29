@@ -27,6 +27,7 @@
 
 #include "drivers/io.h"
 #include "drivers/io_impl.h"
+#include "drivers/pwm_slice_pico.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 
@@ -56,7 +57,6 @@ void beeperPwmInit(const ioTag_t tag, uint16_t frequency)
     IO_t beeperIO = IOGetByTag(tag);
     if (beeperIO && frequency) {
         beeperGPIO = IO_GPIOPinIdx(beeperIO);
-        IOInit(beeperIO, OWNER_BEEPER, 0);
 
         // f = sysclk / div / wrap
         // Max clock divide is just under 256.
@@ -73,6 +73,11 @@ void beeperPwmInit(const ioTag_t tag, uint16_t frequency)
         pwm_config_set_clkdiv_int(&cfg, clock_divide);
         pwm_config_set_wrap(&cfg, wrap);
         pwmSlice = pwm_gpio_to_slice_num(beeperGPIO);
+        // The beeper starts and stops the counter, so it cannot share the slice
+        if (picoPwmSliceClaim(pwmSlice, PICO_PWM_SLICE_ALL, clock_divide, wrap) != PICO_PWM_CLAIM_FIRST) {
+            return;
+        }
+        IOInit(beeperIO, OWNER_BEEPER, 0);
         pwm_init(pwmSlice, &cfg, false);
         gpio_set_function(beeperGPIO, GPIO_FUNC_PWM);
         pwm_set_gpio_level(beeperGPIO, wrap >> 1); // 50% square wave

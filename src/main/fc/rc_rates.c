@@ -35,6 +35,8 @@
 #include "fc/rc.h"
 #include "fc/rc_rates.h"
 
+#include "flight/tune_advisor.h"
+
 
 FAST_DATA_ZERO_INIT controlRateConfig_t * currentControlRateProfile;
 
@@ -49,39 +51,6 @@ int get_ADJUSTMENT_RATE_PROFILE(void)
 void set_ADJUSTMENT_RATE_PROFILE(int value)
 {
     changeControlRateProfile(value - 1);
-}
-
-int get_ADJUSTMENT_PITCH_SRATE(void)
-{
-    return currentControlRateProfile->sRates[FD_PITCH];
-}
-
-void set_ADJUSTMENT_PITCH_SRATE(int value)
-{
-    currentControlRateProfile->sRates[FD_PITCH] =
-        MIN(value, CONTROL_RATE_CONFIG_SUPER_RATE_MAX);
-}
-
-int get_ADJUSTMENT_ROLL_SRATE(void)
-{
-    return currentControlRateProfile->sRates[FD_ROLL];
-}
-
-void set_ADJUSTMENT_ROLL_SRATE(int value)
-{
-    currentControlRateProfile->sRates[FD_ROLL] =
-        MIN(value, CONTROL_RATE_CONFIG_SUPER_RATE_MAX);
-}
-
-int get_ADJUSTMENT_YAW_SRATE(void)
-{
-    return currentControlRateProfile->sRates[FD_YAW];
-}
-
-void set_ADJUSTMENT_YAW_SRATE(int value)
-{
-    currentControlRateProfile->sRates[FD_YAW] =
-        MIN(value, CONTROL_RATE_CONFIG_SUPER_RATE_MAX);
 }
 
 int get_ADJUSTMENT_PITCH_RC_RATE(void)
@@ -155,17 +124,15 @@ void set_ADJUSTMENT_YAW_RC_EXPO(int value)
 
 static float applyWingflightRates(const int axis, const float rcCommandAbs)
 {
-    float rcRate = currentControlRateProfile->rcRates[axis] * 5;
-    float rcExpo = currentControlRateProfile->rcExpo[axis] / 100.0f;
-    float shape = currentControlRateProfile->sRates[axis] / 16.0f + 2.0f;
+    const float rcRate = currentControlRateProfile->rcRates[axis] * 5;
+    const float rcExpo = currentControlRateProfile->rcExpo[axis] / 100.0f;
 
-    // Variable order Expo
-    float expof = rcCommandAbs * (1.0f - rcExpo) + pow_approx(rcCommandAbs, shape) * rcExpo;
+    // Cubic expo, shared with the throw path (applyThrowExpo in flight/setpoint.c)
+    const float expof = rcCommandAbs * (1.0f - rcExpo) +
+                        rcCommandAbs * rcCommandAbs * rcCommandAbs * rcExpo;
 
     // Final angle rate
-    float angleRate = rcRate * expof;
-
-    return angleRate;
+    return rcRate * expof;
 }
 
 float applyRatesCurve(const int axis, const float rcCommandf)
@@ -197,6 +164,8 @@ INIT_CODE void changeControlRateProfile(uint8_t controlRateProfileIndex)
     }
 
     loadControlRateProfile();
+
+    tuneAdvisorTuneChanged();
 }
 
 INIT_CODE void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex)
@@ -206,5 +175,6 @@ INIT_CODE void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_
         dstControlRateProfileIndex != srcControlRateProfileIndex)
     {
         memcpy(controlRateProfilesMutable(dstControlRateProfileIndex), controlRateProfiles(srcControlRateProfileIndex), sizeof(controlRateConfig_t));
+        memcpy(throwConfigsMutable(dstControlRateProfileIndex), throwConfigs(srcControlRateProfileIndex), sizeof(throwConfig_t));
     }
 }

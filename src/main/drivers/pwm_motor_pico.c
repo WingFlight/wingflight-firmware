@@ -37,9 +37,11 @@
 #include "drivers/io_impl.h"
 #include "drivers/motor.h"
 #include "drivers/pwm_output.h"
+#include "drivers/pwm_slice_pico.h"
 #include "drivers/time.h"
 #include "drivers/timer.h"
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
@@ -47,8 +49,7 @@
 
 #include "platform/pwm.h"
 
-#define TOPMAX (0xfffe) // maximum practical TOP value to allow for 0% to 100% duty cycle
-#define LEVELMAX (TOPMAX + 1) // maximum comparison value
+#define LEVELMAX (PICO_PWM_TOP_MAX + 1) // maximum comparison value
 
 FAST_DATA_ZERO_INIT pwmOutputPort_t motors[MAX_SUPPORTED_MOTORS];
 static picoPwmOutput_t picoPwmMotors[MAX_SUPPORTED_MOTORS];
@@ -94,8 +95,10 @@ static float pwmConvertToInternal(uint8_t index, uint8_t mode, float throttle)
     float value = motorConfig()->mincommand;
 
     if (mode == MOTOR_CONTROL_BIDIR) {
-        if (throttle != 0)
-            value = scaleRangef(throttle, -1, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);
+        // Zero is esc_neutral or the middle of the range, not mincommand: a 3D ESC reads the
+        // low end (mincommand defaults to 1000us) as full reverse.
+        value = reverseFlightBidirPulse(reverseFlightConfig()->esc_neutral, throttle,
+                                        motorConfig()->minthrottle, motorConfig()->maxthrottle);
     }
     else {
         if (throttle > 0)
@@ -270,49 +273,29 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorDevConfig, uint8_t m
         picoPwmMotors[motorIndex].slice = slice;
         picoPwmMotors[motorIndex].channel = channel;
 
-        bool sliceAlreadyUsed = false;
-        for (int i = 0; i < motorIndex; i++) {
-            if (picoPwmMotors[i].slice == slice) {
-                sliceAlreadyUsed = true;
-                break;
-            }
-        }
-        picoPwmMotors[motorIndex].sliceHead = !sliceAlreadyUsed;
-
         /* standard PWM outputs */
         // margin of safety is 4 periods when not continuous
         const unsigned pwmRateHz = useUnsyncedPwm ? motorDevConfig->motorPwmRate : ceilf(1 / ((sMin + sLen) * 4));
 
-        /*
-            PWM Frequency = clock / (clkdiv * (wrap + 1))
-
-            wrap is the 16-bit counter top (duty-cycle resolution); clkdiv is the
-            pre-divider. To maximise resolution, use the smallest clkdiv that still
-            lets a full period fit inside the 16-bit wrap register, then let wrap
-            take up whatever's left.
-        */
-        const uint32_t clock = SystemCoreClock; // PICO timer clock is the CPU clock.
-
-        // Clock ticks needed for one period
-        const float ticksPerPeriod = (float)clock / (float)pwmRateHz;
-
-        uint32_t clkdiv = (uint32_t)ceilf(ticksPerPeriod / 0xffff);
-        clkdiv = constrain(clkdiv, 1, 255); // (Extra safety, but clkdiv isn't exceeding 256, even if sys clock was high as 800MHz, pwm rate as low as 50Hz)
-
-        const uint32_t hz = clock / clkdiv; // counter tick rate after the divider
-
-        int32_t wrap;
-        if (useUnsyncedPwm) {
-            int32_t period = lrintf(ticksPerPeriod / (float)clkdiv);
-            wrap = constrain(period - 1, 0, TOPMAX);
-        } else {
-            wrap = TOPMAX;
+        picoPwmTiming_t timing = picoPwmTimingForRate(clock_get_hz(clk_sys), pwmRateHz);
+        if (!useUnsyncedPwm) {
+            timing.wrap = PICO_PWM_TOP_MAX;
         }
+        const float hz = timing.ticksPerUs * 1e6f; // counter tick rate after the divider
+
+        const picoPwmClaim_e claim = picoPwmSliceClaim(slice, PICO_PWM_CHANNEL(channel), timing.clkdiv, timing.wrap);
+        if (claim == PICO_PWM_CLAIM_REFUSED) {
+            // Two motors on the same PWM channel (GPIO n and n + 16)
+            motorPwmDevice.vTable.write = &pwmWriteUnused;
+            motorPwmDevice.vTable.updateComplete = motorUpdateCompleteNull;
+            return NULL;
+        }
+        picoPwmMotors[motorIndex].sliceHead = (claim == PICO_PWM_CLAIM_FIRST);
 
         pwm_config config = pwm_get_default_config();
 
-        pwm_config_set_clkdiv_int(&config, clkdiv);
-        pwm_config_set_wrap(&config, wrap);
+        pwm_config_set_clkdiv_int(&config, timing.clkdiv);
+        pwm_config_set_wrap(&config, timing.wrap);
         gpio_set_function(pin, GPIO_FUNC_PWM);
 #ifdef USE_TELEMETRY_CASTLE
         if (castle) {
@@ -320,8 +303,10 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorDevConfig, uint8_t m
         }
 #endif
 
-        pwm_set_chan_level(slice, channel, 0);
-        pwm_init(slice, &config, true);
+        // Clears the compare levels of both channels
+        if (claim == PICO_PWM_CLAIM_FIRST) {
+            pwm_init(slice, &config, true);
+        }
 
         motors[motorIndex].pulseScale = (sLen * hz) / 1000.0f;
         motors[motorIndex].pulseOffset = (sMin * hz) - (motors[motorIndex].pulseScale * 1000);

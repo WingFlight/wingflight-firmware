@@ -37,10 +37,10 @@
 
 #include "flight/airborne.h"
 #include "flight/atthold.h"
-#include "flight/autohover.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "flight/gps_nav.h"
+#include "flight/gps_rescue.h"
 #include "flight/logic_condition.h"
 #include "flight/mixer.h"
 #include "flight/motors.h"
@@ -92,6 +92,26 @@ static telemetryNavBlocked_e navBlocked(void)
     return TELEM_NAV_BLOCKED_NONE;
 }
 
+// GPS nav is set up but can't run on this GPS provider. Checked from the settings so it shows
+// indoors with no fix.
+static bool gpsNavUnsupported(void)
+{
+#ifdef USE_GPS_NAV
+    if (!gpsIsEnabled() || gpsProviderSupportsNav()) {
+        return false;
+    }
+    if (isModeActivationConditionPresent(BOXRTH) || isModeActivationConditionPresent(BOXLOITER)) {
+        return true;
+    }
+#ifdef USE_GPS_RESCUE
+    if (gpsRescueIsConfigured()) {
+        return true;
+    }
+#endif
+#endif
+    return false;
+}
+
 static bool controlSaturated(void)
 {
     static timeMs_t saturatedAt;
@@ -111,9 +131,11 @@ static bool controlSaturated(void)
     return seen;
 }
 
-static bool overrideActive(void)
+// Any bench override on: the model is in a setup state, held by a setup tool rather than
+// flown from the sticks. Radio clients show this instead of the (forced) flight mode.
+bool telemetryOverrideActive(void)
 {
-    if (isServoOverrideActive() || isMixerOverrideActive()) {
+    if (isServoOverrideActive() || isMixerOverrideActive() || isModeOverrideActive()) {
         return true;
     }
 
@@ -130,7 +152,7 @@ static bool assistHolding(void)
 {
     for (int axis = 0; axis < 3; axis++) {
 #ifdef USE_ACC
-        if (attHoldIsHolding(axis) || tvHoldIsHolding(axis) || autoHoverIsHolding(axis)) {
+        if (attHoldIsHolding(axis) || tvHoldIsHolding(axis)) {
             return true;
         }
 #endif
@@ -159,9 +181,12 @@ uint32_t telemetrySystemStatus(void)
     if (mainLinkUp)
         status |= TELEM_STATUS_RX_LINK_UP;
 #ifdef USE_RX_INPUT_BACKUP
-    if (rxInputBackupIsEnabled() && rxInputBackupIsActive()) {
-        status |= TELEM_STATUS_RX_BACKUP_LINK_UP;
-        if (!mainLinkUp)
+    if (rxInputBackupIsEnabled()) {
+        // LINK_UP means every configured backup is receiving, so a dead second
+        // backup raises the radio's "backup lost" alert just like a dead first one.
+        if (rxInputBackupAllLinked())
+            status |= TELEM_STATUS_RX_BACKUP_LINK_UP;
+        if (!mainLinkUp && rxInputBackupIsActive())
             status |= TELEM_STATUS_RX_BACKUP_IN_CONTROL;
     }
 #endif
@@ -185,13 +210,15 @@ uint32_t telemetrySystemStatus(void)
     if (sensors(SENSOR_ACC) && !accHasBeenCalibrated())
         status |= TELEM_STATUS_ACC_NOT_CALIBRATED;
 #endif
-    if (overrideActive())
+    if (telemetryOverrideActive())
         status |= TELEM_STATUS_OVERRIDE_ACTIVE;
     if (assistHolding())
         status |= TELEM_STATUS_ASSIST_HOLDING;
 
 #ifdef USE_SERVOS
-    status |= field(autoTrimGetState(), TELEM_STATUS_AUTOTRIM_MASK, TELEM_STATUS_AUTOTRIM_SHIFT);
+    status |= field(trimCaptureGetState(), TELEM_STATUS_TRIM_CAPTURE_MASK, TELEM_STATUS_TRIM_CAPTURE_SHIFT);
+    if (trimCaptureSaved())
+        status |= TELEM_STATUS_TRIM_SAVED;
 #endif
 
 #ifdef USE_BLACKBOX
@@ -244,6 +271,8 @@ uint32_t telemetrySystemConfig(void)
 #endif
     if (isRpmSourceActive())
         config |= TELEM_CONFIG_RPM_SOURCE_ACTIVE;
+    if (gpsNavUnsupported())
+        config |= TELEM_CONFIG_GPS_NAV_UNSUPPORTED;
 
     return config;
 }

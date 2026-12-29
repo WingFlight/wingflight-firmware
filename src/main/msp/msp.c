@@ -58,10 +58,13 @@
 #include "drivers/dshot.h"
 #include "drivers/dshot_command.h"
 #include "drivers/fbus_master.h"
+#include "drivers/fbus_mux_fpga.h"
 #include "drivers/rx_input_backup.h"
 #include "drivers/fbus_sensor.h"
+#include "drivers/fbus_sniffer.h"
 #include "drivers/fbus_xact.h"
 #include "drivers/crsf_sensors.h"
+#include "drivers/crsf_sniffer.h"
 #include "drivers/flash.h"
 #include "drivers/io.h"
 #include "drivers/motor.h"
@@ -89,11 +92,16 @@
 #include "flight/mixer.h"
 #include "flight/logic_condition.h"
 #include "flight/pid.h"
+#include "flight/damped_lock.h"
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
+#include "flight/reverse_flight.h"
 #include "flight/servos.h"
+#include "flight/tune_advisor.h"
+#include "flight/base_mode.h"
+#include "flight/trim_capture.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -129,6 +137,12 @@
 #include "pg/rx_input_backup.h"
 #include "pg/bus_servo.h"
 #include "pg/logic_condition.h"
+#include "pg/servo_name.h"
+#include "pg/trim_capture.h"
+#include "pg/reverse_flight.h"
+#ifdef USE_SRXL2_ESC
+#include "pg/srxl2_esc.h"
+#endif
 
 #include "rx/rx.h"
 #include "rx/rx_bind.h"
@@ -935,6 +949,36 @@ static bool mspCommonProcessOutCommand(int16_t cmdMSP, sbuf_t *dst, mspPostProce
     return true;
 }
 
+#ifdef USE_TUNE_ADVISOR
+static uint16_t mspSatU16(uint32_t value)
+{
+    return MIN(value, (uint32_t)UINT16_MAX);
+}
+
+// Ratio x1000 as a signed 16-bit value on the wire
+static uint16_t mspRatio(float value)
+{
+    return (uint16_t)(int16_t)constrain(lrintf(value * 1000), INT16_MIN, INT16_MAX);
+}
+
+// A value x scale in one byte, unsigned or signed, saturated to the byte's range
+static uint8_t mspScaledU8(float value, float scale)
+{
+    return (uint8_t)constrain(lrintf(value * scale), 0, UINT8_MAX);
+}
+
+static uint8_t mspScaledS8(float value, float scale)
+{
+    return (uint8_t)(int8_t)constrain(lrintf(value * scale), INT8_MIN, INT8_MAX);
+}
+
+// P, F and B (0..PID_GAIN_MAX) in 10 bits each: bits 0-9, 10-19 and 20-29
+static uint32_t mspPackGains(uint16_t p, uint16_t f, uint16_t b)
+{
+    return (uint32_t)MIN(p, 1023) | ((uint32_t)MIN(f, 1023) << 10) | ((uint32_t)MIN(b, 1023) << 20);
+}
+#endif
+
 static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 {
     bool unsupportedCommand = false;
@@ -975,14 +1019,8 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
             sbufWriteU8(dst, getMotorCount());
 #ifdef USE_SERVOS
-            // Check if bus servos are actually configured
-            if (hasBusServosConfigured()) {
-                // When bus servos are configured, report configured PWM servos + all bus servos
-                sbufWriteU8(dst, getServoCount() + BUS_SERVO_CHANNELS);
-            } else {
-                // When bus servos are not configured, only report PWM servos
-                sbufWriteU8(dst, getServoCount());
-            }
+            // Servos in use: the larger of the PWM outputs and the bus servos
+            sbufWriteU8(dst, getServoCount());
 #else
             sbufWriteU8(dst, 0);
 #endif
@@ -1060,141 +1098,43 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         break;
 
 #ifdef USE_SERVOS
+    // Servo indexing is the same in every servo message: index N is servo S(N+1),
+    // whether it is sent on a PWM output, a bus channel (SBUS, F.Bus) or both.
+    // The lists hold the servos in use, getServoCount() of them.
     case MSP_SERVO:
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, send configured PWM servo outputs + all bus servo outputs
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            
-            // Send configured PWM servo outputs (S1-Sn where n = getServoCount())
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
-            
-            // Send all bus servo outputs (S9-S26)
-            // Note: Unconfigured PWM servo outputs between pwmServoCount and BUS_SERVO_OFFSET are skipped
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
-        } else {
-            // When bus servos are not configured, send all servo outputs
-            for (int i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
+        for (int i = 0; i < getServoCount(); i++) {
+            sbufWriteU16(dst, getServoOutput(i));
         }
         break;
 
     case MSP_SERVO_CONFIGURATIONS:
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, send configured PWM servos + all bus servos
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-            sbufWriteU8(dst, totalCount);
+        sbufWriteU8(dst, getServoCount());
 
-            // Send configured PWM servos (S1-Sn where n = getServoCount())
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
-
-            // Send all bus servos (S9-S26)
-            // Note: Unconfigured PWM servos between pwmServoCount and BUS_SERVO_OFFSET are skipped
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
-        } else {
-            // When bus servos are not configured, only send PWM servo configs
-            sbufWriteU8(dst, getServoCount());
-
-            for (int i = 0; i < getServoCount(); i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
-        }
-        break;
-
-    case MSP_SERVO_TRIM:
-        // The live, runtime-only trim in us from continuous SERVO_TRIM_* adjustments
-        // (never saved), one S16 per servo. Same servo indexing/remap shape as
-        // MSP_SERVO_CONFIGURATIONS above.
-        if (hasBusServosConfigured()) {
-            const uint8_t pwmServoCount = getServoCount();
-            sbufWriteU8(dst, pwmServoCount + BUS_SERVO_CHANNELS);
-
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU16(dst, (int16_t)lrintf(getServoRuntimeTrim(i)));
-            }
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU16(dst, (int16_t)lrintf(getServoRuntimeTrim(i)));
-            }
-        } else {
-            sbufWriteU8(dst, getServoCount());
-
-            for (int i = 0; i < getServoCount(); i++) {
-                sbufWriteU16(dst, (int16_t)lrintf(getServoRuntimeTrim(i)));
-            }
+        for (int i = 0; i < getServoCount(); i++) {
+            sbufWriteU16(dst, servoParams(i)->mid);
+            sbufWriteU16(dst, servoParams(i)->min);
+            sbufWriteU16(dst, servoParams(i)->max);
+            sbufWriteU16(dst, servoParams(i)->rneg);
+            sbufWriteU16(dst, servoParams(i)->rpos);
+            sbufWriteU16(dst, servoParams(i)->speed);
+            sbufWriteU16(dst, servoParams(i)->flags);
         }
         break;
 
     case MSP_SERVO_CURVES:
-        // Same servo indexing/remap shape as MSP_SERVO_CONFIGURATIONS above.
-        if (hasBusServosConfigured()) {
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-            sbufWriteU8(dst, totalCount);
+        sbufWriteU8(dst, getServoCount());
 
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU8(dst, servoCurves(i)->count);
-                for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
-                    sbufWriteU16(dst, servoCurves(i)->points[p].x);
-                    sbufWriteU16(dst, servoCurves(i)->points[p].y);
-                }
-            }
-
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU8(dst, servoCurves(i)->count);
-                for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
-                    sbufWriteU16(dst, servoCurves(i)->points[p].x);
-                    sbufWriteU16(dst, servoCurves(i)->points[p].y);
-                }
-            }
-        } else {
-            sbufWriteU8(dst, getServoCount());
-
-            for (int i = 0; i < getServoCount(); i++) {
-                sbufWriteU8(dst, servoCurves(i)->count);
-                for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
-                    sbufWriteU16(dst, servoCurves(i)->points[p].x);
-                    sbufWriteU16(dst, servoCurves(i)->points[p].y);
-                }
+        for (int i = 0; i < getServoCount(); i++) {
+            sbufWriteU8(dst, servoCurves(i)->count);
+            for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
+                sbufWriteU16(dst, servoCurves(i)->points[p].x);
+                sbufWriteU16(dst, servoCurves(i)->points[p].y);
             }
         }
         break;
 
     case MSP_SERVO_OVERRIDE:
-        for (int i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
+        for (int i = 0; i < getServoCount(); i++) {
             sbufWriteU16(dst, getServoOverride(i));
         }
         break;
@@ -1282,6 +1222,26 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         }
         break;
 
+    case MSP_FREQ_SENSOR_STATUS:
+        // Lets the RPM sensor wiring be checked by turning the shaft by hand,
+        // below the frequency the RPM reading starts at
+#ifdef USE_FREQ_SENSOR
+        sbufWriteU8(dst, FREQ_SENSOR_PORT_COUNT);
+        for (int i = 0; i < FREQ_SENSOR_PORT_COUNT; i++) {
+            const bool active = featureIsEnabled(FEATURE_FREQ_SENSOR) && isFreqSensorPortInitialized(i);
+            uint8_t flags = 0;
+            if (active) {
+                flags |= BIT(0);
+                if (getFreqSensorPinState(i))
+                    flags |= BIT(1);
+            }
+            sbufWriteU8(dst, flags);
+            sbufWriteU16(dst, active ? getFreqSensorEdgeCount(i) : 0);
+        }
+#else
+        sbufWriteU8(dst, 0);
+#endif
+        break;
 
 #ifdef USE_SMARTFUEL
     case MSP2_GET_SMARTFUEL_CONFIG:
@@ -1308,9 +1268,62 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         pidRuntimeGains_t runtimeGains;
         pidGetRuntimeGains(&runtimeGains);
 
-        sbufWriteU8(dst, 2); // payload version
+        sbufWriteU8(dst, 4); // v4 appends the live lock strength
         sbufWriteU8(dst, currentPidProfile->pid_mode);
         sbufWriteU32(dst, runtimeGains.fwTpa);
+
+        for (int axis = 0; axis < PID_AXIS_COUNT; axis++) {
+            sbufWriteU16(dst, runtimeGains.raw[axis].P);
+            sbufWriteU16(dst, runtimeGains.raw[axis].I);
+            sbufWriteU16(dst, runtimeGains.raw[axis].D);
+            sbufWriteU16(dst, runtimeGains.raw[axis].F);
+            sbufWriteU16(dst, runtimeGains.raw[axis].B);
+            sbufWriteU16(dst, runtimeGains.masterGain[axis]);
+            sbufWriteU32(dst, runtimeGains.gainCurve[axis]);
+            sbufWriteU32(dst, runtimeGains.gainCurvePosition[axis]);
+            sbufWriteU32(dst, runtimeGains.effective[axis].P);
+            sbufWriteU32(dst, runtimeGains.effective[axis].I);
+            sbufWriteU32(dst, runtimeGains.effective[axis].D);
+            sbufWriteU32(dst, runtimeGains.effective[axis].F);
+            sbufWriteU32(dst, runtimeGains.effective[axis].B);
+        }
+        // v3: GPS speed attenuation, appended so v2 parsers still read the axes
+        sbufWriteU32(dst, runtimeGains.fwSpa);
+        sbufWriteU16(dst, runtimeGains.fwSpaSpeed);
+        sbufWriteU8(dst, runtimeGains.fwSpaEnabled);
+        sbufWriteU8(dst, get_ADJUSTMENT_DAMPED_LOCK());
+        break;
+    }
+
+    case MSP2_WING_SERVO_TIMING: {
+        // PWM outputs only: the count is how many of the servos, S1 up, have one
+        const uint8_t count = getPwmServoCount();
+
+        sbufWriteU8(dst, count);
+        for (uint8_t i = 0; i < count; i++) {
+            sbufWriteU16(dst, getServoRunRate(i));
+            sbufWriteU8(dst, getServoTimerGroup(i));
+        }
+        break;
+    }
+
+#ifdef USE_SERVOS
+    case MSP2_WING_SERVO_NAMES:
+        // Every servo, so a name stays visible on a servo not currently in use
+        sbufWriteU8(dst, MAX_SUPPORTED_SERVOS);
+        sbufWriteU8(dst, SERVO_NAME_LENGTH);
+        for (uint8_t i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
+            sbufWriteData(dst, servoNames(i)->name, SERVO_NAME_LENGTH);
+        }
+        break;
+#endif
+
+    case MSP2_WING_TV_EFFECTIVE_PID_GAINS: {
+        tvPidRuntimeGains_t runtimeGains;
+        tvPidGetRuntimeGains(&runtimeGains);
+
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, getCurrentTvProfileIndex());
 
         for (int axis = 0; axis < PID_AXIS_COUNT; axis++) {
             sbufWriteU16(dst, runtimeGains.raw[axis].P);
@@ -1366,11 +1379,264 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         break;
     }
 
+    case MSP2_WING_FBUS_SENSORS_STATUS: {
+        // Latest decoded value from each sensor type the driver understands.
+        // Each block starts with a flags byte: 0 means no fresh data (nothing
+        // within the last second), and its fields are then sent as zero.
+        sbufWriteU8(dst, 1); // payload version
+
+        fbusGpsData_t gps;
+        fbusSensorGetGpsData(&gps);
+        uint8_t gpsFlags = 0;
+        // Any fresh GPS field counts, not only position (which
+        // fbusSensorHasGpsData() requires for navigation), so fields sent
+        // before a position fix still show.
+        if (gps.lastUpdateUs > 0 && cmpTimeUs(micros(), gps.lastUpdateUs) < 1000000) {
+            gpsFlags = (gps.hasPosition   ? BIT(0) : 0) |
+                       (gps.hasAltitude   ? BIT(1) : 0) |
+                       (gps.hasSpeed      ? BIT(2) : 0) |
+                       (gps.hasCourse     ? BIT(3) : 0) |
+                       (gps.hasSatellites ? BIT(4) : 0) |
+                       (gps.hasTime       ? BIT(5) : 0) |
+                       (gps.hasDate       ? BIT(6) : 0);
+        }
+        if (!gpsFlags) {
+            memset(&gps, 0, sizeof(gps));
+        }
+        sbufWriteU8(dst, gpsFlags);
+        sbufWriteS32(dst, gps.latitude);
+        sbufWriteS32(dst, gps.longitude);
+        sbufWriteS32(dst, gps.altitudeCm);
+        sbufWriteU32(dst, gps.speedMilliKnots);
+        sbufWriteU16(dst, gps.courseDeg);
+        sbufWriteU8(dst, gps.satellites);
+        sbufWriteU8(dst, gps.time.hours);
+        sbufWriteU8(dst, gps.time.minutes);
+        sbufWriteU8(dst, gps.time.seconds);
+        sbufWriteU8(dst, gps.date.day);
+        sbufWriteU8(dst, gps.date.month);
+        sbufWriteU16(dst, gps.date.year);
+
+        fbusCurrentData_t current;
+        fbusSensorGetCurrentData(&current);
+        uint8_t currentFlags = 0;
+        if (fbusSensorHasCurrentData()) {
+            currentFlags = (current.hasCurrent              ? BIT(0) : 0) |
+                           (current.hasVoltage              ? BIT(1) : 0) |
+                           (current.hasHighPrecisionCurrent ? BIT(2) : 0);
+        }
+        if (!currentFlags) {
+            memset(&current, 0, sizeof(current));
+        }
+        sbufWriteU8(dst, currentFlags);
+        sbufWriteU32(dst, current.currentDeciAmps);
+        sbufWriteU32(dst, current.voltageCentiVolts);
+        sbufWriteU16(dst, current.currentMilliAmps);
+
+        fbusFlvssData_t flvss;
+        fbusSensorGetFlvssData(&flvss);
+        const bool hasFlvss = fbusSensorHasFlvssData();
+        const uint8_t cellCount = hasFlvss ? MIN(flvss.cellCount, FBUS_FLVSS_MAX_CELLS) : 0;
+        sbufWriteU8(dst, hasFlvss ? BIT(0) : 0);
+        sbufWriteU8(dst, cellCount);
+        for (uint8_t i = 0; i < cellCount; i++) {
+            sbufWriteU16(dst, flvss.cellVoltageCentiVolts[i]);
+        }
+        sbufWriteU32(dst, hasFlvss ? flvss.voltageCentiVolts : 0);
+
+        // Shared by FrSky ESC sensors and the FrSky RPM sensor
+        fbusEscData_t esc;
+        fbusSensorGetEscData(&esc);
+        uint8_t escFlags = 0;
+        if (fbusSensorHasEscData()) {
+            escFlags = (esc.hasPower       ? BIT(0) : 0) |
+                       (esc.hasRpm         ? BIT(1) : 0) |
+                       (esc.hasConsumption ? BIT(2) : 0) |
+                       (esc.hasTemperature ? BIT(3) : 0);
+        }
+        if (!escFlags) {
+            memset(&esc, 0, sizeof(esc));
+        }
+        sbufWriteU8(dst, escFlags);
+        sbufWriteU16(dst, esc.voltageCentiVolts);
+        sbufWriteU16(dst, esc.currentCentiAmps);
+        sbufWriteU32(dst, esc.erpm);
+        sbufWriteU16(dst, esc.consumptionMah);
+        sbufWriteU8(dst, esc.temperatureDegC);
+        sbufWriteU8(dst, esc.temperature2DegC);
+
+        fbusServoData_t servo;
+        fbusSensorGetServoData(&servo);
+        const bool hasServo = fbusSensorHasServoData();
+        if (!hasServo) {
+            memset(&servo, 0, sizeof(servo));
+        }
+        sbufWriteU8(dst, hasServo ? BIT(0) : 0);
+        sbufWriteU16(dst, servo.currentDeciAmps);
+        sbufWriteU16(dst, servo.voltageDeciVolts);
+        sbufWriteU16(dst, servo.temperatureDegC);
+        break;
+    }
+
     case MSP2_WING_FBUS_MASTER_CONFIG: {
-        sbufWriteU8(dst, 1); // payload version -- only the forwarding slots so far
+        sbufWriteU8(dst, 2); // payload version -- 2 adds the port wiring
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             sbufWriteU8(dst, fbusMasterConfig()->forwardedSensors[i]);
         }
+        sbufWriteU8(dst, fbusMasterConfig()->pinSwap);
+        sbufWriteU8(dst, fbusMasterConfig()->inverted);
+        break;
+    }
+#endif
+
+#ifdef USE_SERVOS
+    case MSP2_WING_TRIM_CAPTURE: {
+        // U8 payload version (2), U8 state (trimCaptureState_e), U8 flags (bit 0 the CAPTURED
+        // shown is a ground save, bit 1 an in-flight capture is in use instead of the saved
+        // trim), S16 x3 saved trim (us from rc_center, roll/pitch/yaw), S16 x3 trim in use now,
+        // then from version 2 U8 reason (trimCaptureReason_e) the last request was refused or
+        // ended without a trim.
+        uint8_t flags = 0;
+        if (trimCaptureSaved())
+            flags |= BIT(0);
+        if (trimCaptureFlightActive())
+            flags |= BIT(1);
+        sbufWriteU8(dst, 2);
+        sbufWriteU8(dst, trimCaptureGetState());
+        sbufWriteU8(dst, flags);
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            sbufWriteU16(dst, (uint16_t)trimCaptureConfig()->offset[axis]);
+        }
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            sbufWriteU16(dst, (uint16_t)(int16_t)lrintf(trimCaptureGetChannelOffsetUs(axis)));
+        }
+        sbufWriteU8(dst, trimCaptureGetReason());
+        break;
+    }
+#endif
+
+    case MSP2_WING_BASE_MODE_CONFIG: {
+        const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
+        const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
+        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default (RATE is the RATE switch), 5 adds the DAMPED lock
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, throws->stick_throw[i]);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, axisConfig->gyro_authority[i]);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
+        sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
+                         (baseModeRateSelected() ? BIT(1) : 0));
+        // Version 5: DAMPED lock (flight/damped_lock.c)
+        {
+            const dampedLockConfig_t *lock = dampedLockConfigs(getCurrentPidProfileIndex());
+            sbufWriteU8(dst, lock->strength);
+            sbufWriteU8(dst, lock->leak_time);
+            sbufWriteU8(dst, lock->deadband);
+            sbufWriteU8(dst, lock->relax_time);
+        }
+        // The axes the RATE switch applies to. Last and still version 5, as clients refuse a
+        // version they don't know but read past an extra byte.
+        uint8_t rateAxes = 0;
+        for (int i = 0; i < 3; i++)
+            rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
+        sbufWriteU8(dst, rateAxes);
+        for (int i = 0; i < 3; i++)
+            sbufWriteU16(dst, stickRateConfigs(getCurrentPidProfileIndex())->rate[i]);
+        break;
+    }
+
+#ifdef USE_SRXL2_ESC
+    case MSP2_WING_SRXL2_ESC_CONFIG:
+        // Payload version 1: the SRXL2 ESC bus settings (pg/srxl2_esc.h).
+        // throttle_rate_hz is the rate in effect (the driver writes it back from
+        // the motor PWM rate it follows); the other two are read at init, so a
+        // change takes effect after the save and reboot the Motors tab already does.
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU16(dst, srxl2escConfig()->throttle_rate_hz);
+        sbufWriteU8(dst, srxl2escConfig()->telem_interval_frames);
+        sbufWriteU8(dst, srxl2escConfig()->motor2_channel); // 0 = off, 2..32
+        break;
+#endif
+
+    case MSP2_WING_REVERSE_FLIGHT_CONFIG: {
+        // Settings, 21 bytes, the same as MSP2_WING_SET_REVERSE_FLIGHT_CONFIG takes: U8 payload
+        // version (1), U8 throttle_mode, U8 throttle_deadband, U8 throttle_reverse_hysteresis,
+        // U8 throttle_reverse_limit, U16 reverse_motor_time, U16 reverse_time_constant,
+        // U8 reverse_fade, U8 reverse_motor_dwell, U16 reverse_vario_crossover,
+        // U8 reverse_vario_fade, U8 x3 reverse_*_gyro (roll, pitch, yaw; reverseGyroMode_e),
+        // U8 reverse_*_stick mask (bit 0 roll, 1 pitch, 2 yaw), U16 esc_neutral (us, 0 = middle
+        // of the motor range), U8 motor control mode mask (bit n set = motor n+1 bidirectional).
+        // Then read only: U16 throttle channel value for zero thrust in bidirectional mode
+        // (follows rc_center / rc_min_throttle / rc_max_throttle), U8 motor count.
+        const reverseFlightConfig_t *cfg = reverseFlightConfig();
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, cfg->throttle_mode);
+        sbufWriteU8(dst, cfg->throttle_deadband);
+        sbufWriteU8(dst, cfg->throttle_reverse_hysteresis);
+        sbufWriteU8(dst, cfg->throttle_reverse_limit);
+        sbufWriteU16(dst, cfg->reverse_motor_time);
+        sbufWriteU16(dst, cfg->reverse_time_constant);
+        sbufWriteU8(dst, cfg->reverse_fade);
+        sbufWriteU8(dst, cfg->reverse_motor_dwell);
+        sbufWriteU16(dst, cfg->reverse_vario_crossover);
+        sbufWriteU8(dst, cfg->reverse_vario_fade);
+        for (int axis = 0; axis < 3; axis++) {
+            sbufWriteU8(dst, cfg->reverse_gyro[axis]);
+        }
+        sbufWriteU8(dst, reverseFlightConfigStickAxes(cfg));
+        sbufWriteU16(dst, cfg->esc_neutral);
+        uint8_t bidirMask = 0;
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            if (motorConfig()->dev.motorControlMode[i] == MOTOR_CONTROL_BIDIR) {
+                bidirMask |= BIT(i);
+            }
+        }
+        sbufWriteU8(dst, bidirMask);
+        sbufWriteU16(dst, getThrottleNeutral());
+        sbufWriteU8(dst, getMotorCount());
+        break;
+    }
+
+    case MSP2_WING_REVERSE_FLIGHT_STATUS:
+        // Payload version 1: U8 enabled, U8 state (reverseFlightState_e), S8 motor direction,
+        // U8 stick in deadband, U16 throttle channel (us), then S16 x1000: stick thrust, motor
+        // command, thrust estimate, speed estimate, gimbal factor, surface factor.
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, reverseFlightIsEnabled());
+        sbufWriteU8(dst, reverseFlightGetState());
+        sbufWriteS8(dst, reverseFlightGetDirection());
+        sbufWriteU8(dst, isThrottleBidirectional() && isThrottleOff());
+        sbufWriteU16(dst, lrintf(rcInput[THROTTLE]));
+        sbufWriteS16(dst, lrintf(getThrottleSigned() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetThrottle() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetThrustEstimate() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetSpeedEstimate() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetVectorFactor() * 1000));
+        sbufWriteS16(dst, lrintf(reverseFlightGetSurfaceFactor() * 1000));
+        break;
+
+#ifdef USE_FBUS_MUX_FPGA
+    case MSP2_WING_FBUS_MUX_CONFIG: {
+        // U8 version, U8 channel count, U8 DShot channel mask (bit 0 = channel 1),
+        // U8 configuration UART (fpga_serial, 1-based, 0 = none), U8 status
+        // (fbusMuxFpgaStatus_e), U32 mode word sent to the FPGA, then per channel
+        // U8 configured mode and U8 mode in use (fbusMuxMode_e), then U8 override held
+        // (MSP2_WING_SET_FBUS_MUX_OVERRIDE). The mode in use is the override's while one
+        // is held, and PWM where the requested mode cannot work, see buildModeWord().
+        // Polled first: ending a lapsed override changes the status, word and modes.
+        const bool overrideActive = fbusMuxFpgaIsOverrideActive();
+        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, FBUS_MUX_FPGA_CHANNELS);
+        sbufWriteU8(dst, fbusMuxFpgaDshotChannelMask);
+        sbufWriteU8(dst, fbusMuxFpgaConfig()->serialPort);
+        sbufWriteU8(dst, fbusMuxFpgaGetStatus());
+        sbufWriteU32(dst, fbusMuxFpgaGetModeWord());
+        for (int ch = 0; ch < FBUS_MUX_FPGA_CHANNELS; ch++) {
+            sbufWriteU8(dst, fbusMuxFpgaConfig()->mode[ch]);
+            sbufWriteU8(dst, fbusMuxFpgaGetChannelMode(ch));
+        }
+        sbufWriteU8(dst, overrideActive ? 1 : 0);
         break;
     }
 #endif
@@ -1399,24 +1665,45 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // lets the configurator show a genuine main-link status badge, not just a
         // backup one - unconditional, not gated on `enabled`, since it's meaningful
         // whether or not a backup port is even configured.
-        const bool enabled = rxInputBackupIsEnabled();
+        //
+        // Payload version 4: there are now RX_INPUT_BACKUP_COUNT backup ports. The
+        // fields above keep describing backup port 0 (the one every older client
+        // knew as "the backup"), except `activeSource`, which becomes the 1-based
+        // index of the backup port in control (0 = no backup in control: the main
+        // RX is flying, or every link is down - `mainLinkUp` tells which) - older
+        // clients only test it for non-zero, so that still reads as "a backup is
+        // in control".
+        // Appended after the port-0 channels: `portCount`, then for each further
+        // port: enabled, provider, linkUp, channelCount, channelCount x U16.
         const bool mainLinkUp = rxIsReceivingSignal();
-        const bool linkUp = enabled && rxInputBackupIsActive();
-        const bool rxInputBackupIsSource = linkUp && !mainLinkUp;
-        // Every main RX channel gets a backup value; channels the backup's
-        // latest frame doesn't carry report stick center, the value a takeover
-        // would apply (rxInputBackupGetChannel()).
-        const uint8_t channelCount = enabled ? MAX(rxInputBackupGetChannelCount(), activeRcChannelCount) : 0;
+        const int8_t activeIndex = rxInputBackupGetActiveIndex();
+        const uint8_t activeSource = (!mainLinkUp && activeIndex >= 0) ? (uint8_t)(activeIndex + 1) : 0;
 
-        sbufWriteU8(dst, 3); // payload version
-        sbufWriteU8(dst, enabled ? 1 : 0);
-        sbufWriteU8(dst, mainLinkUp ? 1 : 0);
-        sbufWriteU8(dst, enabled ? rxInputBackupGetProvider() : 0); // 0 = SBUS
-        sbufWriteU8(dst, linkUp ? 1 : 0);
-        sbufWriteU8(dst, rxInputBackupIsSource ? 1 : 0); // 0 = main RX active, 1 = backup active
-        sbufWriteU8(dst, channelCount);
-        for (uint8_t i = 0; i < channelCount; i++) {
-            sbufWriteU16(dst, (uint16_t)lrintf(rxInputBackupGetChannel(i)));
+        sbufWriteU8(dst, 4); // payload version
+        for (uint8_t port = 0; port < RX_INPUT_BACKUP_COUNT; port++) {
+            const bool enabled = rxInputBackupPortIsEnabled(port);
+            const bool linkUp = enabled && rxInputBackupPortIsActive(port);
+            // Every main RX channel gets a backup value; channels the backup's
+            // latest frame doesn't carry report stick center, the value a takeover
+            // would apply (rxInputBackupPortGetChannel()).
+            const uint8_t channelCount = enabled ? MAX(rxInputBackupPortGetChannelCount(port), activeRcChannelCount) : 0;
+
+            sbufWriteU8(dst, enabled ? 1 : 0);
+            if (port == 0) {
+                sbufWriteU8(dst, mainLinkUp ? 1 : 0);
+            }
+            sbufWriteU8(dst, enabled ? rxInputBackupPortGetProvider(port) : 0);
+            sbufWriteU8(dst, linkUp ? 1 : 0);
+            if (port == 0) {
+                sbufWriteU8(dst, activeSource); // 0 = no backup in control, n = backup n active
+            }
+            sbufWriteU8(dst, channelCount);
+            for (uint8_t i = 0; i < channelCount; i++) {
+                sbufWriteU16(dst, (uint16_t)lrintf(rxInputBackupPortGetChannel(port, i)));
+            }
+            if (port == 0) {
+                sbufWriteU8(dst, RX_INPUT_BACKUP_COUNT); // ports that follow, including this one
+            }
         }
         break;
     }
@@ -1427,11 +1714,20 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         // halfDuplex/pinSwap to take effect (rxInputBackupInit() only
         // (re-)opens the port at boot), same as any other serial-port
         // function/config change.
-        sbufWriteU8(dst, 1); // payload version
-        sbufWriteU8(dst, rxInputBackupConfig()->provider);
-        sbufWriteU8(dst, rxInputBackupConfig()->inverted);
-        sbufWriteU8(dst, rxInputBackupConfig()->halfDuplex);
-        sbufWriteU8(dst, rxInputBackupConfig()->pinSwap);
+        //
+        // Payload version 2: port 0's four fields stay where version 1 had them,
+        // followed by `portCount` and the same four fields for each further port.
+        sbufWriteU8(dst, 2); // payload version
+        for (uint8_t port = 0; port < RX_INPUT_BACKUP_COUNT; port++) {
+            const rxInputBackupPortConfig_t *cfg = &rxInputBackupConfig()->port[port];
+            sbufWriteU8(dst, cfg->provider);
+            sbufWriteU8(dst, cfg->inverted);
+            sbufWriteU8(dst, cfg->halfDuplex);
+            sbufWriteU8(dst, cfg->pinSwap);
+            if (port == 0) {
+                sbufWriteU8(dst, RX_INPUT_BACKUP_COUNT);
+            }
+        }
         break;
     }
 #endif
@@ -1570,14 +1866,15 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU16(dst, currentTvPidProfile->master_gain[PID_ROLL]);
         sbufWriteU16(dst, currentTvPidProfile->master_gain[PID_PITCH]);
         sbufWriteU16(dst, currentTvPidProfile->master_gain[PID_YAW]);
-        sbufWriteU8(dst, currentTvPidProfile->iterm_decay_time);
+        for (int i = 0; i < PID_AXIS_COUNT; i++) {
+            sbufWriteU8(dst, currentTvPidProfile->iterm_decay_time[i]);
+        }
         sbufWriteU8(dst, currentTvPidProfile->iterm_decay_limit);
-        sbufWriteU8(dst, currentTvPidProfile->iterm_relax_type);
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
             sbufWriteU8(dst, currentTvPidProfile->iterm_relax_level[i]);
         }
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
-            sbufWriteU8(dst, currentTvPidProfile->iterm_relax_cutoff[i]);
+            sbufWriteU8(dst, currentTvPidProfile->iterm_relax[i]);
         }
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
             sbufWriteU8(dst, currentTvPidProfile->error_limit[i]);
@@ -1594,6 +1891,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, currentTvPidProfile->hold.gain);
         sbufWriteU8(dst, currentTvPidProfile->hold.deadband);
         sbufWriteU16(dst, currentTvPidProfile->hold.max_rate);
+        for (int i = 0; i < PID_AXIS_COUNT; i++) {
+            sbufWriteU8(dst, currentTvPidProfile->gain_curve[i]);
+        }
         break;
 
     case MSP_DEBUG_CONFIG:
@@ -1612,7 +1912,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int i = 0; i < 3; i++) {
             sbufWriteU8(dst, currentControlRateProfile->rcRates[i]);
             sbufWriteU8(dst, currentControlRateProfile->rcExpo[i]);
-            sbufWriteU8(dst, currentControlRateProfile->sRates[i]);
             sbufWriteU8(dst, currentControlRateProfile->response_time[i]);
             sbufWriteU16(dst, currentControlRateProfile->accel_limit[i]);
         }
@@ -1641,10 +1940,19 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
             const modeActivationCondition_t *mac = modeActivationConditions(i);
             const box_t *box = findBoxByBoxId(mac->modeId);
-            sbufWriteU8(dst, box->permanentId);
-            sbufWriteU8(dst, mac->auxChannelIndex);
-            sbufWriteU8(dst, mac->range.startStep);
-            sbufWriteU8(dst, mac->range.endStep);
+            if (box) {
+                sbufWriteU8(dst, box->permanentId);
+                sbufWriteU8(dst, mac->auxChannelIndex);
+                sbufWriteU8(dst, mac->range.startStep);
+                sbufWriteU8(dst, mac->range.endStep);
+            } else {
+                // Saved range for a mode this build no longer has: report an
+                // empty slot (start == end), which clients skip.
+                sbufWriteU8(dst, 0);
+                sbufWriteU8(dst, 0);
+                sbufWriteU8(dst, 0);
+                sbufWriteU8(dst, 0);
+            }
         }
         break;
 
@@ -1655,9 +1963,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             const modeActivationCondition_t *mac = modeActivationConditions(i);
             const box_t *box = findBoxByBoxId(mac->modeId);
             const box_t *linkedBox = findBoxByBoxId(mac->linkedTo);
-            sbufWriteU8(dst, box->permanentId);     // each element is aligned with MODE_RANGES by the permanentId
+            sbufWriteU8(dst, box ? box->permanentId : 0);     // each element is aligned with MODE_RANGES by the permanentId
             sbufWriteU8(dst, mac->modeLogic);
-            sbufWriteU8(dst, linkedBox->permanentId);
+            sbufWriteU8(dst, linkedBox ? linkedBox->permanentId : 0);
         }
         break;
 
@@ -1794,7 +2102,7 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 #endif
     case MSP_MIXER_CONFIG:
         sbufWriteU8(dst, mixerConfig()->model_type);
-        sbufWriteU8(dst, busServoConfig()->cloneFromPwm);
+        sbufWriteU8(dst, 0); // was bus_servo_clone_pwm
         // API 22.5: bus output channel counts (8, 12, 16 or 24; 0 when not
         // built), then the count the configured bus output actually drives
 #ifdef USE_SBUS_OUTPUT
@@ -1808,6 +2116,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, 0);
 #endif
         sbufWriteU8(dst, getBusServoOutputCount());
+        // API 22.16: update rate of every PWM servo output, Hz
+#ifdef USE_SERVOS
+        sbufWriteU16(dst, servoConfig()->pwmRate);
+#else
+        sbufWriteU16(dst, 0);
+#endif
         break;
 
     case MSP_MIXER_INPUTS:
@@ -1875,6 +2189,26 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU16(dst, mixerGetOverride(i));
         }
         break;
+
+    case MSP2_WING_MODE_OVERRIDE: {
+        // U16 ms left before the override lapses, U8 count, count x U8 permanent box id.
+        boxBitmask_t mask;
+        const uint16_t remainingMs = getModeOverride(&mask);
+        uint8_t ids[MODE_OVERRIDE_MAX_COUNT];
+        uint8_t count = 0;
+        for (int i = 0; i < CHECKBOX_ITEM_COUNT && count < MODE_OVERRIDE_MAX_COUNT; i++) {
+            const box_t *box = bitArrayGet(&mask, i) ? findBoxByBoxId(i) : NULL;
+            if (box) {
+                ids[count++] = box->permanentId;
+            }
+        }
+        sbufWriteU16(dst, remainingMs);
+        sbufWriteU8(dst, count);
+        for (int i = 0; i < count; i++) {
+            sbufWriteU8(dst, ids[i]);
+        }
+        break;
+    }
 
     case MSP_RX_CONFIG:
         sbufWriteU8(dst, rxConfig()->serialrx_provider);
@@ -2142,7 +2476,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
     case MSP_PID_PROFILE:
         sbufWriteU8(dst, currentPidProfile->pid_mode);
-        sbufWriteU8(dst, currentPidProfile->iterm_decay_time);
+        sbufWriteU8(dst, currentPidProfile->iterm_decay_time[0]);
+        sbufWriteU8(dst, currentPidProfile->iterm_decay_time[1]);
+        sbufWriteU8(dst, currentPidProfile->iterm_decay_time[2]);
         sbufWriteU8(dst, currentPidProfile->iterm_decay_limit);
         sbufWriteU8(dst, currentPidProfile->error_limit[0]);
         sbufWriteU8(dst, currentPidProfile->error_limit[1]);
@@ -2153,15 +2489,17 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, currentPidProfile->dterm_cutoff[0]);
         sbufWriteU8(dst, currentPidProfile->dterm_cutoff[1]);
         sbufWriteU8(dst, currentPidProfile->dterm_cutoff[2]);
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_type);
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_cutoff[0]);
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_cutoff[1]);
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_cutoff[2]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax_level[0]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax_level[1]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax_level[2]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax[0]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax[1]);
+        sbufWriteU8(dst, currentPidProfile->iterm_relax[2]);
         /* Angle mode */
         sbufWriteU8(dst, currentPidProfile->angle.level_strength);
         sbufWriteU8(dst, currentPidProfile->angle.level_limit);
-        /* Horizon mode */
-        sbufWriteU8(dst, currentPidProfile->horizon.level_strength);
+        /* Reserved (was HORIZON level strength) */
+        sbufWriteU8(dst, 0);
         /* Acro trainer */
         sbufWriteU8(dst, currentPidProfile->trainer.gain);
         sbufWriteU8(dst, currentPidProfile->trainer.angle_limit);
@@ -2179,10 +2517,10 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU16(dst, currentPidProfile->master_gain[PID_ROLL]);
         sbufWriteU16(dst, currentPidProfile->master_gain[PID_PITCH]);
         sbufWriteU16(dst, currentPidProfile->master_gain[PID_YAW]);
-        /* Auto Hover */
-        sbufWriteU8(dst, currentPidProfile->autohover.gain);
-        sbufWriteU8(dst, currentPidProfile->autohover.max_angle);
-        sbufWriteU16(dst, currentPidProfile->autohover.max_rate);
+        /* Reserved (was Auto Hover gain, max angle, max rate) */
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+        sbufWriteU16(dst, 0);
         /* Cross-axis relax */
         sbufWriteU8(dst, currentPidProfile->cross_axis_relax_strength);
         sbufWriteU8(dst, currentPidProfile->cross_axis_relax_level);
@@ -2194,17 +2532,31 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, currentPidProfile->gain_curve[PID_YAW]);
         /* Att Hold max rate */
         sbufWriteU16(dst, currentPidProfile->atthold.max_rate);
-        /* Auto Hover roll deadband */
-        sbufWriteU8(dst, currentPidProfile->autohover.roll_deadband);
-        /* Auto Hover throttle assist */
-        sbufWriteU8(dst, currentPidProfile->autohover.throttle_assist_gain);
-        sbufWriteU8(dst, currentPidProfile->autohover.throttle_assist_max);
-        sbufWriteU16(dst, currentPidProfile->autohover.throttle_assist_trigger_ms);
+        /* Reserved (was Auto Hover roll deadband and throttle assist gain, max, trigger) */
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+        sbufWriteU16(dst, 0);
         /* API 22.4: optional per-axis attitude limits. Zero inherits the shared limit. */
         sbufWriteU8(dst, attitudeLimits(getCurrentPidProfileIndex())->angle_roll);
         sbufWriteU8(dst, attitudeLimits(getCurrentPidProfileIndex())->angle_pitch);
         sbufWriteU8(dst, attitudeLimits(getCurrentPidProfileIndex())->trainer_roll);
         sbufWriteU8(dst, attitudeLimits(getCurrentPidProfileIndex())->trainer_pitch);
+        /* API 22.10: GPS speed attenuation (separate per-profile storage) */
+        sbufWriteU8(dst, fwSpaConfigs(getCurrentPidProfileIndex())->gain);
+        sbufWriteU8(dst, fwSpaConfigs(getCurrentPidProfileIndex())->curve);
+        sbufWriteU16(dst, fwSpaConfigs(getCurrentPidProfileIndex())->speed_max);
+        /* API 22.13: ANGLE mode rate damping (separate per-profile storage) */
+        sbufWriteU8(dst, levelConfigs(getCurrentPidProfileIndex())->damping);
+        /* Snap relax (separate per-profile storage) */
+        sbufWriteU8(dst, snapRelaxConfigs(getCurrentPidProfileIndex())->strength);
+        sbufWriteU8(dst, snapRelaxConfigs(getCurrentPidProfileIndex())->threshold);
+        sbufWriteU16(dst, snapRelaxConfigs(getCurrentPidProfileIndex())->window);
+        sbufWriteU16(dst, snapRelaxConfigs(getCurrentPidProfileIndex())->hold);
+        /* Prop-hang relax (separate per-profile storage) */
+        sbufWriteU8(dst, propHangConfigs(getCurrentPidProfileIndex())->strength);
+        sbufWriteU8(dst, propHangConfigs(getCurrentPidProfileIndex())->angle);
+        sbufWriteU16(dst, propHangConfigs(getCurrentPidProfileIndex())->fade);
         break;
 
     case MSP_SENSOR_CONFIG:
@@ -2389,11 +2741,15 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
 #ifdef USE_RX_INPUT_BACKUP
     case MSP2_WING_RX_INPUT_BACKUP_TRIAL:
         // Same action/status shape as MSP2_WING_RX_SERIAL_TRIAL above, applied
-        // to the backup RX port's own inverted/halfDuplex/pinSwap instead.
+        // to one backup RX port's own inverted/halfDuplex/pinSwap instead. An
+        // optional second request byte names the backup port (0 = backup 1,
+        // the default, 1 = backup 2); the status gains that index as a trailing
+        // byte, after the fields older clients read.
         if (sbufBytesRemaining(src) >= 1) {
             const uint8_t action = sbufReadU8(src);
+            const uint8_t index = sbufBytesRemaining(src) >= 1 ? sbufReadU8(src) : 0;
             if (action == 1) {
-                rxInputBackupTrialStart();
+                rxInputBackupTrialStart(index);
             } else if (action == 2) {
                 rxInputBackupTrialStop();
             }
@@ -2407,8 +2763,94 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             sbufWriteU8(dst, status.halfDuplex);
             sbufWriteU8(dst, status.pinSwap);
             sbufWriteU16(dst, status.elapsedMs);
+            sbufWriteU8(dst, status.index);
         }
         break;
+#endif
+
+#ifdef USE_FBUS_MASTER
+    case MSP2_WING_FBUS_MASTER_TRIAL:
+        // action: 0 = poll only, 1 = (re)start a scan, 2 = stop and put the
+        // wiring back. The same shape as MSP2_WING_ESC_SENSOR_TRIAL.
+        if (sbufBytesRemaining(src) >= 1) {
+            const uint8_t action = sbufReadU8(src);
+            if (action == 1) {
+                fbusMasterTrialStart();
+            } else if (action == 2) {
+                fbusMasterTrialStop();
+            }
+        }
+
+        {
+            const fbusMasterTrialStatus_t status = fbusMasterTrialGetStatus();
+            sbufWriteU8(dst, status.state);
+            sbufWriteU8(dst, status.comboIndex);
+            sbufWriteU8(dst, status.comboCount);
+            sbufWriteU8(dst, status.pinSwap);
+            sbufWriteU8(dst, status.inverted);
+            sbufWriteU16(dst, status.frameDelta);
+            sbufWriteU8(dst, status.portOpen);
+        }
+        break;
+
+#ifdef USE_FBUS_SNIFFER
+    case MSP2_WING_FBUS_SNIFFER: {
+        // see msp_protocol.h for the payloads
+        const timeMs_t nowMs = millis();
+        if (sbufBytesRemaining(src) >= 1) {
+            fbusSnifferRequest(sbufReadU8(src), nowMs);
+        }
+
+        // 13 bytes a frame: a reply stays well inside the smallest MSP output buffer
+        fbusSnifferFrame_t frames[16];
+        const uint8_t count = fbusSnifferRead(frames, ARRAYLEN(frames));
+
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, fbusSnifferGetFlags(nowMs));
+        sbufWriteU32(dst, nowMs);
+        sbufWriteU16(dst, fbusSnifferTakeDropped());
+        sbufWriteU8(dst, fbusSnifferGetCount());
+        sbufWriteU8(dst, count);
+        for (uint8_t i = 0; i < count; i++) {
+            sbufWriteU32(dst, frames[i].timeMs);
+            sbufWriteU8(dst, frames[i].direction);
+            sbufWriteU8(dst, frames[i].phyId);
+            sbufWriteU8(dst, frames[i].prim);
+            sbufWriteU16(dst, frames[i].appId);
+            sbufWriteU32(dst, frames[i].data);
+        }
+        break;
+    }
+#endif
+#endif
+
+#if defined(USE_CRSF_SENSORS) && defined(USE_CRSF_SNIFFER)
+    case MSP2_WING_CRSF_SNIFFER: {
+        // see msp_protocol.h for the payloads
+        const timeMs_t nowMs = millis();
+        if (sbufBytesRemaining(src) >= 1) {
+            const uint8_t flags = sbufReadU8(src);
+            const uint8_t frameType = sbufBytesRemaining(src) >= 1 ? sbufReadU8(src) : 0;
+            crsfSnifferRequest(flags, frameType, nowMs);
+        }
+
+        sbufWriteU8(dst, 1); // payload version
+        sbufWriteU8(dst, crsfSnifferGetFlags(nowMs));
+        sbufWriteU32(dst, nowMs);
+        sbufWriteU16(dst, crsfSnifferTakeDropped());
+        // frames left and frame count are known once the frames are written
+        uint8_t *counts = sbufPtr(dst);
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+        // the frames go straight into the reply: at most 512 bytes of them
+        const int room = sbufBytesRemaining(dst);
+        uint8_t frames = 0;
+        const uint16_t written = crsfSnifferRead(sbufPtr(dst), (uint16_t)MIN(room, 512), &frames);
+        sbufAdvance(dst, written);
+        counts[0] = crsfSnifferGetCount();
+        counts[1] = frames;
+        break;
+    }
 #endif
 
 #ifdef USE_ESC_SENSOR
@@ -2462,6 +2904,88 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         break;
 #endif
 
+    // Serial port diagnostics, like the CLI's serialdebug: every port, then an
+    // optional detail block for the port id in the request, with one sub-block per
+    // function on it that reports state (GPS for now).
+    case MSP2_WING_SERIAL_STATUS: {
+        const int detailId = sbufBytesRemaining(src) ? sbufReadU8(src) : 0xFF;
+        sbufWriteU8(dst, 1); // payload version
+
+        sbufWriteU8(dst, SERIAL_PORT_COUNT);
+        for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
+            const serialPortIdentifier_e id = serialPortIdentifiers[i];
+            const serialPortConfig_t *cfg = serialFindPortConfiguration(id);
+            const serialPortUsage_t *usage = findSerialPortUsageByIdentifier(id);
+            ioTag_t rxTag, txTag;
+            uint32_t baud;
+            const uint8_t flags = serialGetPortDiagnostics(id, &rxTag, &txTag, &baud);
+            uint8_t options = 0;
+            if (usage && usage->serialPort) {
+                options = ((usage->serialPort->options & SERIAL_INVERTED) ? BIT(0) : 0) |
+                          ((usage->serialPort->options & SERIAL_BIDIR) ? BIT(1) : 0) |
+                          ((usage->serialPort->mode & MODE_RX) ? BIT(2) : 0) |
+                          ((usage->serialPort->mode & MODE_TX) ? BIT(3) : 0);
+            }
+            sbufWriteU8(dst, id);
+            sbufWriteU32(dst, cfg ? cfg->functionMask : 0);
+            sbufWriteU8(dst, rxTag);    // DEFIO tag: ((gpio + 1) << 4) | pin, 0 = none
+            sbufWriteU8(dst, txTag);
+            sbufWriteU8(dst, flags);    // serialDiagFlags_e
+            sbufWriteU32(dst, baud);    // 0 when closed
+            sbufWriteU8(dst, options);
+        }
+
+        const serialPortConfig_t *detailCfg = detailId != 0xFF ? serialFindPortConfiguration(detailId) : NULL;
+        if (!detailCfg) {
+            sbufWriteU8(dst, 0xFF);     // no detail
+            break;
+        }
+        sbufWriteU8(dst, detailId);
+        sbufWriteU32(dst, baudRates[detailCfg->msp_baudrateIndex]);
+        sbufWriteU32(dst, baudRates[detailCfg->gps_baudrateIndex]);
+        sbufWriteU32(dst, baudRates[detailCfg->telemetry_baudrateIndex]);
+        sbufWriteU32(dst, baudRates[detailCfg->blackbox_baudrateIndex]);
+
+        uint8_t *blockCountPtr = sbufPtr(dst);
+        sbufWriteU8(dst, 0);
+        uint8_t blockCount = 0;
+
+#ifdef USE_GPS
+        if (detailCfg->functionMask & FUNCTION_GPS) {
+            const serialPort_t *gpsSerial = gpsGetPort();
+            const serialPortConfig_t *gpsCfg = findSerialPortConfig(FUNCTION_GPS);
+            sbufWriteU32(dst, FUNCTION_GPS);
+            uint8_t *lenPtr = sbufPtr(dst);
+            sbufWriteU8(dst, 0);
+            uint8_t *start = sbufPtr(dst);
+
+            sbufWriteU8(dst, (gpsIsEnabled() ? BIT(0) : 0) |
+                (gpsIsConfigured() ? BIT(1) : 0) |
+                (STATE(GPS_FIX) ? BIT(2) : 0) |
+                ((gpsCfg && gpsCfg->identifier == detailId) ? BIT(3) : 0) |   // this is the port GPS uses
+                (gpsSerial ? BIT(4) : 0));                                      // and it is open
+            sbufWriteU8(dst, gpsConfig()->provider);
+            sbufWriteU32(dst, gpsSerial ? gpsSerial->baudRate : 0);
+            sbufWriteU8(dst, gpsData.state);
+            sbufWriteU32(dst, millis() - gpsData.lastMessage);
+            sbufWriteU32(dst, gpsGetRxByteCount());
+            sbufWriteU32(dst, GPS_packetCount);
+            sbufWriteU32(dst, gpsData.errors);
+            sbufWriteU32(dst, gpsData.timeouts);
+            sbufWriteU8(dst, gpsSol.numSat);
+            uint8_t recent[64];
+            const uint8_t recentCount = gpsGetRecentBytes(recent, sizeof(recent));
+            sbufWriteU8(dst, recentCount);
+            sbufWriteData(dst, recent, recentCount);
+
+            *lenPtr = sbufPtr(dst) - start;
+            blockCount++;
+        }
+#endif
+        *blockCountPtr = blockCount;
+        break;
+    }
+
     case MSP_BOXNAMES:
         {
             const int page = sbufBytesRemaining(src) ? sbufReadU8(src) : 0;
@@ -2474,6 +2998,75 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             serializeBoxReply(dst, page, &serializeBoxPermanentIdFn);
         }
         break;
+#ifdef USE_TUNE_ADVISOR
+    case MSP2_WING_TUNE_ADVISOR: {
+        // One axis per request (U8 axis: 0 roll, 1 pitch, 2 yaw). Payload version 2 packs each
+        // value into as few bytes as the client needs: 48 bytes, within one CRSF frame (at most
+        // 51: a frame holds 58 bytes after a 6-byte MSP header, and sendMspReply() sends a reply
+        // that exactly fills one as two) and 11 S.Port/FBUS frames instead of 14. Counts saturate at 65535
+        // (about 11 min of 100 Hz samples); scaled values saturate at their byte's range.
+        // Axis 3 asks for the profiles the statistics were measured on: after a profile switch
+        // they are not the active ones.
+        if (sbufBytesRemaining(src) != 1) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t axis = sbufReadU8(src);
+        if (axis > XYZ_AXIS_COUNT) {
+            return MSP_RESULT_ERROR;
+        }
+
+        tuneAdvisorTune_t tune;
+        if (!tuneAdvisorGetTune(&tune)) {
+            tuneAdvisorReadTune(&tune);
+        }
+
+        sbufWriteU8(dst, 2); // payload version
+        // bits 0-1 axis, bit 2 collecting now
+        sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0));
+        sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
+
+        if (axis == XYZ_AXIS_COUNT) {
+            sbufWriteU8(dst, tune.pidProfile + 1);
+            sbufWriteU8(dst, tune.rateProfile + 1);
+            break;
+        }
+
+        tuneAdvisorAxis_t ta;
+        tuneAdvisorGetAxis(axis, &ta);
+
+        // The tune these numbers belong to, so a client can suggest new values
+        sbufWriteU32(dst, mspPackGains(tune.P[axis], tune.F[axis], tune.B[axis]));
+        sbufWriteU8(dst, tune.relax[axis]);
+        sbufWriteU8(dst, tune.rcRate[axis]);
+
+        sbufWriteU16(dst, mspSatU16(ta.ffCount));
+        sbufWriteU8(dst, mspScaledU8(ta.ffGain, 64));               // x64, 0..3.98
+        sbufWriteU8(dst, mspScaledS8(ta.ffCorr, 100));              // x100, -1..1
+        sbufWriteU8(dst, MIN(ta.ffLagMs, UINT8_MAX));               // ms, 0..250
+        for (int i = 0; i < TA_SP_BAND_COUNT; i++) {
+            sbufWriteU8(dst, mspScaledU8(ta.spBand[i].gain, 64));
+            sbufWriteU16(dst, mspSatU16(ta.spBand[i].count));
+        }
+        for (int i = 0; i < TA_THR_BAND_COUNT; i++) {
+            sbufWriteU8(dst, mspScaledU8(ta.thrBand[i].gain, 64));
+            sbufWriteU16(dst, mspSatU16(ta.thrBand[i].count));
+        }
+
+        sbufWriteU16(dst, mspSatU16(ta.fullCount));
+        sbufWriteU16(dst, mspSatU16(ta.fullSatCount));
+        sbufWriteU8(dst, mspScaledU8(ta.fullRatio, 100));           // x100, 0..2.55
+        sbufWriteU8(dst, mspScaledU8(ta.fullMaxRate, 0.1f));        // 10 deg/s steps, 0..2550
+
+        sbufWriteU16(dst, ta.releases);
+        sbufWriteU16(dst, ta.bigRebounds);
+        sbufWriteU8(dst, mspScaledU8(ta.meanRebound, 100));         // x100, 0..2.55
+        sbufWriteU8(dst, mspScaledU8(ta.meanOvershoot, 64));        // x64, 0..3.98
+        sbufWriteU8(dst, mspScaledU8(ta.meanCounter, 100));         // x100, 0..2.55
+        sbufWriteU16(dst, mspRatio(ta.meanIterm));                  // x1000, signed: needs the range and the 0.01s
+        break;
+    }
+#endif
+
     case MSP_GET_MIXER_INPUT:
         {
             const int rem = sbufBytesRemaining(src);
@@ -2497,6 +3090,7 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // GET all parameters of one discovered XACT servo, selected by physical ID -- pick
         // one from MSP_XACT_SERVO_LIST first. Kicks off a fresh read for it if none has
         // completed yet, so the caller should keep polling this until "ready" comes back 1.
+        // A read with an unanswered field stays not ready and is retried by the next request.
         // Field set mirrors FrSky's own "XAct" ETHOS Device Config Lua script.
         // Request format: phyID
         // Response format: ready, conflict, duplicateAppId, phyID, appIdOffset, firmwareVersion,
@@ -2550,8 +3144,8 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
     case MSP_SET_SERVO_CONFIG:
         {
             const int rem = sbufBytesRemaining(src);
-            // Expect index (U8) + eight U16 fields = 1 + 8*2 bytes
-            if (rem != 1 + 8 * 2) {
+            // Expect index (U8) + seven U16 fields = 1 + 7*2 bytes
+            if (rem != 1 + 7 * 2) {
                 return MSP_RESULT_ERROR;
             }
 
@@ -2566,7 +3160,6 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             servoParamsMutable(i)->max   = sbufReadU16(src);
             servoParamsMutable(i)->rneg  = sbufReadU16(src);
             servoParamsMutable(i)->rpos  = sbufReadU16(src);
-            servoParamsMutable(i)->rate  = sbufReadU16(src);
             servoParamsMutable(i)->speed = sbufReadU16(src);
             servoParamsMutable(i)->flags = sbufReadU16(src);
 
@@ -2591,7 +3184,6 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             sbufWriteU16(dst, servoParams(i)->max);
             sbufWriteU16(dst, servoParams(i)->rneg);
             sbufWriteU16(dst, servoParams(i)->rpos);
-            sbufWriteU16(dst, servoParams(i)->rate);
             sbufWriteU16(dst, servoParams(i)->speed);
             sbufWriteU16(dst, servoParams(i)->flags);
         }
@@ -2682,8 +3274,14 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
                 sbufInit(&packetOut.buf, dst->ptr, dst->end);
                 packetIn.cmd = newMSP;
                 mspFcProcessCommand(srcDesc, &packetIn, &packetOut, NULL);
-                uint8_t mspSize = sbufPtr(&packetOut.buf) - dst->ptr;
-                mspSize++; // need to add length information for each MSP
+                // Each reply's length goes in one byte, so a reply over 255 bytes (or one
+                // that did not fit at all) cannot be batched; stop before it rather than
+                // send a wrapped length the client would misparse.
+                const int replySize = sbufPtr(&packetOut.buf) - dst->ptr;
+                if (sbufWriteOverflowed(&packetOut.buf) || replySize > UINT8_MAX) {
+                    break;
+                }
+                const int mspSize = replySize + 1; // need to add length information for each MSP
                 bytesRemaining -= mspSize;
                 if (bytesRemaining >= 0) {
                     maxMSPs++;
@@ -2794,13 +3392,15 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         uint8_t srcProfileIndex = sbufReadU8(src);
         if (value == 0) {
             pidCopyProfile(dstProfileIndex, srcProfileIndex);
+            tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentPidProfileIndex()) {
                 changePidProfile(dstProfileIndex);
             }
         }
         else if (value == 1) {
             copyControlRateProfile(dstProfileIndex, srcProfileIndex);
-            if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentPidProfileIndex()) {
+            tuneAdvisorTuneChanged();
+            if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentControlRateProfileIndex()) {
               changeControlRateProfile(dstProfileIndex);
             }
         }
@@ -2851,7 +3451,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             currentPidProfile->pid[i].P = sbufReadU16(src);
             currentPidProfile->pid[i].I = sbufReadU16(src);
             currentPidProfile->pid[i].D = sbufReadU16(src);
-            currentPidProfile->pid[i].F = sbufReadU16(src);
+            currentPidProfile->pid[i].F = constrain(sbufReadU16(src), PID_F_GAIN_MIN, PID_F_GAIN_MAX);
         }
         if (sbufBytesRemaining(src) >= 6) {
             for (int i = 0; i < PID_AXIS_COUNT; i++) {
@@ -2859,6 +3459,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             }
         }
         pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_MODE_RANGE:
@@ -2876,7 +3477,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
                     mac->modeLogic = sbufReadU8(src);
 
                     i = sbufReadU8(src);
-                    mac->linkedTo = findBoxByPermanentId(i)->boxId;
+                    const box_t *linkedBox = findBoxByPermanentId(i);
+                    mac->linkedTo = linkedBox ? linkedBox->boxId : 0;
                 }
                 rcControlsInit();
             } else {
@@ -2890,7 +3492,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     case MSP_SET_ADJUSTMENT_RANGE:
         i = sbufReadU8(src);
         if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
-            adjustmentRange_t *adjRange = adjustmentRangesMutable(i);
+            adjustmentRange_t candidate = {0};
+            adjustmentRange_t *adjRange = &candidate;
             adjRange->function = sbufReadU8(src);
             adjRange->enaChannel = sbufReadU8(src);
             adjRange->enaRange.startStep = sbufReadU8(src);
@@ -2903,6 +3506,11 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             adjRange->adjMin = sbufReadU16(src);
             adjRange->adjMax = sbufReadU16(src);
             adjRange->adjStep = sbufReadU8(src);
+            if (adjRange->function == ADJUSTMENT_DAMPED_LOCK &&
+                !dampedLockChannelAvailable(i, adjRange->adjChannel)) {
+                return MSP_RESULT_ERROR;
+            }
+            *adjustmentRangesMutable(i) = candidate;
             adjustmentRangeReset(i);
         } else {
             return MSP_RESULT_ERROR;
@@ -2913,7 +3521,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         for (int i = 0; i < 3; i++) {
             currentControlRateProfile->rcRates[i] = sbufReadU8(src);
             currentControlRateProfile->rcExpo[i] = sbufReadU8(src);
-            currentControlRateProfile->sRates[i] = sbufReadU8(src);
             currentControlRateProfile->response_time[i] = sbufReadU8(src);
             currentControlRateProfile->accel_limit[i] = sbufReadU16(src);
         }
@@ -2931,6 +3538,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             currentControlRateProfile->yaw_dynamic_deadband_filter= sbufReadU8(src);
         }
         loadControlRateProfile();
+        tuneAdvisorTuneChanged();
         break;
 
 #ifdef USE_MSP_SET_MOTOR
@@ -3036,48 +3644,19 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 
 #ifdef USE_SERVOS
     case MSP_SET_SERVO_CONFIGURATION:
-        if (dataSize != 1 + 16) {
+        if (dataSize != 1 + 14) {
             return MSP_RESULT_ERROR;
         }
         i = sbufReadU8(src);
-        
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, map the received index to actual servo index
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-            
-            if (i >= totalCount) {
-                return MSP_RESULT_ERROR;
-            }
-            
-            // Map received index to actual servo index
-            if (i < pwmServoCount) {
-                // Configured PWM servo (S1-Sn where n = getServoCount())
-                // Index stays the same (0 to pwmServoCount-1)
-            } else {
-                // Bus servo (S9-S26)
-                // Map from sequential index to bus servo index
-                i = BUS_SERVO_OFFSET + (i - pwmServoCount);
-            }
-        } else {
-            // When bus servos are not configured, only accept PWM servo indices
-            if (i >= getServoCount()) {
-                return MSP_RESULT_ERROR;
-            }
-        }
-        
         if (i >= MAX_SUPPORTED_SERVOS) {
             return MSP_RESULT_ERROR;
         }
-        
+
         servoParamsMutable(i)->mid = sbufReadU16(src);
         servoParamsMutable(i)->min = sbufReadU16(src);
         servoParamsMutable(i)->max = sbufReadU16(src);
         servoParamsMutable(i)->rneg = sbufReadU16(src);
         servoParamsMutable(i)->rpos = sbufReadU16(src);
-        servoParamsMutable(i)->rate = sbufReadU16(src);
         servoParamsMutable(i)->speed = sbufReadU16(src);
         servoParamsMutable(i)->flags = sbufReadU16(src);
         
@@ -3087,25 +3666,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 
     case MSP_SET_SERVO_CURVE:
         i = sbufReadU8(src);
-
-        // Same servo indexing/remap shape as MSP_SET_SERVO_CONFIGURATION above.
-        if (hasBusServosConfigured()) {
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-
-            if (i >= totalCount) {
-                return MSP_RESULT_ERROR;
-            }
-
-            if (i >= pwmServoCount) {
-                i = BUS_SERVO_OFFSET + (i - pwmServoCount);
-            }
-        } else {
-            if (i >= getServoCount()) {
-                return MSP_RESULT_ERROR;
-            }
-        }
-
         if (i >= MAX_SUPPORTED_SERVOS) {
             return MSP_RESULT_ERROR;
         }
@@ -3132,20 +3692,65 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (i >= MAX_SUPPORTED_SERVOS) {
             return MSP_RESULT_ERROR;
         }
-        setServoOverride(i, sbufReadU16(src));
+        {
+            // Optional U16 timeout ms (API 22.14): the override lapses unless re-sent.
+            const int16_t value = sbufReadU16(src);
+            if (sbufBytesRemaining(src) >= 2) {
+                setServoOverrideTimed(i, value, sbufReadU16(src));
+            } else {
+                setServoOverride(i, value);
+            }
+        }
         break;
 
     case MSP_SET_SERVO_OVERRIDE_ALL: {
-        // payload: U16 value (e.g. 0 => enable/center-focus, 2001 => disable)
-        if (dataSize != 2) {
+        // payload: U16 value (e.g. 0 => enable/center-focus, 2001 => disable),
+        // optional U16 timeout ms (API 22.14)
+        if (dataSize != 2 && dataSize != 4) {
             return MSP_RESULT_ERROR;
         }
         const uint16_t v = sbufReadU16(src);
+        const uint16_t timeoutMs = (dataSize == 4) ? sbufReadU16(src) : 0;
         for (int s = 0; s < MAX_SUPPORTED_SERVOS; s++) {
-            setServoOverride(s, v);
+            if (timeoutMs) {
+                setServoOverrideTimed(s, v, timeoutMs);
+            } else {
+                setServoOverride(s, v);
+            }
         }
         break;
     }
+
+    case MSP2_WING_SET_SERVO_PROBE: {
+        // U8 servo, S16 offset us from mid, U16 timeout ms (0 clears; otherwise clamped
+        // to 500-30000). The client re-sends it before the timeout to keep the servo there.
+        if (dataSize != 5) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t servo = sbufReadU8(src);
+        const int16_t offset = sbufReadU16(src);
+        if (!setServoProbe(servo, offset, sbufReadU16(src))) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
+
+#ifdef USE_SERVOS
+    case MSP2_WING_SET_SERVO_NAME: {
+        // U8 servo, then up to SERVO_NAME_LENGTH bytes of name (none clears it)
+        if (dataSize < 1 || dataSize > 1 + SERVO_NAME_LENGTH) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t servo = sbufReadU8(src);
+        char name[SERVO_NAME_LENGTH];
+        const uint8_t len = dataSize - 1;
+        sbufReadData(src, name, len);
+        if (!setServoName(servo, name, len)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
+#endif
 
     case MSP_SET_SERVO_CENTER:
         // payload: U8 idx + U16 mid  => 3 bytes
@@ -3170,6 +3775,15 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     case MSP_SET_RESET_CURR_PID:
         resetPidProfile(currentPidProfile);
         memset(attitudeLimitsMutable(getCurrentPidProfileIndex()), 0, sizeof(attitudeLimits_t));
+        resetFwSpaConfig(fwSpaConfigsMutable(getCurrentPidProfileIndex()));
+        resetLevelConfig(levelConfigsMutable(getCurrentPidProfileIndex()));
+        resetSnapRelaxConfig(snapRelaxConfigsMutable(getCurrentPidProfileIndex()));
+        resetPropHangConfig(propHangConfigsMutable(getCurrentPidProfileIndex()));
+        resetPidAxisConfig(pidAxisConfigsMutable(getCurrentPidProfileIndex()));
+        resetDampedLockConfig(dampedLockConfigsMutable(getCurrentPidProfileIndex()));
+        memset(stickRateConfigsMutable(getCurrentPidProfileIndex()), 0, sizeof(stickRateConfig_t));
+        pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_SENSOR_ALIGNMENT:
@@ -3252,7 +3866,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 
     case MSP_SET_PID_PROFILE:
         currentPidProfile->pid_mode = sbufReadU8(src);
-        currentPidProfile->iterm_decay_time = sbufReadU8(src);
+        currentPidProfile->iterm_decay_time[0] = sbufReadU8(src);
+        currentPidProfile->iterm_decay_time[1] = sbufReadU8(src);
+        currentPidProfile->iterm_decay_time[2] = sbufReadU8(src);
         currentPidProfile->iterm_decay_limit = sbufReadU8(src);
         currentPidProfile->error_limit[0] = sbufReadU8(src);
         currentPidProfile->error_limit[1] = sbufReadU8(src);
@@ -3263,15 +3879,17 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         currentPidProfile->dterm_cutoff[0] = sbufReadU8(src);
         currentPidProfile->dterm_cutoff[1] = sbufReadU8(src);
         currentPidProfile->dterm_cutoff[2] = sbufReadU8(src);
-        currentPidProfile->iterm_relax_type = sbufReadU8(src);
-        currentPidProfile->iterm_relax_cutoff[0] = sbufReadU8(src);
-        currentPidProfile->iterm_relax_cutoff[1] = sbufReadU8(src);
-        currentPidProfile->iterm_relax_cutoff[2] = sbufReadU8(src);
+        currentPidProfile->iterm_relax_level[0] = sbufReadU8(src);
+        currentPidProfile->iterm_relax_level[1] = sbufReadU8(src);
+        currentPidProfile->iterm_relax_level[2] = sbufReadU8(src);
+        currentPidProfile->iterm_relax[0] = sbufReadU8(src);
+        currentPidProfile->iterm_relax[1] = sbufReadU8(src);
+        currentPidProfile->iterm_relax[2] = sbufReadU8(src);
         /* Angle mode */
         currentPidProfile->angle.level_strength = sbufReadU8(src);
         currentPidProfile->angle.level_limit = sbufReadU8(src);
-        /* Horizon mode */
-        currentPidProfile->horizon.level_strength = sbufReadU8(src);
+        /* Reserved (was HORIZON level strength) */
+        sbufReadU8(src);
         /* Acro trainer */
         currentPidProfile->trainer.gain = sbufReadU8(src);
         currentPidProfile->trainer.angle_limit = sbufReadU8(src);
@@ -3288,20 +3906,18 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         }
         /* Fixed-wing throttle-based gain attenuation (gain + curve index) */
         if (sbufBytesRemaining(src) >= 2) {
-            currentPidProfile->fw_tpa_gain = sbufReadU8(src);
-            currentPidProfile->fw_tpa_curve = sbufReadU8(src);
+            currentPidProfile->fw_tpa_gain = constrain(sbufReadU8(src), 25, 200);
+            currentPidProfile->fw_tpa_curve = MIN(sbufReadU8(src), GAIN_CURVE_COUNT);
         }
         /* Master gain (per axis) */
         if (sbufBytesRemaining(src) >= 6) {
-            currentPidProfile->master_gain[PID_ROLL] = sbufReadU16(src);
-            currentPidProfile->master_gain[PID_PITCH] = sbufReadU16(src);
-            currentPidProfile->master_gain[PID_YAW] = sbufReadU16(src);
+            currentPidProfile->master_gain[PID_ROLL] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+            currentPidProfile->master_gain[PID_PITCH] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+            currentPidProfile->master_gain[PID_YAW] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
         }
-        /* Auto Hover */
+        /* Reserved (was Auto Hover gain, max angle, max rate) */
         if (sbufBytesRemaining(src) >= 4) {
-            currentPidProfile->autohover.gain = sbufReadU8(src);
-            currentPidProfile->autohover.max_angle = sbufReadU8(src);
-            currentPidProfile->autohover.max_rate = sbufReadU16(src);
+            sbufAdvance(src, 4);
         }
         /* Cross-axis relax */
         if (sbufBytesRemaining(src) >= 3) {
@@ -3322,15 +3938,13 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (sbufBytesRemaining(src) >= 2) {
             currentPidProfile->atthold.max_rate = sbufReadU16(src);
         }
-        /* Auto Hover roll deadband */
+        /* Reserved (was Auto Hover roll deadband) */
         if (sbufBytesRemaining(src) >= 1) {
-            currentPidProfile->autohover.roll_deadband = sbufReadU8(src);
+            sbufAdvance(src, 1);
         }
-        /* Auto Hover throttle assist */
+        /* Reserved (was Auto Hover throttle assist gain, max, trigger) */
         if (sbufBytesRemaining(src) >= 4) {
-            currentPidProfile->autohover.throttle_assist_gain = sbufReadU8(src);
-            currentPidProfile->autohover.throttle_assist_max = sbufReadU8(src);
-            currentPidProfile->autohover.throttle_assist_trigger_ms = sbufReadU16(src);
+            sbufAdvance(src, 4);
         }
         /* Older clients omit this extension and must not erase the axis limits. */
         if (sbufBytesRemaining(src) >= 4) {
@@ -3340,8 +3954,35 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             limits->trainer_roll = sbufReadU8(src);
             limits->trainer_pitch = sbufReadU8(src);
         }
+        /* API 22.10 extension; older clients omit it and leave SPA untouched. */
+        if (sbufBytesRemaining(src) >= 4) {
+            fwSpaConfig_t *spa = fwSpaConfigsMutable(getCurrentPidProfileIndex());
+            spa->gain = constrain(sbufReadU8(src), 25, 200);
+            spa->curve = MIN(sbufReadU8(src), GAIN_CURVE_COUNT);
+            spa->speed_max = constrain(sbufReadU16(src), FW_SPA_SPEED_MAX_MIN, FW_SPA_SPEED_MAX_MAX);
+        }
+        /* API 22.13 extension; older clients omit it and leave the level damping untouched. */
+        if (sbufBytesRemaining(src) >= 1) {
+            levelConfigsMutable(getCurrentPidProfileIndex())->damping = MIN(sbufReadU8(src), LEVEL_DAMPING_MAX);
+        }
+        /* Snap relax extension; older clients omit it and leave snap relax untouched. */
+        if (sbufBytesRemaining(src) >= 6) {
+            snapRelaxConfig_t *snap = snapRelaxConfigsMutable(getCurrentPidProfileIndex());
+            snap->strength = MIN(sbufReadU8(src), 100);
+            snap->threshold = constrain(sbufReadU8(src), SNAP_RELAX_THRESHOLD_MIN, 100);
+            snap->window = MIN(sbufReadU16(src), SNAP_RELAX_TIME_MAX);
+            snap->hold = MIN(sbufReadU16(src), SNAP_RELAX_TIME_MAX);
+        }
+        /* Prop-hang relax extension; older clients omit it and leave prop-hang relax untouched. */
+        if (sbufBytesRemaining(src) >= 4) {
+            propHangConfig_t *hang = propHangConfigsMutable(getCurrentPidProfileIndex());
+            hang->strength = MIN(sbufReadU8(src), 100);
+            hang->angle = constrain(sbufReadU8(src), PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX);
+            hang->fade = MIN(sbufReadU16(src), PROP_HANG_FADE_MAX);
+        }
         /* Load new values */
         pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
         break;
 
     case MSP_SET_SENSOR_CONFIG:
@@ -3403,6 +4044,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         {
             const uint8_t len = escGetParamBufferLength();
             if (len == 0)
+                return MSP_RESULT_ERROR;
+
+            if (sbufBytesRemaining(src) < len)
                 return MSP_RESULT_ERROR;
 
             sbufReadData(src, escGetParamUpdBuffer(), len);
@@ -3561,13 +4205,18 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP2_WING_SET_BOARD_MOUNT_TRIM:
+        if (dataSize < 3 * sizeof(int16_t)) {
+            return MSP_RESULT_ERROR;
+        }
         boardAlignmentMutable()->mountTrim.roll = sbufReadS16(src);
         boardAlignmentMutable()->mountTrim.pitch = sbufReadS16(src);
         boardAlignmentMutable()->mountTrim.yaw = sbufReadS16(src);
         break;
 
     case MSP2_WING_SET_TV_PID_CONFIG:
-        if (dataSize != PID_ITEM_COUNT * 5 * sizeof(uint16_t) + 3 * sizeof(uint16_t) + 3 + PID_AXIS_COUNT * 6
+        // PIDFB, master gains, iterm_decay_limit, eight per-axis U8 arrays,
+        // hold gain/deadband and hold max rate: 65 bytes
+        if (dataSize != PID_ITEM_COUNT * 5 * sizeof(uint16_t) + 3 * sizeof(uint16_t) + 1 + PID_AXIS_COUNT * 8
                          + 2 * sizeof(uint8_t) + sizeof(uint16_t)) {
             return MSP_RESULT_ERROR;
         }
@@ -3578,17 +4227,18 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             currentTvPidProfile->pid[i].F = sbufReadU16(src);
             currentTvPidProfile->pid[i].B = sbufReadU16(src);
         }
-        currentTvPidProfile->master_gain[PID_ROLL] = sbufReadU16(src);
-        currentTvPidProfile->master_gain[PID_PITCH] = sbufReadU16(src);
-        currentTvPidProfile->master_gain[PID_YAW] = sbufReadU16(src);
-        currentTvPidProfile->iterm_decay_time = sbufReadU8(src);
+        currentTvPidProfile->master_gain[PID_ROLL] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+        currentTvPidProfile->master_gain[PID_PITCH] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+        currentTvPidProfile->master_gain[PID_YAW] = constrain(sbufReadU16(src), MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+        for (int i = 0; i < PID_AXIS_COUNT; i++) {
+            currentTvPidProfile->iterm_decay_time[i] = sbufReadU8(src);
+        }
         currentTvPidProfile->iterm_decay_limit = sbufReadU8(src);
-        currentTvPidProfile->iterm_relax_type = sbufReadU8(src);
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
             currentTvPidProfile->iterm_relax_level[i] = sbufReadU8(src);
         }
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
-            currentTvPidProfile->iterm_relax_cutoff[i] = sbufReadU8(src);
+            currentTvPidProfile->iterm_relax[i] = sbufReadU8(src);
         }
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
             currentTvPidProfile->error_limit[i] = sbufReadU8(src);
@@ -3605,6 +4255,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         currentTvPidProfile->hold.gain = sbufReadU8(src);
         currentTvPidProfile->hold.deadband = sbufReadU8(src);
         currentTvPidProfile->hold.max_rate = sbufReadU16(src);
+        for (int i = 0; i < PID_AXIS_COUNT; i++) {
+            currentTvPidProfile->gain_curve[i] = sbufReadU8(src);
+        }
         tvPidLoadProfile(currentTvPidProfile);
         tvHoldInit(currentTvPidProfile);
         break;
@@ -3618,9 +4271,13 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP2_WING_COPY_TV_PID_PROFILE: {
+        if (dataSize < 2) {
+            return MSP_RESULT_ERROR;
+        }
         const uint8_t dstTvProfileIndex = sbufReadU8(src);
         const uint8_t srcTvProfileIndex = sbufReadU8(src);
-        if (dstTvProfileIndex < PID_PROFILE_COUNT && srcTvProfileIndex < PID_PROFILE_COUNT) {
+        if (dstTvProfileIndex < PID_PROFILE_COUNT && srcTvProfileIndex < PID_PROFILE_COUNT &&
+            dstTvProfileIndex != srcTvProfileIndex) {
             memcpy(tvPidProfilesMutable(dstTvProfileIndex), tvPidProfiles(srcTvProfileIndex), sizeof(tvPidProfile_t));
             if (!ARMING_FLAG(ARMED) && dstTvProfileIndex == getCurrentTvProfileIndex()) {
                 changeTvProfile(dstTvProfileIndex);
@@ -3629,25 +4286,57 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
     }
 
-    case MSP_SET_MIXER_CONFIG:
-        mixerConfigMutable()->model_type = sbufReadU8(src);
-        busServoConfigMutable()->cloneFromPwm = sbufReadU8(src);
+    case MSP_SET_MIXER_CONFIG: {
+        // Every field is read and checked before any is applied, so a
+        // request that is refused changes nothing.
+        const uint8_t modelType = sbufReadU8(src);
+        sbufReadU8(src); // was bus_servo_clone_pwm
         // API 22.5: optional SBUS and F.Bus output channel counts. Takes
         // effect on the next frame.
+        bool hasChannels = false;
+        uint8_t sbusSetting = 0;
+        uint8_t fbusSetting = 0;
         if (sbufBytesRemaining(src) >= 2) {
-            const uint8_t sbusSetting = busOutChannelSetting(sbufReadU8(src));
-            const uint8_t fbusSetting = busOutChannelSetting(sbufReadU8(src));
+            hasChannels = true;
+            sbusSetting = busOutChannelSetting(sbufReadU8(src));
+            fbusSetting = busOutChannelSetting(sbufReadU8(src));
             if (sbusSetting > BUS_OUT_CHANNELS_16 || fbusSetting >= BUS_OUT_CHANNELS_COUNT) {
                 return MSP_RESULT_ERROR;
             }
+        }
+#ifdef USE_SERVOS
+        // API 22.16: optional PWM servo update rate. Used from the next boot.
+        bool hasPwmRate = false;
+        uint16_t pwmRate = 0;
+        if (sbufBytesRemaining(src) >= 2) {
+            hasPwmRate = true;
+            pwmRate = sbufReadU16(src);
+            if (pwmRate < SERVO_RATE_MIN || pwmRate > SERVO_RATE_MAX) {
+                return MSP_RESULT_ERROR;
+            }
+        }
+#endif
+
+        mixerConfigMutable()->model_type = modelType;
+        if (hasChannels) {
 #ifdef USE_SBUS_OUTPUT
             sbusOutConfigMutable()->channels = sbusSetting;
 #endif
 #ifdef USE_FBUS_MASTER
             fbusMasterConfigMutable()->channels = fbusSetting;
 #endif
+#ifdef USE_SERVOS
+            // So the servo lists read back next already hold the new count
+            servoUpdateCount();
+#endif
         }
+#ifdef USE_SERVOS
+        if (hasPwmRate) {
+            servoConfigMutable()->pwmRate = pwmRate;
+        }
+#endif
         break;
+    }
 
     case MSP_SET_MIXER_INPUT:
         i = sbufReadU8(src);
@@ -3660,21 +4349,40 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP_SET_MIXER_RULE:
+        // payload: U8 idx plus the 14-byte rule. The rule is applied live,
+        // so refuse a short payload rather than read past the end of it.
+        if (dataSize < 15) {
+            return MSP_RESULT_ERROR;
+        }
         i = sbufReadU8(src);
         if (i >= MIXER_RULE_COUNT) {
             return MSP_RESULT_ERROR;
         }
-        mixerRulesMutable(i)->oper = sbufReadU8(src);
-        mixerRulesMutable(i)->input = sbufReadU8(src);
-        mixerRulesMutable(i)->output = sbufReadU8(src);
-        mixerRulesMutable(i)->offset = sbufReadU16(src);
-        mixerRulesMutable(i)->weight = sbufReadU16(src);
-        mixerRulesMutable(i)->weightNeg = sbufReadU16(src);
-        mixerRulesMutable(i)->speed = sbufReadU16(src);
-        mixerRulesMutable(i)->curve = sbufReadU8(src);
-        mixerRulesMutable(i)->condition = sbufReadU8(src);
-        mixerRulesMutable(i)->role = sbufReadU8(src);
+        {
+            // mixerUpdateRules() indexes mixer.input[] / mixer.output[] with
+            // these on every loop, and validateAndFixMixerConfig() only runs
+            // at boot, so reject anything out of range here (as the CLI does).
+            mixerRule_t rule;
+            rule.oper = sbufReadU8(src);
+            rule.input = sbufReadU8(src);
+            rule.output = sbufReadU8(src);
+            rule.offset = sbufReadU16(src);
+            rule.weight = sbufReadU16(src);
+            rule.weightNeg = sbufReadU16(src);
+            rule.speed = sbufReadU16(src);
+            rule.curve = sbufReadU8(src);
+            rule.condition = sbufReadU8(src);
+            rule.role = sbufReadU8(src);
+            if (rule.oper >= MIXER_OP_COUNT ||
+                rule.input >= MIXER_INPUT_COUNT ||
+                rule.output >= MIXER_OUTPUT_COUNT ||
+                rule.role >= MIXER_RULE_ROLE_COUNT) {
+                return MSP_RESULT_ERROR;
+            }
+            *mixerRulesMutable(i) = rule;
+        }
         mixerCaptureRuleSign(i);
+        mixerUpdateMapping();
         break;
 
     case MSP_SET_MIXER_CURVE:
@@ -3715,9 +4423,12 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             }
             gainCurvesMutable(i)->count = pointCount;
         }
+        // Clamp to the documented ranges (pg/pid.h): x is |deflection| * 1000 and
+        // y a percent multiplier up to 500. An unchecked y up to 65535 meant a
+        // 655x gain on every axis using the curve.
         for (int p = 0; p < GAIN_CURVE_POINTS; p++) {
-            gainCurvesMutable(i)->points[p].x = sbufReadU16(src);
-            gainCurvesMutable(i)->points[p].y = sbufReadU16(src);
+            gainCurvesMutable(i)->points[p].x = MIN(sbufReadU16(src), 1000);
+            gainCurvesMutable(i)->points[p].y = MIN(sbufReadU16(src), 500);
         }
         break;
 
@@ -3739,8 +4450,49 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (i >= MIXER_INPUT_COUNT) {
             return MSP_RESULT_ERROR;
         }
-        mixerSetOverride(i, sbufReadU16(src));
+        {
+            // Optional U16 timeout ms (API 22.14): the override lapses unless re-sent.
+            const int16_t value = sbufReadU16(src);
+            if (sbufBytesRemaining(src) >= 2) {
+                mixerSetOverrideTimed(i, value, sbufReadU16(src));
+            } else {
+                mixerSetOverride(i, value);
+            }
+        }
         break;
+
+    case MSP2_WING_SET_MODE_OVERRIDE: {
+        // U16 timeout ms (clamped to 500-30000), U8 count, count x U8 permanent box id.
+        // Replaces the whole override; timeout 0 clears it. Count 0 holds the setup state with
+        // no mode forced (a setup tool is in charge, arming is blocked). The client re-sends
+        // it before the timeout to keep it. Refused while armed or for a mode that cannot be
+        // forced.
+        if (sbufBytesRemaining(src) < 3) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint16_t timeoutMs = sbufReadU16(src);
+        const uint8_t count = sbufReadU8(src);
+        if (count > MODE_OVERRIDE_MAX_COUNT || sbufBytesRemaining(src) != count) {
+            return MSP_RESULT_ERROR;
+        }
+        if (timeoutMs == 0) {
+            clearModeOverride();
+            break;
+        }
+        boxBitmask_t mask;
+        memset(&mask, 0, sizeof(mask));
+        for (int n = 0; n < count; n++) {
+            const box_t *box = findBoxByPermanentId(sbufReadU8(src));
+            if (!box) {
+                return MSP_RESULT_ERROR;
+            }
+            bitArraySet(&mask, box->boxId);
+        }
+        if (!setModeOverride(&mask, timeoutMs)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
 
     case MSP_SET_RX_CONFIG:
         // Make sure ELRS commands don't confuse us
@@ -3783,6 +4535,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP2_WING_SET_GPS_NAV_CONFIG:
+        if (dataSize < 12) {
+            return MSP_RESULT_ERROR;
+        }
         gpsNavConfigMutable()->loiterRadiusM = sbufReadU16(src);
         gpsNavConfigMutable()->loiterDirection = sbufReadU8(src);
         gpsNavConfigMutable()->rthAltitudeM = sbufReadU16(src);
@@ -4033,7 +4788,7 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
                 newParams.maxAngle = sbufReadU16(src);
 
                 // Compare with cache and write only differences
-                if (!fbusXactCompareAndWriteParams(phyID, FBUS_SERVO_DATA_BASE + params.appIdOffset, &newParams)) {
+                if (!fbusXactCompareAndWriteParams(phyID, &newParams)) {
                     return MSP_RESULT_ERROR;
                 }
             } else {
@@ -4112,6 +4867,30 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     }
     return MSP_RESULT_ACK;
 }
+
+#ifdef USE_FBUS_MUX_FPGA
+// Reads U8 channel count, then count x U8 mode (fbusMuxMode_e), as the rest of the
+// payload. The count must match the build's, and DShot is refused on channels
+// without a DShot bridge.
+static bool mspReadFbusMuxModes(sbuf_t *src, uint8_t *modes)
+{
+    if (sbufBytesRemaining(src) < 1) {
+        return false;
+    }
+    const uint8_t count = sbufReadU8(src);
+    if (count != FBUS_MUX_FPGA_CHANNELS || sbufBytesRemaining(src) != count) {
+        return false;
+    }
+    for (int ch = 0; ch < FBUS_MUX_FPGA_CHANNELS; ch++) {
+        modes[ch] = sbufReadU8(src);
+        if (modes[ch] >= FBUS_MUX_MODE_COUNT ||
+            (modes[ch] == FBUS_MUX_MODE_DSHOT && !(fbusMuxFpgaDshotChannelMask & (1 << ch)))) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 
 static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, sbuf_t *src, mspPostProcessFnPtr *mspPostProcessFn)
 {
@@ -4200,6 +4979,9 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
 #endif
 
     case MSP2_WING_SET_GOVERNOR_CONFIG:
+        if (dataSize < 14) {
+            return MSP_RESULT_ERROR;
+        }
         governorConfigMutable()->governor_mode = sbufReadU8(src);
         governorConfigMutable()->governor_rpm = sbufReadU16(src);
         governorConfigMutable()->governor_gain = sbufReadU16(src);
@@ -4211,14 +4993,71 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         governorConfigMutable()->governor_rpm_max = sbufReadU16(src);
         break;
 
+#ifdef USE_TUNE_ADVISOR
+    case MSP2_WING_TUNE_ADVISOR_CLEAR:
+        tuneAdvisorReset();
+        break;
+#endif
+
+#ifdef USE_SERVOS
+    case MSP2_WING_SET_TRIM_CAPTURE:
+        // U8 action: 1 save (a ground save, as the TRIM CAPTURE switch disarmed: the sticks
+        // have to stay still for 1 s; the result is in MSP2_WING_TRIM_CAPTURE and the System
+        // Status telemetry), 2 clear the saved trim. Disarmed only; an error when refused.
+        if (sbufBytesRemaining(src) < 1) {
+            return MSP_RESULT_ERROR;
+        }
+        switch (sbufReadU8(src)) {
+            case 1:
+                if (!trimCaptureRequestSave(micros())) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            case 2:
+                if (!trimCaptureClearSaved()) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            default:
+                return MSP_RESULT_ERROR;
+        }
+        break;
+#endif
+
 #if defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER)
     case MSP2_WING_CLEAR_FBUS_SENSORS:
         fbusSensorClearObserved();
         break;
 
     case MSP2_WING_SET_FBUS_MASTER_CONFIG:
+        if (dataSize < FBUS_MASTER_MAX_FORWARDED_SENSORS) {
+            return MSP_RESULT_ERROR;
+        }
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             fbusMasterConfigMutable()->forwardedSensors[i] = sbufReadU8(src);
+        }
+        // Port wiring, from payload version 2. A client that only knows the
+        // forwarding slots leaves it alone. A change is applied at once when
+        // the port can be reopened (fbusMasterApplyWiring()), and at the next
+        // boot otherwise.
+        if (sbufBytesRemaining(src) >= 2) {
+            const uint8_t pinSwap = sbufReadU8(src) ? 1 : 0;
+            const uint8_t inverted = sbufReadU8(src) ? 1 : 0;
+            // Not while a wiring trial runs: it owns these two settings, and
+            // a value written under it would be reported as the wiring it
+            // tested.
+#ifdef USE_FBUS_MASTER
+            const bool trialRunning = fbusMasterTrialIsRunning();
+#else
+            const bool trialRunning = false;
+#endif
+            if (!trialRunning && (pinSwap != fbusMasterConfig()->pinSwap || inverted != fbusMasterConfig()->inverted)) {
+                fbusMasterConfigMutable()->pinSwap = pinSwap;
+                fbusMasterConfigMutable()->inverted = inverted;
+#ifdef USE_FBUS_MASTER
+                fbusMasterApplyWiring();
+#endif
+            }
         }
         // Forwarding buffers are only loaded from config at boot -- reload
         // them now so the change is live immediately, without a reboot.
@@ -4226,13 +5065,176 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
 #endif
 
+    case MSP2_WING_SET_BASE_MODE_CONFIG: {
+        // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
+        // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
+        // with the DAMPED lock (version 5), 14 with rate_mode or 20 with damped_stick_rate
+        // too; what is left out keeps its value. Throws are clamped where they are used, the axis
+        // settings on load (pidLoadProfile()).
+        // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
+        // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
+        if ((dataSize != 9 && dataSize != 13 && dataSize != 14 && dataSize != 20) || ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+        throwConfig_t *throws = throwConfigsMutable(getCurrentControlRateProfileIndex());
+        pidAxisConfig_t *axisConfig = pidAxisConfigsMutable(getCurrentPidProfileIndex());
+        for (int i = 0; i < 3; i++)
+            throws->stick_throw[i] = constrain(sbufReadU8(src), STICK_THROW_MIN, STICK_THROW_MAX);
+        for (int i = 0; i < 3; i++)
+            axisConfig->gyro_authority[i] = constrain(sbufReadU8(src), GYRO_AUTHORITY_MIN, 100);
+        for (int i = 0; i < 3; i++)
+            axisConfig->iterm_stick_limit[i] = MIN(sbufReadU8(src), 100);
+        if (dataSize >= 13) {
+            dampedLockConfig_t *lock = dampedLockConfigsMutable(getCurrentPidProfileIndex());
+            lock->strength = MIN(sbufReadU8(src), DAMPED_LOCK_MAX);
+            lock->leak_time = MAX(sbufReadU8(src), DAMPED_LOCK_LEAK_TIME_MIN);
+            lock->deadband = MIN(sbufReadU8(src), 100);
+            lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
+        }
+        if (dataSize >= 14) {
+            const uint8_t rateAxes = sbufReadU8(src);
+            for (int i = 0; i < 3; i++)
+                axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
+        }
+        if (dataSize >= 20) {
+            stickRateConfig_t *stickRate = stickRateConfigsMutable(getCurrentPidProfileIndex());
+            for (int i = 0; i < 3; i++)
+                stickRate->rate[i] = MIN(sbufReadU16(src), DAMPED_STICK_RATE_MAX);
+        }
+        pidLoadProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
+        break;
+    }
+
+#ifdef USE_SRXL2_ESC
+    case MSP2_WING_SET_SRXL2_ESC_CONFIG: {
+        // Same fields as MSP2_WING_SRXL2_ESC_CONFIG without the version byte.
+        // Out-of-range values are repaired by validateAndFixSrxl2escConfig()
+        // and the driver (an invalid motor 2 channel reads as off).
+        // Exact length, so a GET-format payload (leading version byte) is refused.
+        if (dataSize != 4) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint16_t throttleRateHz = sbufReadU16(src);
+        srxl2escConfigMutable()->throttle_rate_hz = throttleRateHz;
+        srxl2escConfigMutable()->telem_interval_frames = sbufReadU8(src);
+        srxl2escConfigMutable()->motor2_channel = sbufReadU8(src);
+#if defined(USE_MOTOR)
+        // The driver follows the motor PWM rate, not throttle_rate_hz, and adopts a
+        // change at runtime (capped at 250 Hz while the ESC is active), so the
+        // requested rate goes there too. Only with an SRXL2 ESC: on the other
+        // protocols the motor PWM rate is their own.
+        if (isMotorProtocolSrxl2() && throttleRateHz != 0) {
+            motorConfigMutable()->dev.motorPwmRate = constrain(throttleRateHz, 50, 2000);
+        }
+#endif
+        break;
+    }
+#endif
+
+    case MSP2_WING_SET_REVERSE_FLIGHT_CONFIG: {
+        // The settings part of MSP2_WING_REVERSE_FLIGHT_CONFIG, version byte included. Not while
+        // armed: switching the throttle mode in flight would move the motor's zero point. The
+        // settings take effect with the EEPROM write that follows (activateConfig()), the motor
+        // control modes after a reboot (motor driver init). esc_neutral applies at once: the
+        // motor driver reads it on every write, so the ESC sees the new pulse while disarmed
+        // (the Configurator's neutral slider relies on that).
+        if (dataSize != 21 || sbufReadU8(src) != 1 || ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+        reverseFlightConfig_t *cfg = reverseFlightConfigMutable();
+        cfg->throttle_mode = MIN(sbufReadU8(src), THROTTLE_MODE_COUNT - 1);
+        cfg->throttle_deadband = MIN(sbufReadU8(src), THROTTLE_DEADBAND_MAX);
+        cfg->throttle_reverse_hysteresis = MIN(sbufReadU8(src), THROTTLE_REVERSE_HYSTERESIS_MAX);
+        cfg->throttle_reverse_limit = constrain(sbufReadU8(src), THROTTLE_REVERSE_LIMIT_MIN, 100);
+        cfg->reverse_motor_time = constrain(sbufReadU16(src), REVERSE_MOTOR_TIME_MIN, REVERSE_MOTOR_TIME_MAX);
+        cfg->reverse_time_constant = constrain(sbufReadU16(src), REVERSE_TIME_CONSTANT_MIN, REVERSE_TIME_CONSTANT_MAX);
+        cfg->reverse_fade = constrain(sbufReadU8(src), REVERSE_FADE_MIN, REVERSE_FADE_MAX);
+        cfg->reverse_motor_dwell = MIN(sbufReadU8(src), 250);
+        cfg->reverse_vario_crossover = MIN(sbufReadU16(src), REVERSE_VARIO_CROSSOVER_MAX);
+        cfg->reverse_vario_fade = constrain(sbufReadU8(src), REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX);
+        for (int axis = 0; axis < 3; axis++) {
+            cfg->reverse_gyro[axis] = MIN(sbufReadU8(src), REVERSE_GYRO_COUNT - 1);
+        }
+        reverseFlightConfigSetStickAxes(cfg, sbufReadU8(src) & REVERSE_AXES_MASK);
+        cfg->esc_neutral = MIN(sbufReadU16(src), ESC_NEUTRAL_MAX);
+        const uint8_t bidirMask = sbufReadU8(src);
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            motorConfigMutable()->dev.motorControlMode[i] =
+                (bidirMask & BIT(i)) ? MOTOR_CONTROL_BIDIR : MOTOR_CONTROL_UNIDIR;
+        }
+        break;
+    }
+
+#ifdef USE_FBUS_MUX_FPGA
+    case MSP2_WING_SET_FBUS_MUX_CONFIG: {
+        // U8 version, U8 channel count, then count x U8 mode (fbusMuxMode_e). The FPGA
+        // is configured at boot, so the modes apply after save and reboot.
+        if (sbufBytesRemaining(src) < 1) {
+            return MSP_RESULT_ERROR;
+        }
+        sbufReadU8(src); // payload version, unused for now
+        uint8_t modes[FBUS_MUX_FPGA_CHANNELS];
+        if (!mspReadFbusMuxModes(src, modes)) {
+            return MSP_RESULT_ERROR;
+        }
+        memcpy(fbusMuxFpgaConfigMutable()->mode, modes, sizeof(modes));
+        break;
+    }
+
+    case MSP2_WING_SET_FBUS_MUX_OVERRIDE: {
+        // U16 timeout ms, U8 channel count, then count x U8 mode. Applies the modes at
+        // once without saving them, e.g. FBUS on one output at a time to give XACT servos
+        // their Physical IDs. The client re-sends it before the timeout (clamped to
+        // 500-30000 ms) to keep it; timeout 0 ends it, with or without modes. Blocks
+        // arming while held. Refused while armed, without a configured FPGA or if the
+        // FPGA does not confirm the modes (also the saved ones when ending it).
+        if (sbufBytesRemaining(src) < 2) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint16_t timeoutMs = sbufReadU16(src);
+        if (timeoutMs == 0) {
+            if (!fbusMuxFpgaClearOverride()) {
+                return MSP_RESULT_ERROR;
+            }
+            break;
+        }
+        uint8_t modes[FBUS_MUX_FPGA_CHANNELS];
+        if (!mspReadFbusMuxModes(src, modes) || !fbusMuxFpgaSetOverride(modes, timeoutMs)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
+#endif
+
 #ifdef USE_RX_INPUT_BACKUP
     case MSP2_WING_SET_RX_INPUT_BACKUP_CONFIG:
-        sbufReadU8(src); // payload version, unused for now
-        rxInputBackupConfigMutable()->provider = sbufReadU8(src);
-        rxInputBackupConfigMutable()->inverted = sbufReadU8(src);
-        rxInputBackupConfigMutable()->halfDuplex = sbufReadU8(src);
-        rxInputBackupConfigMutable()->pinSwap = sbufReadU8(src);
+        // Version 1 payload (5 bytes) sets backup port 0 only and leaves the
+        // others alone. Version 2 appends `portCount` and four bytes per further
+        // port, mirroring MSP2_WING_RX_INPUT_BACKUP_CONFIG.
+        if (dataSize < 5) {
+            return MSP_RESULT_ERROR;
+        }
+        sbufReadU8(src); // payload version - the shape below is length-driven
+        for (uint8_t port = 0; port < RX_INPUT_BACKUP_COUNT; port++) {
+            if (port > 0 && sbufBytesRemaining(src) < 4) {
+                break;
+            }
+            rxInputBackupPortConfig_t *cfg = &rxInputBackupConfigMutable()->port[port];
+            cfg->provider = sbufReadU8(src);
+            cfg->inverted = sbufReadU8(src);
+            cfg->halfDuplex = sbufReadU8(src);
+            cfg->pinSwap = sbufReadU8(src);
+            if (port == 0) {
+                if (sbufBytesRemaining(src) < 1) {
+                    break;
+                }
+                const uint8_t portCount = sbufReadU8(src);
+                if (portCount < 2) {
+                    break;
+                }
+            }
+        }
         // Unlike MSP2_WING_SET_FBUS_MASTER_CONFIG above, there's no live-reload
         // here - rxInputBackupInit() only (re-)opens the port at boot, so this
         // needs the same save-and-reboot flow every other serial-port function/

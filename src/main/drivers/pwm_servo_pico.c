@@ -21,119 +21,102 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <math.h>
 #include <string.h>
 
 #include "platform.h"
 
 #if defined(PICO) && defined(USE_SERVOS)
 
-#include "drivers/pwm_servo_pico.h"
-
-#include "common/maths.h"
 #include "drivers/io.h"
 #include "drivers/io_impl.h"
+#include "drivers/pwm_servo_pico.h"
+#include "drivers/pwm_slice_pico.h"
 #include "drivers/resource.h"
 
-#include "flight/servos.h"
 #include "pg/servos.h"
 
+#include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 
 #include "platform/pwm.h"
 
-// Same clamp used by pwm_motor_pico.c's standard-PWM path: maximum practical
-// TOP/compare value, safely inside the 16-bit PWM counter regardless of the
-// configured wrap for a given servo's rate.
-#define TOPMAX (0xfffe)
+static picoPwmOutput_t picoPwmServos[MAX_SUPPORTED_PWM_SERVOS];
+static picoPwmTiming_t servoTiming;     // every servo runs at the one servo_pwm_rate
 
-static picoPwmOutput_t picoPwmServos[MAX_SUPPORTED_SERVOS];
-// Ticks-per-microsecond at each servo's own PWM slice clock, used to convert
-// a microsecond pulse width (servoSetOutput()'s 'pos') into a compare level.
-// Equivalent to servoResolution[] in the STM32 timerChannel_t path.
-static float servoTicksPerUs[MAX_SUPPORTED_SERVOS];
-
-uint8_t picoServoDevInit(const ioTag_t *ioTags)
+uint8_t picoServoDevInit(const ioTag_t *ioTags, uint32_t rateHz)
 {
     memset(picoPwmServos, 0, sizeof(picoPwmServos));
-    memset(servoTicksPerUs, 0, sizeof(servoTicksPerUs));
+
+    servoTiming = picoPwmTimingForRate(clock_get_hz(clk_sys), rateHz);
 
     uint8_t index;
-    for (index = 0; index < MAX_SUPPORTED_SERVOS && ioTags[index]; index++) {
-        const ioTag_t tag = ioTags[index];
-        const IO_t io = IOGetByTag(tag);
+    for (index = 0; index < MAX_SUPPORTED_PWM_SERVOS && ioTags[index]; index++) {
+        const IO_t io = IOGetByTag(ioTags[index]);
         if (!io) {
             break;
         }
 
-        const uint8_t pin = IO_PINBYTAG(tag);
-        const uint16_t slice = pwm_gpio_to_slice_num(pin);
-        const uint16_t channel = pwm_gpio_to_channel(pin);
+        const uint8_t pin = IO_PINBYTAG(ioTags[index]);
+        const uint8_t slice = pwm_gpio_to_slice_num(pin);
+        const uint8_t channel = pwm_gpio_to_channel(pin);
+
+        const picoPwmClaim_e claim = picoPwmSliceClaim(slice, PICO_PWM_CHANNEL(channel), servoTiming.clkdiv, servoTiming.wrap);
+        if (claim == PICO_PWM_CLAIM_REFUSED) {
+            break;
+        }
 
         IOInit(io, OWNER_SERVO, RESOURCE_INDEX(index));
 
+        // pwm_init() clears both compare levels of the slice, so it only runs
+        // for the first servo on it, and before the level is set
+        if (claim == PICO_PWM_CLAIM_FIRST) {
+            pwm_config config = pwm_get_default_config();
+            pwm_config_set_clkdiv_int(&config, servoTiming.clkdiv);
+            pwm_config_set_wrap(&config, servoTiming.wrap);
+            pwm_init(slice, &config, true);
+        }
+
         picoPwmServos[index].slice = slice;
         picoPwmServos[index].channel = channel;
-
-        bool sliceAlreadyUsed = false;
-        for (int i = 0; i < index; i++) {
-            if (picoPwmServos[i].slice == slice) {
-                sliceAlreadyUsed = true;
-                break;
-            }
-        }
-        picoPwmServos[index].sliceHead = !sliceAlreadyUsed;
-
-        // PWM Frequency = clock / (clkdiv * (wrap + 1)); use the smallest
-        // clkdiv that still fits a full period into the 16-bit wrap
-        // register, then let wrap take up the remaining resolution (same
-        // approach as pwm_motor_pico.c's standard-PWM path).
-        const unsigned pwmRateHz = constrain(servoParams(index)->rate, SERVO_RATE_MIN, SERVO_RATE_MAX);
-        const uint32_t clock = SystemCoreClock; // PICO PWM clock is the CPU clock.
-        const float ticksPerPeriod = (float)clock / (float)pwmRateHz;
-
-        uint32_t clkdiv = (uint32_t)ceilf(ticksPerPeriod / 0xffff);
-        clkdiv = constrain(clkdiv, 1, 255);
-
-        const uint32_t hz = clock / clkdiv; // counter tick rate after the divider
-        const int32_t period = lrintf(ticksPerPeriod / (float)clkdiv);
-        const int32_t wrap = constrain(period - 1, 0, TOPMAX);
-
-        pwm_config config = pwm_get_default_config();
-        pwm_config_set_clkdiv_int(&config, clkdiv);
-        pwm_config_set_wrap(&config, wrap);
-        gpio_set_function(pin, GPIO_FUNC_PWM);
-
-        servoTicksPerUs[index] = (float)hz / 1e6f;
-
-        // Start at the configured center pulse so the servo doesn't jump on
-        // the first real update.
-        const uint32_t initialLevel = constrain(lrintf(servoParams(index)->mid * servoTicksPerUs[index]), 0, TOPMAX);
-        pwm_set_chan_level(slice, channel, initialLevel);
-        pwm_init(slice, &config, true);
-
+        picoPwmServos[index].sliceHead = (claim == PICO_PWM_CLAIM_FIRST);
         picoPwmServos[index].initialised = true;
+
+        // Hold the center until the first update
+        picoServoWrite(index, servoParams(index)->mid);
+        gpio_set_function(pin, GPIO_FUNC_PWM);
     }
 
     return index;
 }
 
-void picoServoWrite(uint8_t index, float pos)
+uint8_t picoServoGetTimerGroup(uint8_t index)
 {
-    if (index >= MAX_SUPPORTED_SERVOS || !picoPwmServos[index].initialised) {
+    for (uint8_t i = 0; i < index && i < MAX_SUPPORTED_PWM_SERVOS; i++) {
+        if (picoPwmServos[i].initialised && picoPwmServos[i].slice == picoPwmServos[index].slice) {
+            return i;
+        }
+    }
+    return index;
+}
+
+void picoServoWrite(uint8_t index, float pulseUs)
+{
+    // Called for every logical servo, including those that only go out on a bus
+    if (index >= MAX_SUPPORTED_PWM_SERVOS || !picoPwmServos[index].initialised) {
         return;
     }
 
-    const uint32_t level = constrain(lrintf(pos * servoTicksPerUs[index]), 0, TOPMAX);
-    pwm_set_chan_level(picoPwmServos[index].slice, picoPwmServos[index].channel, level);
+    // Latched at the next wrap, so a running pulse is never cut short
+    pwm_set_chan_level(picoPwmServos[index].slice, picoPwmServos[index].channel, picoPwmPulseLevel(&servoTiming, pulseUs));
 }
 
 void picoServoShutdown(void)
 {
-    for (int index = 0; index < MAX_SUPPORTED_SERVOS; index++) {
+    for (int index = 0; index < MAX_SUPPORTED_PWM_SERVOS; index++) {
         if (picoPwmServos[index].initialised) {
             pwm_set_chan_level(picoPwmServos[index].slice, picoPwmServos[index].channel, 0);
+            picoPwmServos[index].initialised = false;
         }
     }
 }

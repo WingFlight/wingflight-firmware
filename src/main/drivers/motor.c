@@ -232,7 +232,17 @@ void motorDevInit(const motorDevConfig_t *motorDevConfig, uint8_t motorCount)
     motorProtocolEnabled = checkMotorProtocolEnabled(motorDevConfig);
     motorProtocolDshot   = checkMotorProtocolDshot(motorDevConfig);
 
-    if (motorProtocolEnabled) {
+    // The SRXL2 ESC takes its throttle over the serial port and reads the
+    // mixer output directly, so it drives no MOTOR pins: any that are
+    // assigned are left alone, and there is nothing that could have failed.
+    bool needsOutputs = motorProtocolEnabled;
+#ifdef USE_SRXL2_ESC
+    if (motorDevConfig->motorPwmProtocol == PWM_TYPE_SRXL2) {
+        needsOutputs = false;
+    }
+#endif
+
+    if (needsOutputs) {
 #ifdef USE_DSHOT
         if (motorProtocolDshot) {
 #ifdef USE_DSHOT_BITBANG

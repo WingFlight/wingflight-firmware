@@ -40,46 +40,46 @@
 #include "fc/core.h"
 #include "fc/rc.h"
 #include "fc/rc_controls.h"
+#include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 
 #include "flight/imu.h"
 #include "flight/gps_rescue.h"
 #include "flight/gps_nav.h"
+#include "flight/pid.h"
 
 #include "sensors/acceleration.h"
 #include "sensors/gyro.h"
 
 #include "leveling.h"
 
+// Bench check (see levelingBenchCheck()): tilt that gives the full response, and the least
+// surface travel F gives at that tilt.
+#define LEVEL_BENCH_FULL_ANGLE      20.0f
+#define LEVEL_BENCH_MIN_THROW       1.0f
+// Yaw has no attitude to level to: the bench check turns the yaw rate into a swing angle,
+// which fades over this time so the rudder recentres and gyro drift cannot build up.
+#define LEVEL_BENCH_YAW_FADE_TIME   3.0f
+
 typedef struct {
     float Gain;
+    float Damping;
     float AngleLimit[2];
+    float Target[2];
+    bool Engaged[2];
+    float BenchYaw;
 } level_t;
 
-typedef struct {
-    float Gain;
-    float Transition;
-    float CutoffDegrees;
-    float FactorRatio;
-    uint8_t TiltExpertMode;
-} horizon_t;
-
 static FAST_DATA_ZERO_INIT level_t level;
-static FAST_DATA_ZERO_INIT horizon_t horizon;
 
 
 INIT_CODE void levelingInit(const pidProfile_t *pidProfile)
 {
     level.Gain = pidProfile->angle.level_strength / 10.0f;
+    level.Damping = levelConfigs(getCurrentPidProfileIndex())->damping / 100.0f;
     const attitudeLimits_t *limits = attitudeLimits(getCurrentPidProfileIndex());
     level.AngleLimit[FD_ROLL] = attitudeLimitDegrees(limits->angle_roll, pidProfile->angle.level_limit, FD_ROLL);
     level.AngleLimit[FD_PITCH] = attitudeLimitDegrees(limits->angle_pitch, pidProfile->angle.level_limit, FD_PITCH);
-
-    horizon.Gain = pidProfile->horizon.level_strength / 10.0f;
-    horizon.Transition = pidProfile->horizon.transition;
-    horizon.TiltExpertMode = pidProfile->horizon.tilt_expert_mode;
-    horizon.CutoffDegrees = (175 - pidProfile->horizon.tilt_effect) * 1.8f;
-    horizon.FactorRatio = (100 - pidProfile->horizon.tilt_effect) * 0.01f;
 }
 
 int get_ADJUSTMENT_ANGLE_LEVEL_GAIN(void)
@@ -91,17 +91,6 @@ void set_ADJUSTMENT_ANGLE_LEVEL_GAIN(int value)
 {
     currentPidProfile->angle.level_strength = value;
     level.Gain = value / 10.0f;
-}
-
-int get_ADJUSTMENT_HORIZON_LEVEL_GAIN(void)
-{
-    return currentPidProfile->horizon.level_strength;
-}
-
-void set_ADJUSTMENT_HORIZON_LEVEL_GAIN(int value)
-{
-    currentPidProfile->horizon.level_strength = value;
-    horizon.Gain = value / 10.0f;
 }
 
 // calculate the stick deflection while applying level mode expo
@@ -117,108 +106,91 @@ static inline float getLevelModeDeflection(uint8_t axis)
     return deflection;
 }
 
-static float calcLevelErrorAngle(int axis)
+static float calcLevelTargetAngle(int axis)
 {
-    const rollAndPitchTrims_t *angleTrim = &accelerometerConfig()->accelerometerTrims;
     const float angleLimit = level.AngleLimit[axis];
     float angle = angleLimit * getLevelModeDeflection(axis);
 
-#ifdef USE_GPS_RESCUE
-    angle += gpsRescueAngle[axis] / 100.0f; // ANGLE IS IN CENTIDEGREES
-#endif
 #ifdef USE_GPS_NAV
     angle += navAngle[axis] / 100.0f; // ANGLE IS IN CENTIDEGREES
 #endif
-    angle = constrainf(angle, -angleLimit, angleLimit);
 
-    float currentAngle = ((attitude.raw[axis] - angleTrim->raw[axis]) / 10.0f);
-
-    if (isUpsidedown() && FLIGHT_MODE(HORIZON_MODE)) {
-        switch (axis) {
-            case FD_PITCH:
-                currentAngle = -currentAngle;
-                break;
-            case FD_ROLL:
-                currentAngle -= SIGN(currentAngle) * 180;
-                break;
-        }
-    }
-
-    float error = angle - currentAngle;
-
-    return error;
+    return constrainf(angle, -angleLimit, angleLimit);
 }
 
-// calculates strength of horizon leveling; 0 = none, 1.0 = most leveling
-static float calcHorizonLevelStrength(void)
+// True while a setup wizard holds ANGLE on through the mode override (bench only: the
+// override cannot be set, and does not survive, while armed).
+bool levelingBenchCheck(void)
 {
-    // start with 1.0 at center stick, 0.0 at max stick deflection:
-    float horizonLevelStrength = 1.0f - fmaxf(fabsf(getLevelModeDeflection(FD_ROLL)), fabsf(getLevelModeDeflection(FD_PITCH)));
+    return isModeOverrideForcing(BOXANGLE);
+}
 
-    // 0 at level, 90 at vertical, 180 at inverted (degrees):
-    const float currentInclination = fmaxf(abs(attitude.values.roll), abs(attitude.values.pitch)) / 10.0f;
-
-    // horizonTiltExpertMode:  0 = leveling always active when sticks centered,
-    //                         1 = leveling can be totally off when inverted
-    if (horizon.TiltExpertMode) {
-        if (horizon.Transition > 0 && horizon.CutoffDegrees > 0) {
-            // if d_level > 0 and horizonTiltEffect < 175
-            // horizonCutoffDegrees: 0 to 125 => 270 to 90 (represents where leveling goes to zero)
-            // inclinationLevelRatio (0.0 to 1.0) is smaller (less leveling)
-            //  for larger inclinations; 0.0 at horizonCutoffDegrees value:
-            const float inclinationLevelRatio = constrainf((horizon.CutoffDegrees-currentInclination) / horizon.CutoffDegrees, 0, 1);
-            // apply configured horizon sensitivity:
-            // when stick is near center (horizonLevelStrength ~= 1.0)
-            //  H_sensitivity value has little effect,
-            // when stick is deflected (horizonLevelStrength near 0.0)
-            //  H_sensitivity value has more effect:
-            horizonLevelStrength = (horizonLevelStrength - 1) * 100 / horizon.Transition + 1;
-            // apply inclination ratio, which may lower leveling
-            //  to zero regardless of stick position:
-            horizonLevelStrength *= inclinationLevelRatio;
-        }
-        else  {
-            // d_level=0 or horizon_tilt_effect>=175 means no leveling
-            horizonLevelStrength = 0;
-        }
-    }
-    else { // horizon_tilt_expert_mode = 0 (leveling always active when sticks centered)
-        float sensitFact;
-        if (horizon.FactorRatio < 1.0f) { // if horizonTiltEffect > 0
-            // horizonFactorRatio: 1.0 to 0.0 (larger means more leveling)
-            // inclinationLevelRatio (0.0 to 1.0) is smaller (less leveling)
-            //  for larger inclinations, goes to 1.0 at inclination==level:
-            const float inclinationLevelRatio = (180 - currentInclination) / 180 * (1.0f - horizon.FactorRatio) + horizon.FactorRatio;
-            // apply ratio to configured horizon sensitivity:
-            sensitFact = horizon.Transition * inclinationLevelRatio;
-        } else { // horizonTiltEffect=0 for "old" functionality
-            sensitFact = horizon.Transition;
-        }
-        // zero means no leveling
-        if (sensitFact <= 0) {
-            horizonLevelStrength = 0;
-        } else {
-            // when stick is near center (horizonLevelStrength ~= 1.0)
-            //  sensitFact value has little effect,
-            // when stick is deflected (horizonLevelStrength near 0.0)
-            //  sensitFact value has more effect:
-            horizonLevelStrength = ((horizonLevelStrength - 1) * (100 / sensitFact)) + 1;
-        }
-    }
-
-    return constrainf(horizonLevelStrength, 0, 1);
+void angleModeReset(void)
+{
+    level.Engaged[FD_ROLL] = false;
+    level.Engaged[FD_PITCH] = false;
+    level.BenchYaw = 0;
 }
 
 float angleModeApply(int axis, float pidSetpoint)
 {
     if (axis == FD_ROLL || axis == FD_PITCH)
     {
-        float errorAngle = calcLevelErrorAngle(axis);
+        const rollAndPitchTrims_t *angleTrim = &accelerometerConfig()->accelerometerTrims;
+        const float currentAngle = (attitude.raw[axis] - angleTrim->raw[axis]) / 10.0f;
 
-        if (!isAirborne())
-            errorAngle *= 0.25f;
+        // The rate profile's full-stick rate caps both how fast the target moves and the rate
+        // command, so ANGLE never asks for more than the pilot's acro rates.
+        const float maxRate = fabsf(applyRatesCurve(axis, 1.0f));
 
-        pidSetpoint = errorAngle * level.Gain;
+        // Start from the current attitude and slew toward the stick target, so engaging
+        // far from level ramps the command in over about 1/Gain seconds instead of
+        // stepping it.
+        if (!level.Engaged[axis]) {
+            level.Target[axis] = currentAngle;
+            level.Engaged[axis] = true;
+        }
+        const float step = maxRate * pidGetDT();
+        level.Target[axis] += constrainf(calcLevelTargetAngle(axis) - level.Target[axis], -step, step);
+
+        float errorAngle = level.Target[axis] - currentAngle;
+
+        if (levelingBenchCheck()) {
+            // ANGLE forced by the mode override: a setup wizard is asking the pilot to tilt
+            // the model by hand and watch the surfaces push back. The flight response is
+            // too small to see (quartered on the ground, and scaled by a tune that may be
+            // gentle), so map the tilt straight to surface travel instead:
+            // LEVEL_BENCH_FULL_ANGLE of tilt gives at least LEVEL_BENCH_MIN_THROW from F,
+            // whatever the level strength, rates or F are set to.
+            const float kf = pidGetFeedforward(axis, 1.0f);
+            const float benchRate = (kf > 0) ? fmaxf(maxRate, LEVEL_BENCH_MIN_THROW / kf) : maxRate;
+
+            pidSetpoint = constrainf(errorAngle / LEVEL_BENCH_FULL_ANGLE, -1.0f, 1.0f) * benchRate;
+        }
+        else {
+            if (!isAirborne())
+                errorAngle *= 0.25f;
+
+            // Rate damping goes through the rate PID's F term, so it scales with the airframe's tune.
+            pidSetpoint = errorAngle * level.Gain - gyro.gyroADCf[axis] * level.Damping;
+            pidSetpoint = constrainf(pidSetpoint, -maxRate, maxRate);
+        }
+    }
+    else if (axis == FD_YAW && levelingBenchCheck()) {
+        // The gyro check on yaw. The rate response alone is over as soon as the model stops
+        // turning and is too small to see, so add up how far the nose has been swung and
+        // push back against that, like the tilt above: LEVEL_BENCH_FULL_ANGLE of swing
+        // gives at least LEVEL_BENCH_MIN_THROW from F. The swing fades, so the rudder
+        // returns to center a few seconds after the model stops.
+        const float dT = pidGetDT();
+        const float maxRate = fabsf(applyRatesCurve(axis, 1.0f));
+        const float kf = pidGetFeedforward(axis, 1.0f);
+        const float benchRate = (kf > 0) ? fmaxf(maxRate, LEVEL_BENCH_MIN_THROW / kf) : maxRate;
+
+        level.BenchYaw += gyro.gyroADCf[axis] * dT - level.BenchYaw * dT / LEVEL_BENCH_YAW_FADE_TIME;
+        level.BenchYaw = constrainf(level.BenchYaw, -LEVEL_BENCH_FULL_ANGLE, LEVEL_BENCH_FULL_ANGLE);
+
+        pidSetpoint -= level.BenchYaw / LEVEL_BENCH_FULL_ANGLE * benchRate;
     }
 #ifdef USE_GPS_NAV
     else if (axis == FD_YAW && FLIGHT_MODE(LOITER_MODE | RTH_MODE)) {
@@ -227,21 +199,6 @@ float angleModeApply(int axis, float pidSetpoint)
         pidSetpoint += navTurnCoordinationYawRate();
     }
 #endif
-
-    return pidSetpoint;
-}
-
-float horizonModeApply(int axis, float pidSetpoint)
-{
-    if (axis == FD_ROLL || axis == FD_PITCH)
-    {
-        float errorAngle = calcLevelErrorAngle(axis);
-
-        if (!isAirborne())
-            errorAngle *= 0.25f;
-
-        pidSetpoint += errorAngle * horizon.Gain * calcHorizonLevelStrength();
-    }
 
     return pidSetpoint;
 }

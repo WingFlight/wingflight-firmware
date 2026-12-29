@@ -62,6 +62,8 @@
 #include "flight/failsafe.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
+#include "flight/damped_lock.h"
+#include "fc/rc_adjustments.h"
 #include "flight/tv_pid.h"
 #include "flight/imu.h"
 #include "flight/rpm_filter.h"
@@ -75,6 +77,7 @@
 #include "pg/blackbox.h"
 #include "pg/gps_nav.h"
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 #include "pg/rx.h"
 
 #include "rx/rx.h"
@@ -211,7 +214,7 @@ static const blackboxDeltaFieldDefinition_t blackboxMainFields[] =
     {"axisB",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(BOOST)},
     {"axisB",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(BOOST)},
 
-    /* Thrust Vector's independent PID loop (FEATURE_THRUST_VECTOR) */
+    /* Thrust Vector's independent PID loop, when a mixer rule uses it */
     {"tvAxisP",     0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(THRUST_VECTOR)},
     {"tvAxisP",     1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(THRUST_VECTOR)},
     {"tvAxisP",     2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(THRUST_VECTOR)},
@@ -304,6 +307,21 @@ static const blackboxDeltaFieldDefinition_t blackboxMainFields[] =
     {"servo",       6, UNSIGNED, .Ipredict = PREDICT(1500),    .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB),  CONDITION(SERVO_7)},
     {"servo",       7, UNSIGNED, .Ipredict = PREDICT(1500),    .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB),  CONDITION(SERVO_8)},
 
+    {"lockU",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockU",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockU",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockErr",     2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockAuth",    2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockK",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(TAG2_3S32),  CONDITION(LOCK)},
+    {"lockFlags",  -1, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB),  .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(LOCK)},
+    {"lockStr",    -1, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB),  .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(LOCK)},
+
     {"debug",       0, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
     {"debug",       1, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
     {"debug",       2, SIGNED,   .Ipredict = PREDICT(0),       .Iencode = ENCODING(SIGNED_VB),    .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB),  CONDITION(DEBUG)},
@@ -338,7 +356,7 @@ static const blackboxSimpleFieldDefinition_t blackboxGpsHFields[] = {
 static const blackboxSimpleFieldDefinition_t blackboxSlowFields[] = {
     {"flightModeFlags",       -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)},
     // rcModeActivationMask (see loadSlowState()) is a boxBitmask_t -- wider than one uint32_t once
-    // CHECKBOX_ITEM_COUNT (currently 42) passes 32 boxes, which BOXAUTOHOVER and several others
+    // CHECKBOX_ITEM_COUNT (currently 42) passes 32 boxes, which BOXMANUAL and several others
     // already do. This second word carries boxId 32-63 so those modes are actually recoverable
     // from the log instead of silently vanishing.
     {"flightModeFlags2",      -1, UNSIGNED, PREDICT(0),      ENCODING(UNSIGNED_VB)},
@@ -372,6 +390,19 @@ typedef enum BlackboxState {
     BLACKBOX_STATE_ERASED
 } BlackboxState;
 
+
+// The log has fields for the first eight servos (the SERVO_1-SERVO_8 conditions)
+#define BLACKBOX_SERVO_COUNT 8
+
+// Servos logged, fixed for the length of a log: the count in use can change
+// while running (a bus output's channel count), and the frames must keep
+// matching the fields the log header declared.
+static uint8_t blackboxLoggedServoCount;
+
+static uint8_t blackboxServoCount(void)
+{
+    return blackboxLoggedServoCount;
+}
 
 typedef struct blackboxMainState_s {
     uint32_t time;
@@ -438,8 +469,9 @@ typedef struct blackboxMainState_s {
     uint16_t motor2speed;
 
     int16_t motor[MAX_SUPPORTED_MOTORS];
-    int16_t servo[MAX_SUPPORTED_SERVOS];
+    int16_t servo[BLACKBOX_SERVO_COUNT];
 
+    dampedLockLog_t lock;
     int32_t debug[DEBUG_VALUE_COUNT];
 
 } blackboxMainState_t;
@@ -469,7 +501,7 @@ static bool blackboxStarted = false;
 
 static uint32_t blackboxLastArmingBeep = 0;
 // Same 32-bit-vs-boxBitmask_t truncation this file's slowHistory.flightModeFlags used to have (see
-// loadSlowState()) -- boxId >= 32 (BOXAUTOHOVER etc.) never trips the FLIGHT_LOG_EVENT_FLIGHTMODE
+// loadSlowState()) -- boxId >= 32 (BOXMANUAL etc.) never trips the FLIGHT_LOG_EVENT_FLIGHTMODE
 // change event below. Left as-is rather than widened alongside the slow frame fix: unlike that
 // generic, self-describing S-frame field, this "E" event's wire format is a hardcoded 2-VB layout
 // in the log viewer's parser, so widening it here would desync event-frame parsing for any log
@@ -497,10 +529,10 @@ STATIC_ASSERT((sizeof(blackboxConditionCache) * 8) >= FLIGHT_LOG_FIELD_CONDITION
 
 static uint32_t blackboxIteration;
 
-static uint32_t blackboxPInterval = 0;
-static uint32_t blackboxIInterval = 0;
-static uint32_t blackboxSInterval = 0;
-static uint32_t blackboxGInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxPInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxIInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxSInterval = 0;
+STATIC_UNIT_TESTED uint32_t blackboxGInterval = 0;
 
 static uint32_t blackboxSlowFrameSkipCounter;
 static uint32_t blackboxGPSHomeFrameSkipCounter;
@@ -574,8 +606,11 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
              currentPidProfile->pid[PID_ROLL].B > 0 ||
              currentPidProfile->pid[PID_YAW].B > 0);
 
+    // Taken at log start with the rest of the condition cache, so the field set stays fixed for
+    // the whole log even if the mixer rules are edited while it runs.
     case CONDITION(THRUST_VECTOR):
-        return isFieldEnabled(FIELD_SELECT(PID)) && featureIsEnabled(FEATURE_THRUST_VECTOR);
+        return isFieldEnabled(FIELD_SELECT(PID)) &&
+            (tvPidAxisDriven(PID_ROLL) || tvPidAxisDriven(PID_PITCH) || tvPidAxisDriven(PID_YAW));
 
     case CONDITION(ATTITUDE):
         return isFieldEnabled(FIELD_SELECT(ATTITUDE));
@@ -612,6 +647,8 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
         return isFieldEnabled(FIELD_SELECT(TEMP));
     case CONDITION(TESC):
         return featureIsEnabled(FEATURE_ESC_SENSOR) && (isFieldEnabled(FIELD_SELECT(TEMP)) || isFieldEnabled(FIELD_SELECT(ESC)));
+    case CONDITION(TBEC):
+        return featureIsEnabled(FEATURE_ESC_SENSOR) && (isFieldEnabled(FIELD_SELECT(TEMP)) || isFieldEnabled(FIELD_SELECT(BEC)));
     case CONDITION(TESC2):
         return featureIsEnabled(FEATURE_ESC_SENSOR) && isFieldEnabled(FIELD_SELECT(ESC2));
 
@@ -632,21 +669,21 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
         return (getMotorCount() >= 4) && isFieldEnabled(FIELD_SELECT(MOTOR));
 
     case CONDITION(SERVO_1):
-        return (getServoCount() >= 1) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 1) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_2):
-        return (getServoCount() >= 2) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 2) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_3):
-        return (getServoCount() >= 3) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 3) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_4):
-        return (getServoCount() >= 4) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 4) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_5):
-        return (getServoCount() >= 5) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 5) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_6):
-        return (getServoCount() >= 6) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 6) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_7):
-        return (getServoCount() >= 7) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 7) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_8):
-        return (getServoCount() >= 8) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount() >= 8) && isFieldEnabled(FIELD_SELECT(SERVO));
 
     case CONDITION(RSSI):
         return isRssiConfigured() && isFieldEnabled(FIELD_SELECT(RSSI));
@@ -662,6 +699,9 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
 
     case CONDITION(VBUS):
         return adcIsEnabled(ADC_VBUS) && isFieldEnabled(FIELD_SELECT(VBUS));
+
+    case CONDITION(LOCK):
+        return isFieldEnabled(FIELD_SELECT(LOCK));
 
     case CONDITION(DEBUG):
         return (debugMode != DEBUG_NONE);
@@ -679,6 +719,8 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
 
 static void blackboxBuildConditionCache(void)
 {
+    blackboxLoggedServoCount = MIN(getServoCount(), BLACKBOX_SERVO_COUNT);
+
     blackboxConditionCache = 0;
     for (int index = 0; index <  FLIGHT_LOG_FIELD_CONDITION_COUNT; index++) {
         if (testBlackboxConditionUncached(index)) {
@@ -731,7 +773,7 @@ static void writeIntraframe(void)
     blackboxMainState_t *blackboxCurrent = blackboxHistory[0];
 
     const int motorCount = getMotorCount();
-    const int servoCount = getServoCount();
+    const int servoCount = blackboxServoCount();
 
     blackboxWrite('I');
 
@@ -865,6 +907,15 @@ static void writeIntraframe(void)
         }
     }
 
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.surface, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.error, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.authority, XYZ_AXIS_COUNT);
+        blackboxWriteSignedVBArray(blackboxCurrent->lock.letGo, XYZ_AXIS_COUNT);
+        blackboxWriteUnsignedVB(blackboxCurrent->lock.flags);
+        blackboxWriteUnsignedVB(blackboxCurrent->lock.strength);
+    }
+
     if (testBlackboxCondition(CONDITION(DEBUG))) {
         blackboxWriteSignedVBArray(blackboxCurrent->debug, DEBUG_VALUE_COUNT);
     }
@@ -907,7 +958,7 @@ static void writeInterframe(void)
     blackboxMainState_t *blackboxPrev = blackboxHistory[1];
 
     const int motorCount = getMotorCount();
-    const int servoCount = getServoCount();
+    const int servoCount = blackboxServoCount();
 
     int32_t deltas[8];
 
@@ -1083,6 +1134,19 @@ static void writeInterframe(void)
         blackboxWriteMainStateArrayUsingAveragePredictor(offsetof(blackboxMainState_t, servo), servoCount);
     }
 
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        CALC_DELTAS(deltas, blackboxCurrent->lock.surface, blackboxPrev->lock.surface, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.error, blackboxPrev->lock.error, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.authority, blackboxPrev->lock.authority, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        CALC_DELTAS(deltas, blackboxCurrent->lock.letGo, blackboxPrev->lock.letGo, XYZ_AXIS_COUNT);
+        blackboxWriteTag2_3S32(deltas);
+        blackboxWriteSignedVB(blackboxCurrent->lock.flags - blackboxPrev->lock.flags);
+        blackboxWriteSignedVB(blackboxCurrent->lock.strength - blackboxPrev->lock.strength);
+    }
+
     if (testBlackboxCondition(CONDITION(DEBUG))) {
         CALC_DELTAS(deltas, blackboxCurrent->debug, blackboxPrev->debug, DEBUG_VALUE_COUNT);
         blackboxWriteSignedVBArray(deltas, DEBUG_VALUE_COUNT);
@@ -1124,7 +1188,7 @@ static void loadSlowState(blackboxSlowState_t *slow)
 {
     // rcModeActivationMask is a boxBitmask_t, i.e. bits[(CHECKBOX_ITEM_COUNT + 31) / 32] uint32_t
     // words -- currently 2 words (CHECKBOX_ITEM_COUNT=42), not 1. A memcpy sized to
-    // slow->flightModeFlags alone silently dropped every boxId >= 32 (BOXAUTOHOVER among them);
+    // slow->flightModeFlags alone silently dropped every boxId >= 32 (BOXMANUAL among them);
     // assign both words explicitly instead so a future memcpy-by-sizeof mistake can't reintroduce
     // that silently. The assert catches the case where CHECKBOX_ITEM_COUNT grows past 64 boxes and
     // a third word would be needed.
@@ -1446,8 +1510,12 @@ static void loadMainState(timeUs_t currentTimeUs)
         blackboxCurrent->motor[i] = getMotorOutput(i);
     }
 
-    for (int i = 0; i < getServoCount(); i++) {
+    for (int i = 0; i < blackboxServoCount(); i++) {
         blackboxCurrent->servo[i] = getServoOutput(i);
+    }
+
+    if (testBlackboxCondition(CONDITION(LOCK))) {
+        dampedLockGetLog(&blackboxCurrent->lock);
     }
 
     for (int i = 0; i < DEBUG_VALUE_COUNT; i++) {
@@ -1575,6 +1643,19 @@ static bool sendFieldDefinition(char mainFrameChar, char deltaFrameChar, const v
     return xmitState.headerIndex < headerCount;
 }
 
+#ifndef UNIT_TEST   // only used by the header writer, which unit tests leave out
+// One-based receiver channel, 0 when there is no continuous lock knob.
+static int lockKnobChannel(void)
+{
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        const adjustmentRange_t *range = adjustmentRanges(i);
+        if (range->function == ADJUSTMENT_DAMPED_LOCK && !range->adjStep && isAuxChannelValid(range->adjChannel)) {
+            return CONTROL_CHANNEL_COUNT + range->adjChannel + 1;
+        }
+    }
+    return 0;
+}
+
 // Buf must be at least FORMATTED_DATE_TIME_BUFSIZE
 static char *blackboxGetStartDateTime(char *buf)
 {
@@ -1593,6 +1674,7 @@ static char *blackboxGetStartDateTime(char *buf)
 
 
 static char header_buffer[128];
+#endif
 
 #define BLACKBOX_PRINT_HEADER_LINE(name, format, ...) \
     case __COUNTER__: { \
@@ -1616,6 +1698,24 @@ static char header_buffer[128];
         { __VA_ARGS__ } \
         break; \
     }
+
+#ifndef UNIT_TEST   // part of the header writer, like header_buffer
+// "gain_curve_<n>": point count, then x,y for every point slot (unused slots
+// included, so the line always has 1 + 2 * GAIN_CURVE_POINTS values).
+static void blackboxPrintGainCurveHeader(int index)
+{
+    const gainCurve_t *curve = gainCurves(index);
+    char name[16];
+    char *ptr = header_buffer;
+
+    tfp_sprintf(name, "gain_curve_%d", index + 1);
+    ptr += tfp_sprintf(ptr, "%d", curve->count);
+    for (int i = 0; i < GAIN_CURVE_POINTS; i++) {
+        ptr += tfp_sprintf(ptr, ",%d,%d", curve->points[i].x, curve->points[i].y);
+    }
+    blackboxPrintHeaderLine(name, header_buffer);
+}
+#endif
 
 /**
  * Transmit a portion of the system information headers. Call the first time with xmitState.headerIndex == 0. Returns
@@ -1678,7 +1778,7 @@ static bool blackboxWriteSysinfo(void)
 
         BLACKBOX_PRINT_HEADER_ARRAY("rc_rates", "%d", 3,                    currentControlRateProfile->rcRates);
         BLACKBOX_PRINT_HEADER_ARRAY("rc_expo", "%d", 3,                     currentControlRateProfile->rcExpo);
-        BLACKBOX_PRINT_HEADER_ARRAY("rates", "%d", 3,                       currentControlRateProfile->sRates);
+        BLACKBOX_PRINT_HEADER_ARRAY("throw", "%d", 3,                       throwConfigs(getCurrentControlRateProfileIndex())->stick_throw);
         BLACKBOX_PRINT_HEADER_ARRAY("response_time", "%d", 3,               currentControlRateProfile->response_time);
         BLACKBOX_PRINT_HEADER_ARRAY("accel_limit", "%d", 3,                 currentControlRateProfile->accel_limit);
 
@@ -1697,10 +1797,55 @@ static bool blackboxWriteSysinfo(void)
                                                                             currentPidProfile->pid[PID_YAW].D,
                                                                             currentPidProfile->pid[PID_YAW].F,
                                                                             currentPidProfile->pid[PID_YAW].B);
-        BLACKBOX_PRINT_HEADER_LINE("levelPID", "%d,%d,%d,%d",               currentPidProfile->angle.level_strength,
-                                                                            currentPidProfile->angle.level_limit,
-                                                                            currentPidProfile->horizon.level_strength,
-                                                                            currentPidProfile->horizon.transition);
+        BLACKBOX_PRINT_HEADER_LINE("levelPID", "%d,%d",                    currentPidProfile->angle.level_strength,
+                                                                            currentPidProfile->angle.level_limit);
+        BLACKBOX_PRINT_HEADER_LINE("level_damping", "%d",                  levelConfigs(getCurrentPidProfileIndex())->damping);
+        BLACKBOX_PRINT_HEADER_LINE("snap_relax", "%d,%d,%d,%d",            snapRelaxConfigs(getCurrentPidProfileIndex())->strength,
+                                                                            snapRelaxConfigs(getCurrentPidProfileIndex())->threshold,
+                                                                            snapRelaxConfigs(getCurrentPidProfileIndex())->window,
+                                                                            snapRelaxConfigs(getCurrentPidProfileIndex())->hold);
+        BLACKBOX_PRINT_HEADER_LINE("prop_hang", "%d,%d,%d",                propHangConfigs(getCurrentPidProfileIndex())->strength,
+                                                                            propHangConfigs(getCurrentPidProfileIndex())->angle,
+                                                                            propHangConfigs(getCurrentPidProfileIndex())->fade);
+        BLACKBOX_PRINT_HEADER_LINE("iterm_stick_limit", "%d,%d,%d",        pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->iterm_stick_limit[2]);
+        BLACKBOX_PRINT_HEADER_LINE("damped_lock", "%d,%d,%d,%d,%d",           dampedLockConfigs(getCurrentPidProfileIndex())->strength,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->leak_time,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->deadband,
+                                                                            dampedLockConfigs(getCurrentPidProfileIndex())->relax_time,
+                                                                            lockKnobChannel());
+        BLACKBOX_PRINT_HEADER_LINE("damped_stick_rate", "%d,%d,%d",        stickRateConfigs(getCurrentPidProfileIndex())->rate[0],
+                                                                            stickRateConfigs(getCurrentPidProfileIndex())->rate[1],
+                                                                            stickRateConfigs(getCurrentPidProfileIndex())->rate[2]);
+        BLACKBOX_PRINT_HEADER_LINE("gyro_authority", "%d,%d,%d",           pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->gyro_authority[2]);
+        BLACKBOX_PRINT_HEADER_LINE("rate_mode", "%d,%d,%d",                pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[0],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[1],
+                                                                            pidAxisConfigs(getCurrentPidProfileIndex())->rate_mode[2]);
+        // mode, deadband, hysteresis, reverse limit, motor time, time constant, a fixed 100 (was a surface gain), fade, dwell,
+        // axes following the thrust (bit 0 roll, 1 pitch, 2 yaw; the old coupled axes), vario crossover,
+        // vario fade, then the gyro mode of roll, pitch and yaw (0 motion, 1 thrust, 2 none) and the
+        // axes whose stick reverses (bit 0 roll, 1 pitch, 2 yaw), then esc_neutral (us, 0 = middle)
+        BLACKBOX_PRINT_HEADER_LINE("reverse_flight", "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                                                                            reverseFlightConfig()->throttle_mode,
+                                                                            reverseFlightConfig()->throttle_deadband,
+                                                                            reverseFlightConfig()->throttle_reverse_hysteresis,
+                                                                            reverseFlightConfig()->throttle_reverse_limit,
+                                                                            reverseFlightConfig()->reverse_motor_time,
+                                                                            reverseFlightConfig()->reverse_time_constant,
+                                                                            100,
+                                                                            reverseFlightConfig()->reverse_fade,
+                                                                            reverseFlightConfig()->reverse_motor_dwell,
+                                                                            reverseFlightConfigThrustAxes(reverseFlightConfig()),
+                                                                            reverseFlightConfig()->reverse_vario_crossover,
+                                                                            reverseFlightConfig()->reverse_vario_fade,
+                                                                            reverseFlightConfig()->reverse_gyro[0],
+                                                                            reverseFlightConfig()->reverse_gyro[1],
+                                                                            reverseFlightConfig()->reverse_gyro[2],
+                                                                            reverseFlightConfigStickAxes(reverseFlightConfig()),
+                                                                            reverseFlightConfig()->esc_neutral);
         BLACKBOX_PRINT_HEADER_LINE("rollBW", "%d,%d,%d",                    currentPidProfile->gyro_cutoff[PID_ROLL],
                                                                             currentPidProfile->dterm_cutoff[PID_ROLL],
                                                                             currentPidProfile->bterm_cutoff[PID_ROLL]);
@@ -1710,13 +1855,47 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("yawBW", "%d,%d,%d",                     currentPidProfile->gyro_cutoff[PID_YAW],
                                                                             currentPidProfile->dterm_cutoff[PID_YAW],
                                                                             currentPidProfile->bterm_cutoff[PID_YAW]);
-        BLACKBOX_PRINT_HEADER_LINE("iterm_relax_type", "%d",                currentPidProfile->iterm_relax_type);
-        BLACKBOX_PRINT_HEADER_ARRAY("iterm_relax_cutoff", "%d", 3,          currentPidProfile->iterm_relax_cutoff);
+        BLACKBOX_PRINT_HEADER_ARRAY("iterm_relax_level", "%d", 3,           currentPidProfile->iterm_relax_level);
+        BLACKBOX_PRINT_HEADER_ARRAY("iterm_relax", "%d", 3,                 currentPidProfile->iterm_relax);
         BLACKBOX_PRINT_HEADER_ARRAY("error_limit", "%d", 3,                 currentPidProfile->error_limit);
-        BLACKBOX_PRINT_HEADER_LINE("iterm_decay", "%d,%d",                  currentPidProfile->iterm_decay_time,
+        BLACKBOX_PRINT_HEADER_LINE("iterm_decay", "%d,%d,%d,%d",            currentPidProfile->iterm_decay_time[PID_ROLL],
+                                                                            currentPidProfile->iterm_decay_time[PID_PITCH],
+                                                                            currentPidProfile->iterm_decay_time[PID_YAW],
                                                                             currentPidProfile->iterm_decay_limit);
         BLACKBOX_PRINT_HEADER_LINE("fw_tpa", "%d,%d",                       currentPidProfile->fw_tpa_gain,
                                                                             currentPidProfile->fw_tpa_curve);
+        BLACKBOX_PRINT_HEADER_LINE("fw_spa", "%d,%d,%d",                    fwSpaConfigs(getCurrentPidProfileIndex())->gain,
+                                                                            fwSpaConfigs(getCurrentPidProfileIndex())->curve,
+                                                                            fwSpaConfigs(getCurrentPidProfileIndex())->speed_max);
+        BLACKBOX_PRINT_HEADER_ARRAY("master_gain", "%d", 3,                 currentPidProfile->master_gain);
+        BLACKBOX_PRINT_HEADER_ARRAY("gain_curve", "%d", 3,                  currentPidProfile->gain_curve);
+        BLACKBOX_PRINT_HEADER_LINE("tvRollPID", "%d,%d,%d,%d,%d",           currentTvPidProfile->pid[PID_ROLL].P,
+                                                                            currentTvPidProfile->pid[PID_ROLL].I,
+                                                                            currentTvPidProfile->pid[PID_ROLL].D,
+                                                                            currentTvPidProfile->pid[PID_ROLL].F,
+                                                                            currentTvPidProfile->pid[PID_ROLL].B);
+        BLACKBOX_PRINT_HEADER_LINE("tvPitchPID", "%d,%d,%d,%d,%d",          currentTvPidProfile->pid[PID_PITCH].P,
+                                                                            currentTvPidProfile->pid[PID_PITCH].I,
+                                                                            currentTvPidProfile->pid[PID_PITCH].D,
+                                                                            currentTvPidProfile->pid[PID_PITCH].F,
+                                                                            currentTvPidProfile->pid[PID_PITCH].B);
+        BLACKBOX_PRINT_HEADER_LINE("tvYawPID", "%d,%d,%d,%d,%d",            currentTvPidProfile->pid[PID_YAW].P,
+                                                                            currentTvPidProfile->pid[PID_YAW].I,
+                                                                            currentTvPidProfile->pid[PID_YAW].D,
+                                                                            currentTvPidProfile->pid[PID_YAW].F,
+                                                                            currentTvPidProfile->pid[PID_YAW].B);
+        BLACKBOX_PRINT_HEADER_ARRAY("tv_master_gain", "%d", 3,              currentTvPidProfile->master_gain);
+        BLACKBOX_PRINT_HEADER_ARRAY("tv_gain_curve", "%d", 3,               currentTvPidProfile->gain_curve);
+        // One line per curve; add lines here if GAIN_CURVE_COUNT grows
+        STATIC_ASSERT(GAIN_CURVE_COUNT == 8, blackbox_gain_curve_headers_mismatch);
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(0);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(1);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(2);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(3);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(4);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(5);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(6);)
+        BLACKBOX_PRINT_HEADER_CUSTOM(blackboxPrintGainCurveHeader(7);)
         BLACKBOX_PRINT_HEADER_LINE("cross_axis_relax", "%d,%d,%d,%d",       currentPidProfile->cross_axis_relax_strength,
                                                                             currentPidProfile->cross_axis_relax_level,
                                                                             currentPidProfile->cross_axis_relax_cutoff,
@@ -2013,7 +2192,7 @@ static void blackboxLogIteration(timeUs_t currentTimeUs)
     }
 
 #ifdef USE_GPS
-    if (featureIsEnabled(FEATURE_GPS) && isFieldEnabled(FIELD_SELECT(GPS))) {
+    if (gpsIsEnabled() && isFieldEnabled(FIELD_SELECT(GPS))) {
         if (blackboxShouldLogGPSFrame()) {
             if (blackboxShouldLogGpsHomeFrame()) {
                 writeGPSHomeFrame();
@@ -2037,7 +2216,9 @@ void blackboxErase(void)
 
 bool blackboxIsLogging(void)
 {
-    return blackboxState == BLACKBOX_STATE_RUNNING;
+    // The grace period after disarm still writes frames (see blackboxUpdate()).
+    return blackboxState == BLACKBOX_STATE_RUNNING ||
+           blackboxState == BLACKBOX_STATE_GRACE_PERIOD;
 }
 
 bool isBlackboxErased(void)
@@ -2117,7 +2298,7 @@ void blackboxUpdate(timeUs_t currentTimeUs)
         if (!sendFieldDefinition('I', 'P', blackboxMainFields, blackboxMainFields + 1, ARRAYLEN(blackboxMainFields),
                 &blackboxMainFields[0].condition, &blackboxMainFields[1].condition)) {
 #ifdef USE_GPS
-            if (featureIsEnabled(FEATURE_GPS) && isFieldEnabled(FIELD_SELECT(GPS))) {
+            if (gpsIsEnabled() && isFieldEnabled(FIELD_SELECT(GPS))) {
                 blackboxSetState(BLACKBOX_STATE_SEND_GPS_H_HEADER);
             } else
 #endif

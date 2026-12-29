@@ -36,6 +36,8 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 
+#include "io/gps.h"
+
 #include "sensors/sensors.h"
 
 #include "telemetry/telemetry.h"
@@ -51,8 +53,8 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 {
     BOXITEM(BOXARM, "ARM", 0),
     BOXITEM(BOXANGLE, "ANGLE", 1),
-    BOXITEM(BOXHORIZON, "HORIZON", 2),
-    BOXITEM(BOXALTHOLD, "ALTHOLD", 3),
+//    BOXITEM(BOXHORIZON, "HORIZON", 2), // reserved (HORIZON removed)
+//    BOXITEM(BOXALTHOLD, "ALTHOLD", 3), // reserved (never implemented)
     BOXITEM(BOXATTHOLD, "ATT HOLD", 6),
 //    BOXITEM(BOXANTIGRAVITY, "ANTI GRAVITY", 4),
 //    BOXITEM(BOXMAG, "MAG", 5),
@@ -65,7 +67,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 //    BOXITEM(BOXLEDMAX, "LEDMAX", 14),
     BOXITEM(BOXLEDLOW, "LEDLOW", 15),
 //    BOXITEM(BOXLLIGHTS, "LLIGHTS", 16),
-    BOXITEM(BOXCALIB, "CALIB", 17),
+//    BOXITEM(BOXCALIB, "CALIB", 17), // reserved (never implemented)
 //    BOXITEM(BOXGOV, "GOVERNOR", 18),
 //    BOXITEM(BOXOSD, "OSD DISABLE", 19), // OSD removed
     BOXITEM(BOXPASSTHROUGH, "PASSTHROUGH", 12),
@@ -94,32 +96,33 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
     BOXITEM(BOXUSER3, "USER3", 42),
     BOXITEM(BOXUSER4, "USER4", 43),
 //    BOXITEM(BOXPIDAUDIO, "PID AUDIO", 44),
-    BOXITEM(BOXPARALYZE, "PARALYZE", 45),
+//    BOXITEM(BOXPARALYZE, "PARALYZE", 45), // reserved (PARALYZE removed)
 //    BOXITEM(BOXGPSRESCUE, "GPS RESCUE", 46), // reserved (redundant alias for BOXRTH removed)
     // permanentId 61/62 also reserved below, near BOXTHRUSTVECTOR -- kept out of numeric order here
-    // since these predate the AUTOHOVER/MANUAL/AUTOTRIM/THRUSTVECTOR cluster; see the matching note there
+    // since these predate the MANUAL/TRIMCAPTURE/THRUSTVECTOR cluster; see the matching note there
     BOXITEM(BOXLOITER, "GPS LOITER", 61),
     BOXITEM(BOXRTH, "GPS RTH", 62),
     BOXITEM(BOXTRAINER, "TRAINER", 47),
 //    BOXITEM(BOXVTXCONTROLDISABLE, "VTX CONTROL DISABLE", 48),   // reserved (VTX removed)
 //    BOXITEM(BOXLAUNCHCONTROL, "LAUNCH CONTROL", 49),
 //    BOXITEM(BOXMSPOVERRIDE, "MSP OVERRIDE", 50),
-    BOXITEM(BOXSTICKCOMMANDDISABLE, "STICK COMMANDS DISABLE", 51),
+//    BOXITEM(BOXSTICKCOMMANDDISABLE, "STICK COMMANDS DISABLE", 51), // reserved (STICK COMMANDS DISABLE removed)
     BOXITEM(BOXBEEPERMUTE, "BEEPER MUTE", 52),
 //    BOXITEM(BOXRESCUE, "RESCUE", 53), // heli rescue removed
 //    BOXITEM(BOXAUTOROTATION, "AUTOROTATION", 54),
     BOXITEM(BOXGOVERNOR, "GOVERNOR", 55),
 //    BOXITEM(BOXGOVSUSPEND, "GOVERNOR SUSPEND", 56), // heli governor removed
 //    BOXITEM(BOXGOVBYPASS, "GOVERNOR BYPASS", 57), // heli governor removed
-    BOXITEM(BOXAUTOHOVER, "AUTO HOVER", 58),
+//    BOXITEM(BOXAUTOHOVER, "AUTO HOVER", 58), // reserved (AUTO HOVER removed)
     BOXITEM(BOXMANUAL, "MANUAL", 59),
-    BOXITEM(BOXAUTOTRIM, "AUTO TRIM", 60),
+    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60),
     // permanentId 46 is BOXGPSRESCUE "GPS RESCUE" (see above) -- reserved, do not reuse
     // permanentId 61 is BOXLOITER "GPS LOITER" (see above, near BOXGPSRESCUE) -- do not reuse
     // permanentId 62 is BOXRTH "GPS RTH" (see above, near BOXGPSRESCUE) -- do not reuse
     BOXITEM(BOXTHRUSTVECTOR, "THRUST VECTOR", 63),
     BOXITEM(BOXTVHOLD, "THRUST VECTOR ATTITUDE HOLD", 64),
-    BOXITEM(BOXTRADITIONAL, "TRADITIONAL", 65),
+//    BOXITEM(BOXTRADITIONAL, "TRADITIONAL", 65), // reserved (retired: DAMPED has no I-term)
+    BOXITEM(BOXRATE, "RATE", 66),
 };
 
 // mask of enabled IDs, calculated on startup based on enabled features. boxId_e is used as bit index
@@ -206,21 +209,18 @@ void initActiveBoxIds(void)
 #define BME(boxId) do { bitArraySet(&ena, boxId); } while (0)
     BME(BOXARM);
     BME(BOXPREARM);
-    BME(BOXPARALYZE);
     BME(BOXFAILSAFE);
 
     if (sensors(SENSOR_ACC)) {
         BME(BOXANGLE);
-        BME(BOXHORIZON);
         BME(BOXATTHOLD);
 #ifdef USE_ACRO_TRAINER
         BME(BOXTRAINER);
 #endif
-        BME(BOXAUTOHOVER);
     }
 
 #ifdef USE_GPS
-    if (featureIsEnabled(FEATURE_GPS)) {
+    if (gpsIsEnabled()) {
 #ifdef USE_GPS_NAV
         BME(BOXLOITER);
         BME(BOXRTH);
@@ -247,14 +247,12 @@ void initActiveBoxIds(void)
 
     BME(BOXPASSTHROUGH);
     BME(BOXMANUAL);
-    BME(BOXTRADITIONAL);
-    BME(BOXAUTOTRIM);
+    BME(BOXRATE);
+    BME(BOXTRIMCAPTURE);
     BME(BOXGOVERNOR);
 
-    if (featureIsEnabled(FEATURE_THRUST_VECTOR)) {
-        BME(BOXTHRUSTVECTOR);
-        BME(BOXTVHOLD);
-    }
+    BME(BOXTHRUSTVECTOR);
+    BME(BOXTVHOLD);
 
 #ifdef USE_TELEMETRY
     if (featureIsEnabled(FEATURE_TELEMETRY)) {
@@ -290,8 +288,6 @@ void initActiveBoxIds(void)
         }
     }
 #endif
-
-    BME(BOXSTICKCOMMANDDISABLE);
 
 #undef BME
     // check that all enabled IDs are in boxes array (check may be skipped when using findBoxById() functions)

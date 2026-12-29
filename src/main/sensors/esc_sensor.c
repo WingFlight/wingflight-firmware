@@ -368,7 +368,8 @@ escSensorData_t * getEscSensorData(uint8_t motorNumber)
 #endif
             return NULL;
         }
-        else if (escSensorConfig()->protocol == ESC_SENSOR_PROTO_BLHELI32) {
+        else if (escSensorConfig()->protocol == ESC_SENSOR_PROTO_BLHELI32 ||
+                 escSensorConfig()->protocol == ESC_SENSOR_PROTO_GOOSKY) {
             if (motorNumber < getMotorCount()) {
                 return &escSensorData[motorNumber];
             }
@@ -959,7 +960,7 @@ enum {
     DSHOT_TRIGGER_ACTIVE = 1,
 };
 
-static uint32_t dshotTriggerTimestamp = 0;
+static timeUs_t dshotTriggerTimestamp = 0;
 static uint8_t dshotTriggerState = DSHOT_TRIGGER_WAIT;
 
 static uint8_t currentEsc = 0;
@@ -976,12 +977,12 @@ static FAST_CODE void blDataReceive(uint16_t c, void *data)
     }
 }
 
-static void sendDShotTelemetryReqeust(timeMs_t currentTimeMs)
+static void sendDShotTelemetryReqeust(timeUs_t currentTimeUs)
 {
     bufferPos = 0;
     bufferSize = BLHELI32_FRAME_SIZE;
 
-    dshotTriggerTimestamp = currentTimeMs;
+    dshotTriggerTimestamp = currentTimeUs;
 
 #ifdef USE_DSHOT
     getMotorDmaOutput(currentEsc)->protocolControl.requestTelemetry = true;
@@ -1054,18 +1055,16 @@ static uint8_t blDecodeTelemetryFrame(void)
 
 static void blSensorProcess(timeUs_t currentTimeUs)
 {
-    const timeMs_t currentTimeMs = currentTimeUs / 1000;
-
     switch (dshotTriggerState) {
         case DSHOT_TRIGGER_WAIT:
-            if (currentTimeMs >= BLHELI32_BOOT_DELAY) {
+            if (currentTimeUs >= BLHELI32_BOOT_DELAY * 1000U) {
                 dshotTriggerState = DSHOT_TRIGGER_ACTIVE;
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
             }
             break;
 
         case DSHOT_TRIGGER_ACTIVE:
-            if (currentTimeMs < dshotTriggerTimestamp + BLHELI32_REQ_TIMEOUT) {
+            if ((timeUs_t)(currentTimeUs - dshotTriggerTimestamp) < BLHELI32_REQ_TIMEOUT * 1000U) {
                 uint8_t state = blDecodeTelemetryFrame();
                 switch (state) {
                     case BLHELI32_FRAME_PENDING:
@@ -1075,14 +1074,14 @@ static void blSensorProcess(timeUs_t currentTimeUs)
                         FALLTHROUGH;
                     case BLHELI32_FRAME_COMPLETE:
                         blSelectNextEsc();
-                        sendDShotTelemetryReqeust(currentTimeMs);
+                        sendDShotTelemetryReqeust(currentTimeUs);
                         break;
                 }
             }
             else {
                 increaseDataAge(currentEsc);
                 blSelectNextEsc();
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
                 totalTimeoutCount++;
             }
             break;
@@ -1496,9 +1495,13 @@ static bool processKontronikTelemetryStream(uint8_t dataByte)
             // ...w/ 36 byte payload
             kontronikPacketLength = KON_FRAME_LENGTH;
             kontronikCrcExclude = 0;
+            readBytes = 0;
+            return true;
         }
+        // Neither length matched: discard and resync. Returning true here with
+        // kontronikPacketLength still 0 made the caller CRC a (0 - 4) byte span.
         readBytes = 0;
-        return true;
+        return false;
     }
 
     return false;
@@ -3261,6 +3264,8 @@ static serialReceiveCallbackPtr tribSensorInit(bool bidirectional)
 #define OPENYGE_REQ_READ_TIMEOUT            200                 // Response timeout for read requests   TBD: confirm
 #define OPENYGE_REQ_WRITE_TIMEOUT           400                 // Response timeout for write requests  TBD: confirm
 #define OPENYGE_PARAM_CACHE_SIZE_MAX        64                  // limited by use of uint64_t as bit array for oygeCachedParams
+#define OPENYGE_PARAM_BUFFER_COUNT_MAX      ((PARAM_BUFFER_SIZE - PARAM_HEADER_SIZE) / 2)  // 16-bit params that fit paramBuffer after the header
+#define OPENYGE_PARAM_COUNT_MAX             MIN(OPENYGE_PARAM_CACHE_SIZE_MAX, OPENYGE_PARAM_BUFFER_COUNT_MAX)
 
 #define OPENYGE_FTYPE_TELE_AUTO             0x00                // auto telemetry frame
 #define OPENYGE_FTYPE_TELE_RESP             0x02                // telemetry response
@@ -3361,8 +3366,7 @@ static bool oygeParamCommit(uint8_t cmd)
 
 static void oygeCacheParam(uint8_t pidx, uint16_t pdata)
 {
-    const uint8_t maxParams = PARAM_BUFFER_SIZE / 2;
-    if (pidx >= maxParams || pidx >= OPENYGE_PARAM_CACHE_SIZE_MAX)
+    if (pidx >= OPENYGE_PARAM_COUNT_MAX)
         return;
 
     // don't accept params until pending writes cleared
@@ -3379,7 +3383,7 @@ static void oygeCacheParam(uint8_t pidx, uint16_t pdata)
 
     // make param payload available if all params cached
     const uint16_t ygeParamCount = ygeParams[0];
-    if (ygeParamCount > 0 && ygeParamCount <= OPENYGE_PARAM_CACHE_SIZE_MAX &&
+    if (ygeParamCount > 0 && ygeParamCount <= OPENYGE_PARAM_COUNT_MAX &&
         ~(~1ULL << (ygeParamCount - 1)) == oygeCachedParams) {
         paramPayloadLength = ygeParamCount * 2;
     }
@@ -4377,6 +4381,7 @@ void escSensorProcess(timeUs_t currentTimeUs)
     if (escSensorPort && motorIsEnabled()) {
         switch (escSensorConfig()->protocol) {
             case ESC_SENSOR_PROTO_BLHELI32:
+            case ESC_SENSOR_PROTO_GOOSKY:
                 blSensorProcess(currentTimeUs);
                 break;
             case ESC_SENSOR_PROTO_HW4:
@@ -4483,6 +4488,7 @@ bool INIT_CODE escSensorInit(void)
 
     switch (escSensorConfig()->protocol) {
         case ESC_SENSOR_PROTO_BLHELI32:
+        case ESC_SENSOR_PROTO_GOOSKY:
             callback = blDataReceive;
             baudrate = 115200;
             break;
@@ -4576,6 +4582,7 @@ typedef struct escSensorTrialRuntime_s {
     timeMs_t lastPollAt;       // watchdog keep-alive, bumped by every status query
     uint8_t savedHalfDuplex;
     uint8_t savedPinSwap;
+    bool hasSavedWiring;       // true from the capture of the above until it is put back
     bool taskEnabledByTrial;
 } escSensorTrialRuntime_t;
 
@@ -4663,6 +4670,7 @@ static void escSensorTrialRestore(void)
 {
     escSensorConfigMutable()->halfDuplex = escSensorTrial.savedHalfDuplex;
     escSensorConfigMutable()->pinSwap = escSensorTrial.savedPinSwap;
+    escSensorTrial.hasSavedWiring = false;
 
     escSensorTrialReinit();
 }
@@ -4699,16 +4707,21 @@ bool escSensorTrialStart(void)
         return false;
     }
 
-    taskInfo_t escTaskInfo;
-    getTaskInfo(TASK_ESC_SENSOR, &escTaskInfo);
-    escSensorTrial.taskEnabledByTrial = !escTaskInfo.isEnabled;
-    if (escSensorTrial.taskEnabledByTrial) {
-        rescheduleTask(TASK_ESC_SENSOR, TASK_PERIOD_HZ(escSensorConfig()->update_hz));
-        setTaskEnabled(TASK_ESC_SENSOR, true);
+    // A task an earlier run enabled is still this trial's to release: a
+    // fresh look would see it running and forget that.
+    if (!escSensorTrial.taskEnabledByTrial) {
+        taskInfo_t escTaskInfo;
+        getTaskInfo(TASK_ESC_SENSOR, &escTaskInfo);
+        escSensorTrial.taskEnabledByTrial = !escTaskInfo.isEnabled;
+        if (escSensorTrial.taskEnabledByTrial) {
+            rescheduleTask(TASK_ESC_SENSOR, TASK_PERIOD_HZ(escSensorConfig()->update_hz));
+            setTaskEnabled(TASK_ESC_SENSOR, true);
+        }
     }
 
     escSensorTrial.savedHalfDuplex = escSensorConfig()->halfDuplex;
     escSensorTrial.savedPinSwap = escSensorConfig()->pinSwap;
+    escSensorTrial.hasSavedWiring = true;
 
     // Walk outward from the combo already configured, by Hamming distance -
     // same reasoning as the RX version: most real miswiring is one bit
@@ -4744,7 +4757,14 @@ void escSensorTrialStop(void)
         return;
     }
 
-    escSensorTrialRestore();
+    // Only a captured wiring that is still outstanding is put back. A
+    // rejected start captured nothing: restoring then would write stale values
+    // (zeros on a fresh boot) over the half duplex and pin swap in use. A
+    // rejected start after a success still owes the restore of that success,
+    // and the release of a task it enabled.
+    if (escSensorTrial.hasSavedWiring) {
+        escSensorTrialRestore();
+    }
     escSensorTrialReleaseTask();
     escSensorTrial.state = ESC_SENSOR_TRIAL_IDLE;
 }

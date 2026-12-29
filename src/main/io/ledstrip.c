@@ -166,7 +166,6 @@ STATIC_UNIT_TESTED ledCounts_t ledCounts;
 static const modeColorIndexes_t defaultModeColors[] = {
     //                          NORTH             EAST               SOUTH            WEST             UP          DOWN
     [LED_MODE_ORIENTATION] = {{ COLOR_WHITE,      COLOR_DARK_VIOLET, COLOR_RED,       COLOR_DEEP_PINK, COLOR_BLUE, COLOR_ORANGE }},
-    [LED_MODE_HORIZON]     = {{ COLOR_BLUE,       COLOR_DARK_VIOLET, COLOR_YELLOW,    COLOR_DEEP_PINK, COLOR_BLUE, COLOR_ORANGE }},
     [LED_MODE_ANGLE]       = {{ COLOR_CYAN,       COLOR_DARK_VIOLET, COLOR_YELLOW,    COLOR_DEEP_PINK, COLOR_BLUE, COLOR_ORANGE }},
     [LED_MODE_RESCUE]      = {{ COLOR_MINT_GREEN, COLOR_DARK_VIOLET, COLOR_ORANGE,    COLOR_DEEP_PINK, COLOR_BLUE, COLOR_ORANGE }},
 };
@@ -345,7 +344,11 @@ bool parseLedStripConfig(int ledIndex, const char *config)
             } else {
                 if (parseState < BLINK_PATTERN && (parseState != RING_COLORS && !*config))
                     return false;
-                strcpy(chunk, "0"); // optional parameter, defaults to 0
+                // At the end of the string this is the last field given (or an
+                // empty chunk for an absent optional one, which parses as 0).
+                // Otherwise the chunk overflowed the buffer: ignore it.
+                if (*config)
+                    strcpy(chunk, "0");
             }
         }
         switch (parseState) {
@@ -487,7 +490,6 @@ static const struct {
     uint16_t flightMode;
     uint8_t ledMode;
 } flightModeToLed[] = {
-    {HORIZON_MODE,  LED_MODE_HORIZON},
     {ANGLE_MODE,    LED_MODE_ANGLE},
     {0,             LED_MODE_ORIENTATION},
 };
@@ -876,6 +878,13 @@ static void applyLarsonScannerLayer(bool updateNow, timeUs_t *timer)
     }
 }
 
+// Random integer in [min, max). Returns min for an empty range, so a
+// ledstrip_flicker_rate of 100 does not divide by zero.
+static int randomInt(int min, int max)
+{
+    return (max > min) ? min + (int)(randomU32() % (uint32_t)(max - min)) : min;
+}
+
 static void applyLedFlickerLayer(bool updateNow, timeUs_t *timer)
 {
     if (updateNow) {
@@ -888,7 +897,7 @@ static void applyLedFlickerLayer(bool updateNow, timeUs_t *timer)
         if (!ledGetOverlayBit(ledConfig, LED_OVERLAY_FLICKER))
             continue;
 
-        if (rand() % 5 == 0) {
+        if (randomU32() % 5 == 0) {
             hsvColor_t color;
             getLedHsv(i, &color);
             color.v = randomInt(1, 256);

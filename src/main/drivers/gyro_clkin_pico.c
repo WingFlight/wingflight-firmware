@@ -34,6 +34,7 @@
 #include "drivers/accgyro/gyro_sync.h"
 #include "drivers/io.h"
 #include "drivers/io_impl.h"
+#include "drivers/pwm_slice_pico.h"
 #include "drivers/resource.h"
 
 #include "pg/gyrodev.h"
@@ -75,14 +76,13 @@ bool gyroExternalClockInit(const extDevice_t *dev, uint32_t clockFreq)
         return false;
     }
 
-    // Both channels of a slice share clkdiv/wrap: refuse a slice something
-    // else (motor, servo, beeper) already runs. Gyro init runs before
-    // motor/servo init, so they find this slice taken in turn.
-    if (pwm_hw->en & (1u << slice)) {
+    const uint16_t wrap = (uint16_t)(divisor - 1);
+
+    // Take the whole slice: motors and the beeper are set up before the gyro,
+    // servos after it, and none of them may stop or retune the gyro's clock.
+    if (picoPwmSliceClaim(slice, PICO_PWM_SLICE_ALL, 1, wrap) != PICO_PWM_CLAIM_FIRST) {
         return false;
     }
-
-    const uint16_t wrap = (uint16_t)(divisor - 1);
 
     IOInit(io, OWNER_GYRO_CLK, RESOURCE_INDEX(cfg));
     gpio_set_function(pin, GPIO_FUNC_PWM);

@@ -39,6 +39,7 @@
 #include "drivers/timer.h"
 
 #include "pg/motor.h"
+#include "pg/reverse_flight.h"
 
 FAST_DATA_ZERO_INIT pwmOutputPort_t motors[MAX_SUPPORTED_MOTORS];
 
@@ -132,8 +133,10 @@ static float pwmConvertToInternal(uint8_t index, uint8_t mode, float throttle)
     float value = motorConfig()->mincommand;
 
     if (mode == MOTOR_CONTROL_BIDIR) {
-        if (throttle != 0)
-            value = scaleRangef(throttle, -1, 1, motorConfig()->minthrottle, motorConfig()->maxthrottle);
+        // Zero is esc_neutral or the middle of the range, not mincommand: a 3D ESC reads the
+        // low end (mincommand defaults to 1000us) as full reverse.
+        value = reverseFlightBidirPulse(reverseFlightConfig()->esc_neutral, throttle,
+                                        motorConfig()->minthrottle, motorConfig()->maxthrottle);
     }
     else {
         if (throttle > 0)
@@ -236,10 +239,6 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorConfig, uint8_t moto
         sMin = 1e-3f;
         sLen = 1e-3f;
         useUnsyncedPwm = true;
-        break;
-    case PWM_TYPE_SRXL2:
-        sMin = 1e-3f;
-        sLen = 1e-3f;
         break;
 #ifdef USE_TELEMETRY_CASTLE
     case PWM_TYPE_CASTLE_LINK:

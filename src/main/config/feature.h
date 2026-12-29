@@ -38,7 +38,7 @@ typedef enum {
     FEATURE_UNUSED_4               = BIT(4),
     FEATURE_UNUSED_5               = BIT(5),
     FEATURE_SOFTSERIAL             = BIT(6),
-    FEATURE_GPS                    = BIT(7),
+    FEATURE_UNUSED_7               = BIT(7), // was FEATURE_GPS (retired: GPS follows the port/provider setup, see gpsIsEnabled()). Do not reuse: configurators still set it for older firmware.
     FEATURE_UNUSED_8               = BIT(8),
     FEATURE_UNUSED_9               = BIT(9),
     FEATURE_TELEMETRY              = BIT(10),
@@ -55,7 +55,7 @@ typedef enum {
     FEATURE_UNUSED_21              = BIT(21),
     FEATURE_UNUSED_22              = BIT(22),
     FEATURE_UNUSED_23              = BIT(23),
-    FEATURE_THRUST_VECTOR          = BIT(24),
+    FEATURE_UNUSED_24              = BIT(24), // was FEATURE_THRUST_VECTOR (Thrust Vector is always available)
     FEATURE_RX_SPI                 = BIT(25),
     FEATURE_UNUSED_26              = BIT(26), // was FEATURE_GOVERNOR (heli governor removed)
     FEATURE_ESC_SENSOR             = BIT(27),
@@ -76,6 +76,7 @@ typedef enum {
     FEATURE_UNUSED_21 | \
     FEATURE_UNUSED_22 | \
     FEATURE_UNUSED_23 | \
+    FEATURE_UNUSED_24 | \
     0)
 
 void featureInit(void);

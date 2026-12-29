@@ -49,6 +49,7 @@
 
 #include "config/config.h"
 #include "fc/runtime_config.h"
+#include "fc/core.h"
 
 #include "flight/imu.h"
 #include "flight/pid.h"
@@ -124,6 +125,27 @@ static serialPort_t *gpsPort;
 // gpsUpdate().
 static uint32_t mspGpsLastUpdateMs;
 
+// MSP_SET_RAW_GPS carries no ground course, and GPS navigation steers on it, so it is worked
+// out from the track between positions this far apart. Closer than that (stationary, or a
+// fast feed) the last course is kept.
+#define MSP_GPS_COURSE_MIN_DISTANCE_CM 100
+#define MSP_GPS_CM_PER_LATLON_UNIT 1.113195f
+static bool mspGpsCourseRefSet;
+static int32_t mspGpsCourseRefLat;
+static int32_t mspGpsCourseRefLon;
+
+#ifdef USE_GPS_UBLOX
+// The module refused the 10 Hz navigation rate (some can't run all their enabled constellations
+// that fast), so configure 5 Hz instead.
+static bool ubloxNavRateFallback;
+
+// Slowest port that carries the 10 Hz output. NAV-PVT is 100 bytes, so 10,000 bit/s at 10 Hz
+// with UART framing, and NAV-SAT (every 5th solution, 16 + 12 bytes per satellite) adds up to
+// about as much again. That overruns 9600 on NAV-PVT alone and leaves no margin at 19200. The
+// module ACKs the rate anyway and then drops or delays output, so the NAK fallback never runs.
+#define UBLOX_10HZ_MIN_BAUD 38400
+#endif
+
 typedef struct gpsInitData_s {
     uint8_t index;
     uint8_t baudrateIndex; // see baudRate_e
@@ -144,6 +166,16 @@ static const gpsInitData_t gpsInitData[] = {
 #define GPS_INIT_DATA_ENTRY_COUNT (sizeof(gpsInitData) / sizeof(gpsInitData[0]))
 
 #define DEFAULT_BAUD_RATE_INDEX 0
+
+#ifdef USE_GPS_UBLOX
+// Rates the u-blox init sends the "switch to the configured rate" command at.
+// Wider than gpsInitData: ArduPilot leaves u-blox modules at 230400 and saves
+// it in the module (the FrSky Aegis Lite's stock firmware does this), so a
+// module coming from it only hears the command at that rate.
+static const baudRate_e ubloxInitBaudRates[] = {
+    BAUD_460800, BAUD_230400, BAUD_115200, BAUD_57600, BAUD_38400, BAUD_19200, BAUD_9600,
+};
+#endif
 
 #ifdef USE_GPS_UBLOX
 enum {
@@ -341,6 +373,22 @@ bool gpsUsesFbusTransport(void)
 #endif
 }
 
+bool gpsProviderSupportsNav(void)
+{
+    switch (gpsConfig()->provider) {
+    case GPS_MSP:
+        return true;
+    case GPS_UBLOX: {
+        // Not on a 9600 baud port: that can't reliably carry even the 5 Hz output (see
+        // gpsInitData), so fixes arrive late or not at all.
+        const serialPortConfig_t *gpsPortConfig = findSerialPortConfig(FUNCTION_GPS);
+        return !gpsPortConfig || gpsPortConfig->gps_baudrateIndex != BAUD_9600;
+    }
+    default:
+        return false;
+    }
+}
+
 bool gpsUsesCrsfTransport(void)
 {
 #ifdef USE_CRSF_SENSORS
@@ -352,6 +400,89 @@ bool gpsUsesCrsfTransport(void)
 #else
     return false;
 #endif
+}
+
+// GPS is in use only when the port and gps_provider match:
+//  - provider NMEA or UBLOX and a serial port assigned FUNCTION_GPS, or
+//  - provider FBUS and an FBUS master or S.Port master port, or
+//  - provider CRSF and a CRSF sensors port, or
+//  - provider MSP (fed by MSP_SET_RAW_GPS, no port needed).
+// A port whose provider doesn't match (e.g. a GPS port with provider FBUS) doesn't count.
+bool gpsIsConfigured(void)
+{
+    switch (gpsConfig()->provider) {
+    case GPS_NMEA:
+    case GPS_UBLOX:
+        return findSerialPortConfig(FUNCTION_GPS) != NULL;
+    case GPS_MSP:
+        return true;
+    case GPS_FBUS:
+        return gpsUsesFbusTransport();
+    case GPS_CRSF:
+        return gpsUsesCrsfTransport();
+    default:
+        return false;
+    }
+}
+
+// Port and provider changes take effect after a reboot, like features. Latch the result
+// once, on the first config load at boot, so hot paths (blackbox, telemetry) read a
+// cached flag and the answer stays consistent with the tasks started at boot.
+static bool gpsEnabled;
+static bool gpsEnabledLatched;
+
+void gpsLatchEnabled(void)
+{
+    if (!gpsEnabledLatched) {
+        gpsEnabled = gpsIsConfigured();
+        gpsEnabledLatched = true;
+    }
+}
+
+bool gpsIsEnabled(void)
+{
+    return gpsEnabled;
+}
+
+// Last bytes read from the GPS port, for diagnostics (MSP2_WING_SERIAL_STATUS)
+#define GPS_RECENT_BYTES 64     // power of two, so the index wraps cleanly
+static uint8_t gpsRecentBytes[GPS_RECENT_BYTES];
+static uint32_t gpsRxByteCount;
+
+static void gpsRecordRxByte(uint8_t c)
+{
+    gpsRecentBytes[gpsRxByteCount % GPS_RECENT_BYTES] = c;
+    gpsRxByteCount++;
+}
+
+uint32_t gpsGetRxByteCount(void)
+{
+    return gpsRxByteCount;
+}
+
+// Copies up to max of the most recent bytes, oldest first
+uint8_t gpsGetRecentBytes(uint8_t *buf, uint8_t max)
+{
+    const uint32_t count = MIN(MIN(gpsRxByteCount, (uint32_t)GPS_RECENT_BYTES), (uint32_t)max);
+    for (uint32_t i = 0; i < count; i++) {
+        buf[i] = gpsRecentBytes[(gpsRxByteCount - count + i) % GPS_RECENT_BYTES];
+    }
+    return count;
+}
+
+// For CLI diagnostics: the serial port GPS opened (NULL for MSP/FBUS/CRSF or if it failed to open)
+const serialPort_t *gpsGetPort(void)
+{
+    return gpsPort;
+}
+
+const char *gpsGetStateName(void)
+{
+    static const char * const names[GPS_STATE_COUNT] = {
+        "UNKNOWN", "INITIALIZING", "INITIALIZED", "CHANGE_BAUD",
+        "CONFIGURE", "RECEIVING_DATA", "LOST_COMMUNICATION",
+    };
+    return gpsData.state < GPS_STATE_COUNT ? names[gpsData.state] : "?";
 }
 
 void gpsInit(void)
@@ -616,9 +747,9 @@ void gpsInitUblox(void)
             if (now - gpsData.state_ts < GPS_BAUDRATE_CHANGE_DELAY)
                 return;
 
-            if (gpsData.state_position < GPS_INIT_ENTRIES) {
+            if (gpsData.state_position < ARRAYLEN(ubloxInitBaudRates)) {
                 // try different speed to INIT
-                baudRate_e newBaudRateIndex = gpsInitData[gpsData.state_position].baudrateIndex;
+                baudRate_e newBaudRateIndex = ubloxInitBaudRates[gpsData.state_position];
 
                 gpsData.state_ts = now;
 
@@ -661,6 +792,7 @@ void gpsInitUblox(void)
                     case 0:
                         gpsData.ubloxUsePVT = true;
                         gpsData.ubloxUseSAT = true;
+                        ubloxNavRateFallback = false;
                         ubloxSendNAV5Message(gpsConfig()->gps_ublox_mode == UBLOX_AIRBORNE);
                         break;
                     case 1: //Disable NMEA Messages
@@ -717,7 +849,11 @@ void gpsInitUblox(void)
                         }
                         break;
                     case 12:
-                        ubloxSetNavRate(0xC8, 1, 1); // set rate to 5Hz (measurement period: 200ms, navigation rate: 1 cycle)
+                        // 10 Hz (measurement period 100 ms, one measurement per solution), the rate
+                        // GPS navigation needs; 5 Hz if the module refused that or the port is
+                        // too slow to carry it.
+                        ubloxSetNavRate((ubloxNavRateFallback
+                            || baudRates[gpsInitData[gpsData.baudrateIndex].baudrateIndex] < UBLOX_10HZ_MIN_BAUD) ? 200 : 100, 1, 1);
                         break;
                     case 13:
                         ubloxSetSbas();
@@ -758,6 +894,9 @@ void gpsInitUblox(void)
                     } else {
                         if (gpsData.state_position == 11) { // If we were asking for NAV-SAT...
                             gpsData.ubloxUseSAT = false;   // ...retry asking for NAV-SVINFO
+                            gpsData.ackState = UBLOX_ACK_IDLE;
+                        } else if (gpsData.state_position == 12 && !ubloxNavRateFallback) {
+                            ubloxNavRateFallback = true;   // 10 Hz refused: retry at 5 Hz
                             gpsData.ackState = UBLOX_ACK_IDLE;
                         } else {
                             gpsSetState(GPS_STATE_CONFIGURE);
@@ -813,7 +952,9 @@ void gpsUpdate(timeUs_t currentTimeUs)
                 rescheduleTask(TASK_SELF, TASK_PERIOD_HZ(TASK_GPS_RATE_FAST));
                 return;
             }
-            gpsNewData(serialRead(gpsPort));
+            const uint8_t c = serialRead(gpsPort);
+            gpsRecordRxByte(c);
+            gpsNewData(c);
         }
         // Restore default task rate
         rescheduleTask(TASK_SELF, TASK_PERIOD_HZ(TASK_GPS_RATE));
@@ -962,15 +1103,25 @@ void gpsUpdate(timeUs_t currentTimeUs)
     if (sensors(SENSOR_GPS)) {
         updateGpsIndicator(currentTimeUs);
     }
-    if (!ARMING_FLAG(ARMED) && !gpsConfig()->gps_set_home_point_once) {
-        DISABLE_STATE(GPS_FIX_HOME);
+    if (!ARMING_FLAG(ARMED)) {
+        // Keep home through an in-flight disarm and re-arm (rearm_grace_seconds), so the
+        // re-arm does not move it to wherever the aircraft is at the time.
+        if (!gpsConfig()->gps_set_home_point_once && !isRearmGraceActive()) {
+            DISABLE_STATE(GPS_FIX_HOME);
+        }
+    } else if (!STATE(GPS_FIX_HOME) && STATE(GPS_FIX) && gpsSol.numSat >= 5) {
+        // Armed before the fix (allowed on every re-arm, and whenever BOXRTH is not mapped
+        // or gps_rescue_allow_arming_without_fix is set): take home from the first usable
+        // fix rather than fly with none, which left BOXRTH and the GPS-RESCUE failsafe with
+        // no target -- wings level, cruise throttle, straight line away. A fix that arrives
+        // a little way into a hand launch gives a home near the launch.
+        GPS_reset_home_position();
     }
 
     uint8_t minSats = 5;
 
 #if defined(USE_GPS_RESCUE)
     if (gpsRescueIsConfigured()) {
-        updateGPSRescueState();
         minSats = gpsRescueConfig()->minSats;
     }
 #endif
@@ -1978,10 +2129,6 @@ void onGpsNewData(void)
     if (ARMING_FLAG(ARMED)) {
         GPS_calculateDistanceFlownVerticalSpeed(false);
     }
-
-#ifdef USE_GPS_RESCUE
-    rescueNewGpsData();
-#endif
 }
 
 void gpsSetFixState(bool state)
@@ -1994,9 +2141,40 @@ void gpsSetFixState(bool state)
     }
 }
 
-// Called from msp.c's MSP_SET_RAW_GPS handler on every message received.
+// Ground course for the MSP feed, from the track since the last reference position.
+static void gpsMspUpdateGroundCourse(void)
+{
+    if (!STATE(GPS_FIX)) {
+        mspGpsCourseRefSet = false;
+        return;
+    }
+
+    if (mspGpsCourseRefSet) {
+        const float lonScale = cos_approx(DEGREES_TO_RADIANS(gpsSol.llh.lat / 1e7f));
+        const float northCm = (float)(gpsSol.llh.lat - mspGpsCourseRefLat) * MSP_GPS_CM_PER_LATLON_UNIT;
+        const float eastCm = (float)(gpsSol.llh.lon - mspGpsCourseRefLon) * MSP_GPS_CM_PER_LATLON_UNIT * lonScale;
+
+        if (sq(northCm) + sq(eastCm) < sq((float)MSP_GPS_COURSE_MIN_DISTANCE_CM)) {
+            return;
+        }
+
+        float courseDeg = RADIANS_TO_DEGREES(atan2_approx(eastCm, northCm));
+        if (courseDeg < 0) {
+            courseDeg += 360.0f;
+        }
+        gpsSol.groundCourse = (uint16_t)(lrintf(courseDeg * 10.0f) % 3600);
+    }
+
+    mspGpsCourseRefSet = true;
+    mspGpsCourseRefLat = gpsSol.llh.lat;
+    mspGpsCourseRefLon = gpsSol.llh.lon;
+}
+
+// Called from msp.c's MSP_SET_RAW_GPS handler on every message received, after gpsSol and the
+// fix state are updated.
 void gpsMspDataReceived(void)
 {
     mspGpsLastUpdateMs = millis();
+    gpsMspUpdateGroundCourse();
 }
 #endif

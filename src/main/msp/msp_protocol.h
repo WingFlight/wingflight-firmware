@@ -55,7 +55,7 @@
 #define MSP_PROTOCOL_VERSION                 0
 
 #define API_VERSION_MAJOR                    22
-#define API_VERSION_MINOR                    5
+#define API_VERSION_MINOR                    17
 #define API_VERSION_LENGTH                   2
 
 #define FLIGHT_CONTROLLER_IDENTIFIER_LENGTH  4
@@ -218,6 +218,7 @@
 #define MSP_XACT_SERVO_LIST                  165
 #define MSP_GPSSTATISTICS                    166
 #define MSP_GET_ADJUSTMENT_FUNCTION_IDS      167
+#define MSP_FREQ_SENSOR_STATUS               168  // Edge counts and pin levels of the RPM (frequency) sensor inputs
 
 #define MSP_MIXER_INPUTS                     170
 #define MSP_SET_MIXER_INPUT                  171
@@ -286,7 +287,8 @@
 #define MSP_MULTIPLE_MSP                     230
 #define MSP_SERVO_CURVES                     231
 #define MSP_SET_SERVO_CURVE                  232
-#define MSP_SERVO_TRIM                       233
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP_SERVO_TRIM                    233
 #define MSP_MODE_RANGES_EXTRA                238
 #define MSP_ACC_TRIM                         240
 #define MSP_SET_ACC_TRIM                     239
@@ -336,4 +338,97 @@
 // nav_min_sats, nav_bearing_kp, nav_altitude_kp, nav_loiter_direction).
 #define MSP2_WING_GPS_NAV_CONFIG              0x5F16
 #define MSP2_WING_SET_GPS_NAV_CONFIG          0x5F17
+// In-flight rate-loop statistics (flight/tune_advisor.c) and their reset.
+#define MSP2_WING_TUNE_ADVISOR                0x5F18
+#define MSP2_WING_TUNE_ADVISOR_CLEAR          0x5F19
+// Setup state, optionally with modes forced, held by a setup tool (fc/rc_modes.c). RAM only:
+// it lapses unless refreshed, blocks arming and can never be saved to EEPROM.
+#define MSP2_WING_MODE_OVERRIDE               0x5F1A
+#define MSP2_WING_SET_MODE_OVERRIDE           0x5F1B
+// Holds a PWM servo at mid + offset, ignoring its travel limits, so a setup tool can find
+// the mechanical end stops without widening the stored limits (flight/servos.c).
+#define MSP2_WING_SET_SERVO_PROBE             0x5F1C
+// Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
+// #define MSP2_WING_SET_SERVO_TRIM           0x5F1D
+// FBUS mux FPGA (STM32F7X2M builds only): channel modes, the FPGA's state and which UART
+// it uses. 0x5F1E-0x5F21 are taken by the FBUS OTA commands on a sibling branch.
+#define MSP2_WING_FBUS_MUX_CONFIG             0x5F22
+#define MSP2_WING_SET_FBUS_MUX_CONFIG         0x5F23
+// Applies FBUS mux channel modes at once without saving them (RAM only, lapses unless
+// refreshed, blocks arming), e.g. FBUS on one output at a time to program XACT servos.
+#define MSP2_WING_SET_FBUS_MUX_OVERRIDE       0x5F24
+// Live thrust-vector loop gains (flight/tv_pid.c), laid out like MSP2_WING_EFFECTIVE_PID_GAINS'
+// axes but without its throttle/speed attenuation, which the TV loop never applies.
+// 0x5F26, not 0x5F25: that one is taken by parameter work on an open branch.
+#define MSP2_WING_TV_EFFECTIVE_PID_GAINS      0x5F26
+// Per PWM servo: the rate (Hz) it really runs at and the first servo on its hardware
+// timer. Servos on one timer run at the lowest rate set among them (flight/servos.c).
+#define MSP2_WING_SERVO_TIMING                0x5F27
+// Latest decoded FBUS/S.Port sensor values (drivers/fbus_sensor.c), one block per sensor
+// type, for the configurator's sensors page. 0x5F28-0x5F32 are taken on open branches.
+#define MSP2_WING_FBUS_SENSORS_STATUS         0x5F33
+// Serial port and GPS diagnostics (like CLI serialdebug): per port pins, functions, open
+// state and baud, then GPS status and the last bytes received on the GPS port.
+#define MSP2_WING_SERIAL_STATUS               0x5F34
+// SRXL2 ESC bus settings (pg/srxl2_esc.h): throttle rate, telemetry poll interval and
+// the channel carrying motor 2 (0 = single motor). CLI srxl2esc_* settings.
+#define MSP2_WING_SRXL2_ESC_CONFIG            0x5F35
+#define MSP2_WING_SET_SRXL2_ESC_CONFIG        0x5F36
+// F.Bus master wiring trial: finds the pin swap and polarity on which a device
+// answers. Request: U8 action (0 poll, 1 start, 2 stop), optional. Reply: U8
+// state, U8 combo index, U8 combo count, U8 pinSwap, U8 inverted, U16 valid
+// frames on this wiring, U8 port open.
+#define MSP2_WING_FBUS_MASTER_TRIAL           0x5F37
+// Servo names (pg/servo_name.h), labels only. 0x5F38-0x5F39 are taken on an open branch.
+// MSP2_WING_SERVO_NAMES reply: U8 servo count, U8 name length N, then per servo N bytes,
+// zero-padded. MSP2_WING_SET_SERVO_NAME request: U8 servo (0-based), then the name, up to
+// N printable ASCII bytes (none clears it).
+#define MSP2_WING_SERVO_NAMES                 0x5F3A
+#define MSP2_WING_SET_SERVO_NAME              0x5F3B
+// FBUS sniffer (drivers/fbus_sniffer.h): the frames passing between the radio and the
+// devices on the FBUS master line, for debugging. Only in builds with USE_FBUS_SNIFFER. Request: U8 flags, optional (bit 0
+// capture on, bit 1 also telemetry data frames and polls); none only reads. A request with
+// bit 0 clear stops the capture and empties it, and the capture stops by itself when no
+// request has had bit 0 set for 5 s. Reply: U8 payload version (1), U8 flags of the
+// running capture (0 when off), U32 time (ms), U16 frames dropped since the last reply,
+// U8 frames left to read, U8 frame count, then per frame, oldest first: U32 time (ms),
+// U8 direction (0 from radio, 1 to device, 2 from device, 3 to radio; bit 7 set on a
+// request from the radio that was not passed on), U8 physical ID, U8 frame ID, U16 App ID,
+// U32 data. Frames in a reply are removed from the capture.
+#define MSP2_WING_FBUS_SNIFFER                0x5F3C
+// CRSF sniffer (drivers/crsf_sniffer.h): the frames the CRSF sensors port receives, for
+// debugging. Only in builds with USE_CRSF_SNIFFER. Request: U8 flags, optional (bit 0
+// capture on, bit 1 also frames with a bad CRC), U8 frame type, optional (0: every type);
+// none only reads. A request with bit 0 clear stops the capture and empties it, and the
+// capture stops by itself when no request has had bit 0 set for 5 s. Reply: U8 payload
+// version (1), U8 flags of the running capture (0 when off), U32 time (ms), U16 frames
+// dropped since the last reply, U8 frames left to read, U8 frame count, then per frame,
+// oldest first: U32 time (ms), U8 flags (bit 0 CRC ok, bit 1 decoded, bit 2 skipped: lost
+// because the decoder had not taken the previous frame), U8 length, then the frame from
+// its address byte to its CRC. Frames in a reply are removed from the capture.
+#define MSP2_WING_CRSF_SNIFFER                0x5F3D
+// Base mode and throws (flight/base_mode.c, throwConfig_t, pidAxisConfig_t).
+// Reply: U8 payload version (5), U8 x3 throw (%) of the current rate profile,
+// U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current PID profile, then
+// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected), then of the current
+// PID profile, from version 5 the DAMPED lock (dampedLockConfig_t): U8 strength, leak time,
+// deadband, relax time, then, if the reply has it, U8 rate_mode (bit 0 roll, 1 pitch, 2 yaw: the RATE
+// switch applies to the axis, else it stays DAMPED). The throws share the axis expo
+// (MSP_RC_TUNING). Then, if the reply has it, U16 x3 damped_stick_rate (deg/s, 0 = off) of the PID
+// profile. Set: the same settings without the version byte and status, 20 bytes, or 14 without
+// damped_stick_rate, or 13 without rate_mode, or 9 without the lock too; what is left out keeps its value.
+#define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
+#define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
+// Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0
+// ground save being reported, bit 1 in-flight capture in use), S16 x3 saved trim, S16 x3 trim in
+// use (us from rc_center), U8 reason the last request was refused or ended without a trim
+// (trimCaptureReason_e, from version 2). Set: U8 action, 1 ground save (disarmed, sticks still 1 s), 2 clear
+// the saved trim. Both actions are refused (error) while armed.
+#define MSP2_WING_TRIM_CAPTURE                0x5F40
+#define MSP2_WING_SET_TRIM_CAPTURE            0x5F41
+
+// Bidirectional (4D) throttle and reverse flight (pg/reverse_flight.h), and its live state
+#define MSP2_WING_REVERSE_FLIGHT_CONFIG       0x5F42
+#define MSP2_WING_SET_REVERSE_FLIGHT_CONFIG   0x5F43
+#define MSP2_WING_REVERSE_FLIGHT_STATUS       0x5F44
 #define MSP_V2_FRAME                         255

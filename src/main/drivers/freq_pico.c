@@ -87,6 +87,8 @@ typedef struct {
 
     uint32_t timeout;
 
+    uint16_t edges;
+
     extiCallbackRec_t edgeCb;
 
     IO_t pin;
@@ -139,6 +141,9 @@ static void freqEdgeCallback(extiCallbackRec_t *cb)
     const uint32_t capture = getCycleCounter();
 
     if (input->enabled) {
+        // Raw edge count, also at speeds too low for a frequency reading
+        input->edges++;
+
         if (input->captured) {
             const uint32_t period = capture - input->capture;
             if (period) {
@@ -210,12 +215,13 @@ void freqInit(const freqConfig_t *freqConfig)
 
 void freqUpdate(void)
 {
-    const uint32_t now = getCycleCounter();
-
     for (int port = 0; port < FREQ_SENSOR_PORT_COUNT; port++) {
         freqInputPort_t *input = &freqInputPorts[port];
         if (input->enabled && input->captured) {
-            if (now - input->capture > input->timeout) {
+            // Read the capture first: an edge between the two reads must not
+            // put it after the current time
+            const uint32_t capture = input->capture;
+            if (getCycleCounter() - capture > input->timeout) {
                 input->freq = 0;
                 freqResetCapture(input, port);
             }
@@ -237,6 +243,22 @@ uint32_t getFreqSensorRPM(uint8_t port)
         return lrintf(freqInputPorts[port].freq * 60);
     }
     return 0;
+}
+
+uint16_t getFreqSensorEdgeCount(uint8_t port)
+{
+    if (port < FREQ_SENSOR_PORT_COUNT) {
+        return freqInputPorts[port].edges;
+    }
+    return 0;
+}
+
+bool getFreqSensorPinState(uint8_t port)
+{
+    if (port < FREQ_SENSOR_PORT_COUNT && freqInputPorts[port].enabled) {
+        return IORead(freqInputPorts[port].pin);
+    }
+    return false;
 }
 
 bool isFreqSensorPortInitialized(uint8_t port)

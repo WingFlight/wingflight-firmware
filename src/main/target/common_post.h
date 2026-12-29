@@ -149,6 +149,11 @@
 #define USE_SBUS_CHANNELS
 #endif
 
+// The FPGA mux carries the FBUS master line and needs the HAL UART send pin
+#if defined(USE_FBUS_MUX_FPGA) && (!defined(USE_FBUS_MASTER) || !defined(USE_HAL_DRIVER))
+#error "USE_FBUS_MUX_FPGA requires USE_FBUS_MASTER and the HAL UART driver"
+#endif
+
 #if !defined(USE_TELEMETRY_SMARTPORT) && !defined(USE_TELEMETRY_CRSF)
 #undef USE_MSP_OVER_TELEMETRY
 #endif
@@ -227,7 +232,7 @@
 #define USE_I2C_GYRO
 #endif
 
-#if defined(USE_GYRO_SPI_ICM20689) || defined(USE_GYRO_SPI_MPU6000) || defined(USE_GYRO_SPI_MPU6500) || defined(USE_GYRO_SPI_MPU9250) || defined(USE_GYRO_L3GD20) || defined(USE_GYRO_SPI_ICM42605) || defined(USE_GYRO_SPI_ICM42688P) || defined(USE_ACCGYRO_SPI_BMI088)
+#if defined(USE_GYRO_SPI_ICM20689) || defined(USE_GYRO_SPI_MPU6000) || defined(USE_GYRO_SPI_MPU6500) || defined(USE_GYRO_SPI_MPU9250) || defined(USE_GYRO_L3GD20) || defined(USE_GYRO_SPI_ICM42605) || defined(USE_GYRO_SPI_ICM42688P) || defined(USE_GYRO_SPI_ICM40608) || defined(USE_GYRO_SPI_IIM42652) || defined(USE_ACCGYRO_SPI_BMI088) || defined(USE_ACCGYRO_LSM6DSK320X) || defined(USE_ACCGYRO_BMI423)
 #define USE_SPI_GYRO
 #endif
 
@@ -352,7 +357,7 @@ extern uint8_t __config_start;   // configured via linker script when building b
 extern uint8_t __config_end;
 #endif
 
-#if defined(USE_EXST) && !defined(RAMBASED)
+#if (defined(USE_EXST) && !defined(RAMBASED)) || defined(USE_XIP)
 #define USE_FLASH_BOOT_LOADER
 #endif
 

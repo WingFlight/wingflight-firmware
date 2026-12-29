@@ -424,6 +424,7 @@ MCU_COMMON_SRC = \
             drivers/persistent_rp2350.c \
             drivers/pwm_motor_pico.c \
             drivers/pwm_servo_pico.c \
+            drivers/pwm_slice_pico.c \
             drivers/pwm_beeper_pico.c \
             drivers/gyro_clkin_pico.c \
             drivers/system_rp2350.c \

@@ -71,48 +71,55 @@ void pgResetFn_gainCurves(gainCurve_t *curve)
 // bytes at the new layout, matching the v6->v7 precedent. v10->v11: added
 // autohover.throttle_assist_gain/_max/_trigger_ms (3 new fields appended at
 // the tail of the autohover sub-struct, widening it again) - old saved
-// profiles reset to defaults, matching the v9->v10 precedent.
-PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfile_t, PID_PROFILE_COUNT, pidProfiles, PG_PID_PROFILE, 11);
+// profiles reset to defaults, matching the v9->v10 precedent. AUTO HOVER was
+// later removed without a version bump: its bytes stay as autohover_reserved.
+// v15->v0: default F lowered from 100 to 75 and B raised from 0 to 35 to cut
+// bounce back. The version field is 4 bits, so it wraps to 0; equality is
+// what pgLoad() checks, and no v0 save survives the EEPROM_CONF_VERSION bumps
+// since (174 -> 177), so a stale v0 record cannot be misread. v0->v1:
+// default P and I raised (roll and pitch P 120, I 60; yaw P 250, I 60), so
+// profiles reset to the new defaults. v1->v2: P and I raised by a further
+// 25% (roll and pitch P 150, I 75; yaw P 310, I 75), so the bottom of a 0-200%
+// master gain pot reaches a noticeable gain sooner. v2->v3: P and I lowered
+// (roll and pitch P 105, I 45; yaw P 190, I 45) and F lowered from 75 to 65:
+// a 3D pilot settled at about P 80 / I 38 effective, and with F 75 the
+// aircraft outran the stick (gyro/setpoint 1.19 on roll, so F 63 for 1.0).
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfile_t, PID_PROFILE_COUNT, pidProfiles, PG_PID_PROFILE, 3);
 
 void resetPidProfile(pidProfile_t *pidProfile)
 {
     RESET_CONFIG(pidProfile_t, pidProfile,
         .profileName = "",
         .pid = {
-            [PID_ROLL]  = { .P = 50, .I = 16, .D = 0, .F = 100, .B = 0, },
-            [PID_PITCH] = { .P = 50, .I = 16, .D = 0, .F = 100, .B = 0, },
-            [PID_YAW]   = { .P = 80, .I = 20, .D = 0, .F = 100, .B = 0, },
+            // Set from flown logs. At 100% master gain, P 105 gives 0.07% of
+            // full surface travel per deg/s of rate error, and I 45 builds
+            // about 0.9% of full travel per second per deg/s. P 50 / I 16
+            // barely moved the surfaces; P 150 / I 75 was flown at about 80%
+            // master gain and went wrong above it. Yaw runs hotter. F sets the
+            // surface for a held stick: at F 75 the aircraft outran the stick,
+            // and P on top of it ran the surfaces to their ends before full stick.
+            [PID_ROLL]  = { .P = 105, .I = 45, .D = 0, .F = 65, .B = 35, },
+            [PID_PITCH] = { .P = 105, .I = 45, .D = 0, .F = 65, .B = 35, },
+            [PID_YAW]   = { .P = 190, .I = 45, .D = 0, .F = 65, .B = 35, },
         },
         .pid_mode = 1,
         .master_gain = { [PID_ROLL] = 100, [PID_PITCH] = 100, [PID_YAW] = 100 },
         .gain_curve = { [PID_ROLL] = 0, [PID_PITCH] = 0, [PID_YAW] = 0 },
         .fw_tpa_gain = 100,
         .fw_tpa_curve = 0,
-        .iterm_decay_time = 6,
+        .iterm_decay_time = { 60, 60, 60 },
         .iterm_decay_limit = 35,
-        .iterm_relax_type = ITERM_RELAX_RPY,
         .iterm_relax_level = { 22, 22, 22 },
-        .iterm_relax_cutoff = { 10, 10, 10 },
+        .iterm_relax = { ITERM_RELAX_DEFAULT, ITERM_RELAX_DEFAULT, ITERM_RELAX_DEFAULT },
         .error_limit = { 45, 45, 60 },
         .dterm_cutoff = { 15, 15, 20 },
         .bterm_cutoff = { 15, 15, 20 },
         .gyro_cutoff = { 50, 50, 100 },
         .angle.level_strength = 40,
         .angle.level_limit = 55,
-        .horizon.level_strength = 40,
-        .horizon.transition = 75,
-        .horizon.tilt_effect = 75,
-        .horizon.tilt_expert_mode = false,
         .trainer.gain = 75,
         .trainer.angle_limit = 20,
         .trainer.lookahead_ms = 50,
-        .autohover.gain = 50,
-        .autohover.max_angle = 30,
-        .autohover.max_rate = 120,
-        .autohover.roll_deadband = 5,
-        .autohover.throttle_assist_gain = 0,
-        .autohover.throttle_assist_max = 15,
-        .autohover.throttle_assist_trigger_ms = 300,
         .atthold.gain = 40,
         .atthold.deadband = 5,
         .atthold.max_rate = 300,
@@ -131,6 +138,122 @@ void pgResetFn_pidProfiles(pidProfile_t *pidProfiles)
 }
 
 PG_REGISTER_ARRAY(attitudeLimits_t, PID_PROFILE_COUNT, attitudeLimits, PG_ATTITUDE_LIMITS, 0);
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(fwSpaConfig_t, PID_PROFILE_COUNT, fwSpaConfigs, PG_FW_SPA_CONFIG, 0);
+
+void resetFwSpaConfig(fwSpaConfig_t *config)
+{
+    RESET_CONFIG(fwSpaConfig_t, config,
+        .gain = 100,
+        .curve = 0,
+        .speed_max = FW_SPA_SPEED_MAX_DEFAULT,
+    );
+}
+
+void pgResetFn_fwSpaConfigs(fwSpaConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetFwSpaConfig(&configs[i]);
+    }
+}
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(levelConfig_t, PID_PROFILE_COUNT, levelConfigs, PG_LEVEL_CONFIG, 0);
+
+void resetLevelConfig(levelConfig_t *config)
+{
+    RESET_CONFIG(levelConfig_t, config,
+        .damping = 25,
+    );
+}
+
+void pgResetFn_levelConfigs(levelConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetLevelConfig(&configs[i]);
+    }
+}
+
+// v0->v1: default hold raised from 150 to 350 ms. Pilots flying pop tops and pinwheels found
+// stability came back too abruptly at the end of the snap. This group is separate from
+// pidProfile_t, so the bump resets only the snap relax settings.
+PG_REGISTER_ARRAY_WITH_RESET_FN(snapRelaxConfig_t, PID_PROFILE_COUNT, snapRelaxConfigs, PG_SNAP_RELAX_CONFIG, 1);
+
+void resetSnapRelaxConfig(snapRelaxConfig_t *config)
+{
+    RESET_CONFIG(snapRelaxConfig_t, config,
+        .strength = 100,
+        .threshold = 60,
+        .window = 400,
+        .hold = 350,
+    );
+}
+
+void pgResetFn_snapRelaxConfigs(snapRelaxConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetSnapRelaxConfig(&configs[i]);
+    }
+}
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(propHangConfig_t, PID_PROFILE_COUNT, propHangConfigs, PG_PROP_HANG_CONFIG, 0);
+
+void resetPropHangConfig(propHangConfig_t *config)
+{
+    RESET_CONFIG(propHangConfig_t, config,
+        .strength = 100,
+        .angle = 20,
+        .fade = 500,
+    );
+}
+
+void pgResetFn_propHangConfigs(propHangConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetPropHangConfig(&configs[i]);
+    }
+}
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs, PG_DAMPED_LOCK_CONFIG, 0);
+
+void resetDampedLockConfig(dampedLockConfig_t *config)
+{
+    RESET_CONFIG(dampedLockConfig_t, config,
+        .strength = 0,
+        .leak_time = 30,
+        .deadband = 5,
+        .relax_time = 20,
+    );
+}
+
+void pgResetFn_dampedLockConfigs(dampedLockConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetDampedLockConfig(&configs[i]);
+    }
+}
+
+// All 0 (off)
+PG_REGISTER_ARRAY(stickRateConfig_t, PID_PROFILE_COUNT, stickRateConfigs, PG_STICK_RATE_CONFIG, 0);
+
+// v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
+// v1->v2: rate_mode added.
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 2);
+
+void resetPidAxisConfig(pidAxisConfig_t *config)
+{
+    RESET_CONFIG(pidAxisConfig_t, config,
+        .iterm_stick_limit = { 0, 0, 0 },
+        .gyro_authority = { 40, 40, 40 },
+        .rate_mode = { 1, 1, 1 },
+    );
+}
+
+void pgResetFn_pidAxisConfigs(pidAxisConfig_t *configs)
+{
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        resetPidAxisConfig(&configs[i]);
+    }
+}
 
 uint8_t attitudeLimitDegrees(uint8_t override, uint8_t legacy, int axis)
 {

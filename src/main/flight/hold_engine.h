@@ -42,11 +42,16 @@ typedef struct {
     bool        Active;
     bool        Tracking[3];   // per-axis: true while that axis's target is free-tracking (its own
                                 // stick active, or still settling after the stick was released)
+    bool        Free[3];       // per-axis: never held, always tracking -- see quatHoldSetFree
     float       SettleTime[3]; // per-axis: seconds since that axis's stick returned inside the deadband
     float       StallTime[3];  // per-axis: seconds a frozen axis has had a large error with no motion
     float       BleedTime[3];  // per-axis: seconds of full-rate I decay left after a stall re-capture
     float       ErrorDeg[3];   // per-axis: attitude error last loop, degrees (before the pre-airborne scaling)
-    uint16_t    RecaptureCount; // stall re-captures since the mode engaged, all axes
+    bool        Lost[3];       // per-axis: target lost while turning away, tracking until the rotation stops
+    float       FadeTime[3];   // per-axis: seconds left of fading out a lost target's correction
+    float       FadeRate[3];   // per-axis: the lost target's command less the incoming setpoint at the loss, deg/s
+    bool        FadeCapture[3]; // per-axis: FadeRate still to be taken relative to the incoming setpoint
+    uint16_t    RecaptureCount; // stall and lost-target re-captures since the mode engaged, all axes
     int8_t      LastRecaptureAxis; // axis of the most recent stall re-capture, -1 if none yet
     float       Gain;          // deg/s of correction rate per degree of attitude error
     float       Deadband;      // fraction (0..1) of stick deflection that keeps an axis tracking
@@ -58,6 +63,14 @@ typedef struct {
 // gain is already scaled to deg/s per degree; deadband is a fraction (constrained to 0..1 here).
 void quatHoldInit(quatHold_t *hold, float gain, float deadband, float maxRate);
 void quatHoldSetGain(quatHold_t *hold, float gain);
+
+// Marks an axis the hold has no actuator for, e.g. roll on a pitch/yaw-only thrust-vector nozzle.
+// A free axis always tracks, so it never builds an error it cannot correct. With exactly one free
+// axis the hold keeps only where that body axis points and ignores rotation about it: the target
+// is re-based on the current attitude every loop with the twist about the free axis removed, so
+// the held direction stays fixed in the world while the airframe turns about it. Two or more free
+// axes simply track. Engines that never call this hold all three axes.
+void quatHoldSetFree(quatHold_t *hold, int axis, bool free);
 
 // Call every PID loop with the desired engaged state; captures a fresh target on the rising edge.
 void quatHoldSetState(quatHold_t *hold, bool state);
@@ -80,8 +93,9 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint);
 // (debug[0] is the setpoint/rate), in this order:
 //   0 error, degrees x10        1 stall timer, ms (a re-capture fires at HOLD_STALL_TIME_S)
 //   2 bleed timer, ms           3 stall re-capture count, all axes (wraps at 32768)
-//   4 last re-captured axis, -1 none    5 tracking bitmask (bit 0 roll, 1 pitch, 2 yaw)
+//   4 last re-captured axis, -1 none    5 tracking bitmask (bit 0 roll, 1 pitch, 2 yaw),
+//                                         bit 3 set while this axis's target is lost
 // The re-capture is otherwise silent to the pilot, so the count stepping is the tell-tale that a
-// hold gave up on an axis.
+// hold gave up on an axis (stalled, or lost more than 90 degrees away).
 #define QUATHOLD_DEBUG_COUNT 6
 void quatHoldGetDebug(const quatHold_t *hold, int axis, int16_t out[QUATHOLD_DEBUG_COUNT]);

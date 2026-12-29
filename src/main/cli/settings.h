@@ -109,7 +109,6 @@ typedef enum {
     TABLE_SWITCH_MODE,
 #endif
     TABLE_MODEL_TYPE,
-    TABLE_ITERM_RELAX_TYPE,
 #ifdef USE_ESC_SENSOR
     TABLE_ESC_SENSOR_PROTO,
 #endif
@@ -121,6 +120,11 @@ typedef enum {
     TABLE_SMARTFUEL_MODE,
 #endif
     TABLE_GOVERNOR_MODE,
+    TABLE_THROTTLE_MODE,
+    TABLE_REVERSE_GYRO,
+#ifdef USE_FBUS_MUX_FPGA
+    TABLE_FBUS_MUX_MODE,
+#endif
 
     LOOKUP_TABLE_COUNT
 } lookupTableIndex_e;

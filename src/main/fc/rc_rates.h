@@ -24,7 +24,6 @@
 
 #define CONTROL_RATE_CONFIG_RC_EXPO_MAX         100
 #define CONTROL_RATE_CONFIG_RC_RATES_MAX        200
-#define CONTROL_RATE_CONFIG_SUPER_RATE_MAX      100
 
 #define SETPOINT_RATE_LIMIT                     2000
 
@@ -38,9 +37,6 @@ void changeControlRateProfile(uint8_t controlRateProfileIndex);
 void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex);
 
 ADJFUN_DECLARE(RATE_PROFILE)
-ADJFUN_DECLARE(PITCH_SRATE)
-ADJFUN_DECLARE(ROLL_SRATE)
-ADJFUN_DECLARE(YAW_SRATE)
 ADJFUN_DECLARE(PITCH_RC_RATE)
 ADJFUN_DECLARE(ROLL_RC_RATE)
 ADJFUN_DECLARE(YAW_RC_RATE)

@@ -40,8 +40,6 @@
 #include "fc/rc_modes.h"
 #include "fc/rc.h"
 
-#include "flight/autohover.h"
-#include "flight/autohover_authority.h"
 #include "flight/failsafe.h"
 #include "flight/gps_nav.h"
 #include "flight/pid.h"
@@ -51,11 +49,13 @@
 #include "flight/wiggle.h"
 #include "flight/logic_condition.h"
 #include "flight/governor.h"
+#include "flight/reverse_flight.h"
 #include "flight/setpoint.h"
 
 #include "rx/rx.h"
 
 #include "pg/mixer.h"
+#include "pg/motor.h"
 
 #include "sensors/gyro.h"
 
@@ -68,6 +68,8 @@
 STATIC_ASSERT(MIXER_INPUT_COUNT <= 64, mixer_input_count_exceeds_mapping_bits);
 STATIC_ASSERT(MAX_SUPPORTED_RC_CHANNEL_COUNT == 18 + (MIXER_IN_RC_CHANNEL_24 - MIXER_IN_RC_CHANNEL_19 + 1),
               mixer_rc_channel_inputs_mismatch);
+
+STATIC_ASSERT(MIXER_SERVO_OFFSET + MAX_SUPPORTED_SERVOS <= MIXER_MOTOR_OFFSET, mixer_servo_outputs_overlap_motors);
 
 typedef struct {
 
@@ -106,6 +108,35 @@ bool mixerSaturated(uint8_t index)
     return (mixer.saturation[index] > 0);
 }
 
+// True if any active rule reads this input. Reads the rules directly rather than the mapping
+// built in mixerInit(), because MSP_SET_MIXER_RULE edits rules live.
+bool mixerInputUsed(uint8_t index)
+{
+    for (int i = 0; i < MIXER_RULE_COUNT; i++) {
+        if (mixerRules(i)->oper != MIXER_OP_NUL && mixerRules(i)->input == index) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// True while PASSTHROUGH or MANUAL replaces the PID output on the stabilized roll/pitch/yaw
+// inputs. Failsafe overrides both (see mixerUpdateInputs()).
+bool mixerStabilizationBypassed(void)
+{
+    return !failsafeIsActive() && (IS_RC_MODE_ACTIVE(BOXPASSTHROUGH) || IS_RC_MODE_ACTIVE(BOXMANUAL));
+}
+
+// True while the thrust vector inputs are not driven by the TV loop: PASSTHROUGH always
+// zeroes them, and with bidirectional (4D) throttle MANUAL drives the gimbal straight from
+// the sticks as well, so MANUAL flies exactly like the stabilised modes minus the gyro.
+bool mixerVectorBypassed(void)
+{
+    return mixerStabilizationBypassed() &&
+        (IS_RC_MODE_ACTIVE(BOXPASSTHROUGH) || reverseFlightIsEnabled());
+}
+
 void mixerSaturateInput(uint8_t index)
 {
     mixer.saturation[index] = MIXER_SATURATION_TIME;
@@ -127,21 +158,48 @@ void mixerSaturateOutput(uint8_t index)
     }
 }
 
+// Lapse time of an override set with a timeout (MSP_SET_MIXER_OVERRIDE with the
+// optional timeout field). An override set without one stays until cleared.
+static timeMs_t mixerOverrideExpiryMs[MIXER_INPUT_COUNT];
+static bool     mixerOverrideTimed[MIXER_INPUT_COUNT];
+
+static int16_t mixerCurrentOverride(uint8_t index)
+{
+    if (mixerOverrideTimed[index] && OVERRIDE_EXPIRED(millis(), mixerOverrideExpiryMs[index])) {
+        mixer.override[index] = MIXER_OVERRIDE_OFF;
+        mixerOverrideTimed[index] = false;
+    }
+    return mixer.override[index];
+}
+
 int16_t mixerGetOverride(uint8_t index)
 {
-    return mixer.override[index];
+    return mixerCurrentOverride(index);
 }
 
 int16_t mixerSetOverride(uint8_t index, int16_t value)
 {
+    mixerOverrideTimed[index] = false;
     return mixer.override[index] = value;
+}
+
+void mixerSetOverrideTimed(uint8_t index, int16_t value, uint16_t timeoutMs)
+{
+    mixer.override[index] = value;
+    mixerOverrideExpiryMs[index] = OVERRIDE_EXPIRY_MS(millis(), timeoutMs);
+    mixerOverrideTimed[index] = true;
+}
+
+static bool mixerOverrideSet(uint8_t index)
+{
+    const int16_t ovr = mixerCurrentOverride(index);
+    return (ovr >= MIXER_OVERRIDE_MIN && ovr <= MIXER_OVERRIDE_MAX) || ovr == MIXER_OVERRIDE_PASSTHROUGH;
 }
 
 bool isMixerOverrideActive(void)
 {
     for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
-        const int16_t ovr = mixer.override[i];
-        if ((ovr >= MIXER_OVERRIDE_MIN && ovr <= MIXER_OVERRIDE_MAX) || ovr == MIXER_OVERRIDE_PASSTHROUGH)
+        if (mixerOverrideSet(i))
             return true;
     }
     return false;
@@ -157,17 +215,12 @@ static inline void mixerApplyInputLimit(int index, float value)
     float in_min = in->min / 1000.0f;
     float in_max = in->max / 1000.0f;
 
-#ifdef USE_ACC
-    // While AUTOHOVER is holding, the stabilised-yaw input's rate stops acting as a ceiling on rudder
-    // travel (it still acts as gain) -- see autohover_authority.h. Applied here rather than in
-    // mixerUpdateRules() so PASSTHROUGH/MANUAL, which write their inputs directly, are unaffected and
-    // so mixer.input[] (and the blackbox mixer[] field) stay in plain PID-output units.
-    if (index == MIXER_IN_STABILIZED_YAW && autoHoverIsHolding(FD_YAW)) {
-        const float scale = autoHoverYawAuthorityScale(in->rate);
-        in_min *= scale;
-        in_max *= scale;
+    // With bidirectional (4D) throttle the throttle inputs run -1..1. Their stored
+    // minimum is 0 for a normal motor, so mirror the maximum instead.
+    if (reverseFlightIsEnabled() &&
+        (index == MIXER_IN_STABILIZED_THROTTLE || index == MIXER_IN_RC_COMMAND_THROTTLE)) {
+        in_min = -in_max;
     }
-#endif
 
     // Constrain and saturate. +-Inf are still correctly caught below even
     // under -ffast-math (see constrainf() in common/maths.h). A NaN input
@@ -232,10 +285,11 @@ static void mixerSetInput(int index, float value)
 {
     // Use override or wiggle only if not armed
     if (!ARMING_FLAG(ARMED)) {
-        if (mixer.override[index] >= MIXER_OVERRIDE_MIN && mixer.override[index] <= MIXER_OVERRIDE_MAX) {
-            value = mixer.override[index] / 1000.0f;
+        const int16_t ovr = mixerCurrentOverride(index);
+        if (ovr >= MIXER_OVERRIDE_MIN && ovr <= MIXER_OVERRIDE_MAX) {
+            value = ovr / 1000.0f;
         }
-        else if (mixer.override[index] == MIXER_OVERRIDE_PASSTHROUGH) {
+        else if (ovr == MIXER_OVERRIDE_PASSTHROUGH) {
             value = mixerGetPassthroughInput(index, value);
         }
         else if (wiggleActive()) {
@@ -245,6 +299,24 @@ static void mixerSetInput(int index, float value)
     }
 
     mixerApplyInputLimit(index, value);
+}
+
+// Writes a PASSTHROUGH/MANUAL value to a stabilized input, unless a bench override holds it.
+// Overrides only apply while disarmed (see mixerSetInput()), and a setup tool that holds an
+// axis must win over the pilot's mode switch, or the radio keeps moving the surface.
+// The same goes for a wiggle: mixerSetInput() has already put it on roll/pitch/yaw, and
+// the indication must show whatever flight mode the switches happen to select.
+static void mixerSetBypassInput(int index, float value)
+{
+    if (!ARMING_FLAG(ARMED)) {
+        if (mixerOverrideSet(index)) {
+            return;
+        }
+        if (wiggleActive() && index >= MIXER_IN_STABILIZED_ROLL && index <= MIXER_IN_STABILIZED_YAW) {
+            return;
+        }
+    }
+    mixer.input[index] = value;
 }
 
 // Curves have at most MIXER_CURVE_POINTS (9) points, so a linear scan is
@@ -313,8 +385,8 @@ static void mixerUpdateInputs(void)
     mixerSetInput(MIXER_IN_RC_COMMAND_PITCH, getRcDeflection(PITCH));
     mixerSetInput(MIXER_IN_RC_COMMAND_YAW, getRcDeflection(YAW));
 
-    // Throttle input
-    mixerSetInput(MIXER_IN_RC_COMMAND_THROTTLE, getThrottle());
+    // Throttle input (signed with bidirectional throttle)
+    mixerSetInput(MIXER_IN_RC_COMMAND_THROTTLE, getThrottleSigned());
 
     // RC channels
     // CH1-18 are contiguous from MIXER_IN_RC_CHANNEL_ROLL; CH19-24 follow the
@@ -329,14 +401,12 @@ static void mixerUpdateInputs(void)
     mixerSetInput(MIXER_IN_STABILIZED_PITCH, pidGetOutput(PID_PITCH));
     mixerSetInput(MIXER_IN_STABILIZED_YAW, pidGetOutput(PID_YAW));
 
-    // Independent Thrust Vector stabilised inputs. Left at their zero default
-    // when the feature is disabled, so any mixer rule referencing them is a
-    // harmless no-op.
-    if (featureIsEnabled(FEATURE_THRUST_VECTOR)) {
-        mixerSetInput(MIXER_IN_STABILIZED_TV_ROLL, tvPidGetOutput(PID_ROLL));
-        mixerSetInput(MIXER_IN_STABILIZED_TV_PITCH, tvPidGetOutput(PID_PITCH));
-        mixerSetInput(MIXER_IN_STABILIZED_TV_YAW, tvPidGetOutput(PID_YAW));
-    }
+    // Independent Thrust Vector stabilised inputs. Zero while BOXTHRUSTVECTOR is
+    // off (the TV loop is reset then, see subTaskPidController()), so a mixer rule
+    // referencing them is a harmless no-op until the switch is on.
+    mixerSetInput(MIXER_IN_STABILIZED_TV_ROLL, tvPidGetOutput(PID_ROLL));
+    mixerSetInput(MIXER_IN_STABILIZED_TV_PITCH, tvPidGetOutput(PID_PITCH));
+    mixerSetInput(MIXER_IN_STABILIZED_TV_YAW, tvPidGetOutput(PID_YAW));
 
     // BOXPASSTHROUGH/BOXMANUAL bypass PID/leveling entirely, taking whatever the RC channel
     // currently reads. During a real signal loss, aux/mode channels hold their last value
@@ -346,43 +416,56 @@ static void mixerUpdateInputs(void)
     // self-leveling failsafe.c's FAILSAFE_MODE is specifically meant to provide (see
     // leveling.c's angleModeApply(), which FAILSAFE_MODE/RTH_MODE/GPS_RESCUE_MODE already
     // trigger). Once failsafe is genuinely active, it takes priority over both regardless of
-    // switch state.
-    if (!failsafeIsActive()) {
+    // switch state. The PID loop stops integrating I under the same condition (pid.c).
+    if (mixerStabilizationBypassed()) {
         // BOXPASSTHROUGH mode: replace stabilized inputs with raw RC channels, bypassing the
         // rates/expo curve as well as PID - direct radio to surfaces. Takes priority over MANUAL
         // if both happen to be active at once.
         if (IS_RC_MODE_ACTIVE(BOXPASSTHROUGH)) {
-            mixer.input[MIXER_IN_STABILIZED_ROLL]  = mixer.input[MIXER_IN_RC_CHANNEL_ROLL];
-            mixer.input[MIXER_IN_STABILIZED_PITCH] = mixer.input[MIXER_IN_RC_CHANNEL_PITCH];
+            mixerSetBypassInput(MIXER_IN_STABILIZED_ROLL, mixer.input[MIXER_IN_RC_CHANNEL_ROLL]);
+            mixerSetBypassInput(MIXER_IN_STABILIZED_PITCH, mixer.input[MIXER_IN_RC_CHANNEL_PITCH]);
             // Yaw command is reversed in setpoint.c relative to raw RC (unlike other axes);
             // keep the same reversal here so passthrough yaw direction matches stabilized.
-            mixer.input[MIXER_IN_STABILIZED_YAW]   = -mixer.input[MIXER_IN_RC_CHANNEL_YAW];
+            mixerSetBypassInput(MIXER_IN_STABILIZED_YAW, -mixer.input[MIXER_IN_RC_CHANNEL_YAW]);
             // No raw RC channel is mapped to the independent TV axes, so the only safe
             // bypass is neutral: zero the TV stabilized inputs rather than leave any
             // TV-driven actuator still under PID stabilization during a passthrough bailout.
-            mixer.input[MIXER_IN_STABILIZED_TV_ROLL]  = 0;
-            mixer.input[MIXER_IN_STABILIZED_TV_PITCH] = 0;
-            mixer.input[MIXER_IN_STABILIZED_TV_YAW]   = 0;
+            mixerSetBypassInput(MIXER_IN_STABILIZED_TV_ROLL, 0);
+            mixerSetBypassInput(MIXER_IN_STABILIZED_TV_PITCH, 0);
+            mixerSetBypassInput(MIXER_IN_STABILIZED_TV_YAW, 0);
         }
         // BOXMANUAL mode: replace stabilized inputs with the same rates/expo-shaped setpoint the
         // PID rate loop targets, but skip the gyro-corrected PID output itself - same stick feel as
         // stabilized flight, no stabilization. getManualDeflection() already matches the stabilized
         // sign convention (yaw included), so no extra reversal is needed here.
-        else if (IS_RC_MODE_ACTIVE(BOXMANUAL)) {
-            mixer.input[MIXER_IN_STABILIZED_ROLL]  = getManualDeflection(FD_ROLL);
-            mixer.input[MIXER_IN_STABILIZED_PITCH] = getManualDeflection(FD_PITCH);
-            mixer.input[MIXER_IN_STABILIZED_YAW]   = getManualDeflection(FD_YAW);
+        // With bidirectional (4D) throttle MANUAL is exactly the stabilised mode without the
+        // gyro: the stick moves the surfaces and the gimbal the same way in both directions
+        // there too (reverse flight only reverses the gyro's correction), except on an axis
+        // with reverse_*_stick ON, where it reverses as in stabilised flight. The gimbal
+        // follows the stick here rather than the TV loop. The signs are 1 with normal throttle.
+        else {
+            mixerSetBypassInput(MIXER_IN_STABILIZED_ROLL, getManualDeflection(FD_ROLL) * reverseFlightGetManualSign(FD_ROLL));
+            mixerSetBypassInput(MIXER_IN_STABILIZED_PITCH, getManualDeflection(FD_PITCH) * reverseFlightGetManualSign(FD_PITCH));
+            mixerSetBypassInput(MIXER_IN_STABILIZED_YAW, getManualDeflection(FD_YAW) * reverseFlightGetManualSign(FD_YAW));
+
+            // Only with the THRUST VECTOR switch on, as for the TV loop
+            if (reverseFlightIsEnabled() && IS_RC_MODE_ACTIVE(BOXTHRUSTVECTOR)) {
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_ROLL, getTvManualDeflection(FD_ROLL) * reverseFlightGetManualVectorSign(FD_ROLL));
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_PITCH, getTvManualDeflection(FD_PITCH) * reverseFlightGetManualVectorSign(FD_PITCH));
+                mixerSetBypassInput(MIXER_IN_STABILIZED_TV_YAW, getTvManualDeflection(FD_YAW) * reverseFlightGetManualVectorSign(FD_YAW));
+            }
         }
+    }
+
+    // Bidirectional (4D) throttle: the motor command after the reversal dwell, zero in
+    // failsafe (flight/reverse_flight.c). No GPS nav (indoor 4D) and no governor.
+    if (reverseFlightIsEnabled()) {
+        mixerSetInput(MIXER_IN_STABILIZED_THROTTLE, reverseFlightGetThrottle());
+        return;
     }
 
     // Update throttle (governor holds RPM/throttle per its configured mode when BOXGOVERNOR is engaged)
     float throttle = getThrottle();
-#ifdef USE_ACC
-    // AUTOHOVER's optional throttle assist (disabled by default) is added here, before governorApply,
-    // so any governor-side slew/ceiling still applies on top as a second layer of limiting. It's a
-    // no-op (returns 0) whenever the mode is inactive or the assist isn't configured/triggered.
-    throttle = constrainf(throttle + autoHoverThrottleBoost(), 0.0f, 1.0f);
-#endif
 #ifdef USE_GPS_NAV
     // GPS LOITER/RTH fly at the configured nav_throttle rather than wherever the pilot's stick
     // happened to be when the switch was flipped -- nav only commands attitude, so manual
@@ -437,6 +520,23 @@ void mixerUpdate(timeUs_t currentTimeUs)
 
     // Evaluate rule-based mixer
     mixerUpdateRules();
+
+    // Bidirectional (4D) throttle: each bidirectional motor stays on the side of the motor
+    // command and stops with it, whatever a differential thrust rule adds. A clamped motor
+    // saturates its inputs, so the yaw I-term holds instead of winding up.
+    if (reverseFlightIsEnabled()) {
+        for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
+            if (motorConfig()->dev.motorControlMode[i] != MOTOR_CONTROL_BIDIR)
+                continue;
+            const int index = MIXER_MOTOR_OFFSET + i;
+            const float clamped = reverseFlightClampMotor(mixer.output[index]);
+            if (clamped != mixer.output[index]) {
+                mixer.output[index] = clamped;
+                if (reverseFlightGetThrottle() != 0)
+                    mixerSaturateMotorOutput(i);
+            }
+        }
+    }
 }
 
 void INIT_CODE validateAndFixMixerConfig(void)
@@ -565,12 +665,12 @@ void set_ADJUSTMENT_DIFF_THRUST_YAW_GAIN(int value)
     applyRoleWeight(MIXER_RULE_ROLE_DIFFERENTIAL_THRUST_YAW, &value, true);
 }
 
-static void INIT_CODE setMapping(uint8_t in, uint8_t out)
+static void setMapping(uint8_t in, uint8_t out)
 {
     mixer.mapping[out] = MIXER_INPUT_BIT(in);
 }
 
-static void INIT_CODE addMapping(uint8_t in, uint8_t out)
+static void addMapping(uint8_t in, uint8_t out)
 {
     mixer.mapping[out] |= MIXER_INPUT_BIT(in);
 }
@@ -578,15 +678,14 @@ static void INIT_CODE addMapping(uint8_t in, uint8_t out)
 #define addServoMapping(INDEX,SERVO)    addMapping((INDEX), mixerServoOutputIndex(SERVO))
 #define addMotorMapping(INDEX,MOTOR)    addMapping((INDEX), MIXER_MOTOR_OFFSET + (MOTOR))
 
-void INIT_CODE mixerInit(void)
+// Rebuild the output -> inputs map that mixerSaturateOutput() uses to flag the
+// stabilized inputs feeding a servo at its travel limit. Called at init and after
+// every rule write or reset (MSP_SET_MIXER_RULE, CLI "mixer rule", "mixer reset"),
+// so anti-windup follows the current wiring rather than the boot-time one.
+void mixerUpdateMapping(void)
 {
     for (int i = 0; i < MIXER_OUTPUT_COUNT; i++) {
-        mixer.output[i] = 0;
         mixer.mapping[i] = 0;
-    }
-
-    for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
-        mixer.override[i] = MIXER_OVERRIDE_OFF;
     }
 
     for (int i = 0; i < MIXER_RULE_COUNT; i++)
@@ -604,6 +703,19 @@ void INIT_CODE mixerInit(void)
                 break;
         }
     }
+}
+
+void INIT_CODE mixerInit(void)
+{
+    for (int i = 0; i < MIXER_OUTPUT_COUNT; i++) {
+        mixer.output[i] = 0;
+    }
+
+    for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
+        mixer.override[i] = MIXER_OVERRIDE_OFF;
+    }
+
+    mixerUpdateMapping();
 
     wiggleInit();
 }

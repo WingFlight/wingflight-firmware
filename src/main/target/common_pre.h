@@ -256,7 +256,7 @@ extern uint8_t _dmaram_end__;
 #define USE_FBUS_MASTER         // FBUS Master feature
 #define USE_SPORT_MASTER        // S.Port master feature
 #define USE_CRSF_SENSORS        // CRSF sensor input feature
-#define USE_RX_INPUT_BACKUP     // Secondary backup RX input, instant failover when the main RX link is lost
+#define USE_RX_INPUT_BACKUP     // Up to two backup RX inputs, instant failover when the main RX link is lost
 #define USE_RX_INPUT_BACKUP_SBUS // SBUS provider for USE_RX_INPUT_BACKUP
 #define USE_RX_INPUT_BACKUP_FBUS // FBUS + FPort2 providers for USE_RX_INPUT_BACKUP
 #define USE_RX_INPUT_BACKUP_FPORT // FPort provider for USE_RX_INPUT_BACKUP
@@ -293,6 +293,7 @@ extern uint8_t _dmaram_end__;
 #define USE_SERIALRX_FPORT      // FrSky FPort
 #define USE_SERIALRX_FBUS       // FrSky FBUS/FPORT2
 #define USE_SMARTFUEL
+#define USE_TUNE_ADVISOR        // In-flight FF / bounce statistics over MSP (flight/tune_advisor.c)
 #define USE_TELEMETRY_CRSF
 #define USE_TELEMETRY_SRXL
 

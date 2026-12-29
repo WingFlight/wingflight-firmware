@@ -20,7 +20,7 @@
 #include "pg/pg.h"
 #include "pg/pid.h"
 
-// Config for the independent Thrust Vector PID loop (FEATURE_THRUST_VECTOR).
+// Config for the independent Thrust Vector PID loop.
 // A deliberately trimmed-down sibling of pidProfile_t: no pid_mode, gain_curve,
 // fw_tpa, trainer, or cross-axis relax -- those are all main-loop flight-mode
 // concerns that don't apply to a raw vectoring actuator loop. PID_PROFILE_COUNT
@@ -28,7 +28,7 @@
 // currentTvPidProfile/changeTvProfile() in config/config.c.
 //
 // The one exception is `hold`: an independent attitude/heading hold, engaged by
-// its own switch (BOXTVHOLD) rather than the main loop's ANGLE/AUTOHOVER/ATTHOLD
+// its own switch (BOXTVHOLD) rather than the main loop's ANGLE/ATTHOLD
 // chain, so the vectored nozzle can hold heading/attitude while the aerodynamic
 // control surfaces stay in plain rate/acro under the pilot's stick. See
 // flight/tv_hold.c -- it deliberately re-derives atthold.c's quaternion
@@ -39,13 +39,13 @@ typedef struct tvPidProfile_s {
     pidf_t   pid[PID_ITEM_COUNT];
 
     uint16_t master_gain[PID_AXIS_COUNT]; // Live per-axis P/I/D/F scale, percent (100 = unscaled) - in-flight tuning aid, doesn't alter the underlying gains
+    uint8_t  gain_curve[PID_AXIS_COUNT];  // 0=none, 1..GAIN_CURVE_COUNT = gainCurves(idx-1), scales master_gain by |stick deflection| - mirrors pidProfile_t.gain_curve
 
-    uint8_t  iterm_decay_time;
+    uint8_t  iterm_decay_time[PID_AXIS_COUNT];
     uint8_t  iterm_decay_limit;
 
-    uint8_t  iterm_relax_type;
     uint8_t  iterm_relax_level[PID_AXIS_COUNT];
-    uint8_t  iterm_relax_cutoff[PID_AXIS_COUNT];
+    uint8_t  iterm_relax[PID_AXIS_COUNT];  // I-term relax score, ITERM_RELAX_MIN..MAX
 
     uint8_t  error_limit[PID_AXIS_COUNT];
 

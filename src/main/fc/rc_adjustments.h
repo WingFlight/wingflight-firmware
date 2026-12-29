@@ -43,9 +43,11 @@ typedef enum {
     ADJUSTMENT_OSD_PROFILE              = 4,  // reserved (OSD removed) -- do not reuse
 
     // Rates
-    ADJUSTMENT_PITCH_SRATE              = 5,
-    ADJUSTMENT_ROLL_SRATE               = 6,
-    ADJUSTMENT_YAW_SRATE                = 7,
+    // Shape (srate) adjustments were removed (Shape is gone; expo is shared by RATE and
+    // the throws). IDs kept as reserved placeholders for config compatibility -- do not reuse.
+    ADJUSTMENT_PITCH_SRATE              = 5,  // reserved
+    ADJUSTMENT_ROLL_SRATE               = 6,  // reserved
+    ADJUSTMENT_YAW_SRATE                = 7,  // reserved
     ADJUSTMENT_PITCH_RC_RATE            = 8,
     ADJUSTMENT_ROLL_RC_RATE             = 9,
     ADJUSTMENT_YAW_RC_RATE              = 10,
@@ -95,7 +97,7 @@ typedef enum {
 
     // Leveling
     ADJUSTMENT_ANGLE_LEVEL_GAIN         = 45,
-    ADJUSTMENT_HORIZON_LEVEL_GAIN       = 46,
+    ADJUSTMENT_HORIZON_LEVEL_GAIN       = 46,  // reserved (HORIZON removed) -- do not reuse
     ADJUSTMENT_ACRO_TRAINER_GAIN        = 47,
 
     // Governor
@@ -158,18 +160,18 @@ typedef enum {
     ADJUSTMENT_MASTER_GAIN_ROLL          = 85,
     ADJUSTMENT_MASTER_GAIN_YAW           = 86,
 
-    // Auto Hover
-    ADJUSTMENT_AUTOHOVER_GAIN            = 87,
+    ADJUSTMENT_AUTOHOVER_GAIN            = 87,  // reserved (AUTO HOVER removed) -- do not reuse
 
     // Att Hold
     ADJUSTMENT_ATTHOLD_GAIN               = 88,
 
-    // Servo axis trim (runtime-only, shifts servo center points per axis)
-    ADJUSTMENT_SERVO_TRIM_ROLL            = 89,
-    ADJUSTMENT_SERVO_TRIM_PITCH           = 90,
-    ADJUSTMENT_SERVO_TRIM_YAW             = 91,
+    // Servo trim adjustments were removed (radio trim is taken over in flight by TRIM CAPTURE).
+    // IDs kept as reserved placeholders for config compatibility -- do not reuse.
+    ADJUSTMENT_SERVO_TRIM_ROLL            = 89,  // reserved
+    ADJUSTMENT_SERVO_TRIM_PITCH           = 90,  // reserved
+    ADJUSTMENT_SERVO_TRIM_YAW             = 91,  // reserved
 
-    // Thrust Vector -- independent PID loop (FEATURE_THRUST_VECTOR)
+    // Thrust Vector -- independent PID loop
     ADJUSTMENT_TV_MASTER_GAIN_ROLL         = 92,
     ADJUSTMENT_TV_MASTER_GAIN_PITCH        = 93,
     ADJUSTMENT_TV_MASTER_GAIN_YAW          = 94,
@@ -202,13 +204,32 @@ typedef enum {
     ADJUSTMENT_FLAP_COMPENSATION_GAIN       = 112,
     ADJUSTMENT_DIFF_THRUST_YAW_GAIN         = 113,
 
+    // Per-axis I-term decay time (0.01 s) -- how long the rate loop remembers a disturbance
+    ADJUSTMENT_ITERM_DECAY_TIME_ROLL        = 114,
+    ADJUSTMENT_ITERM_DECAY_TIME_PITCH       = 115,
+    ADJUSTMENT_ITERM_DECAY_TIME_YAW         = 116,
+    ADJUSTMENT_TV_ITERM_DECAY_TIME_ROLL     = 117,
+    ADJUSTMENT_TV_ITERM_DECAY_TIME_PITCH    = 118,
+    ADJUSTMENT_TV_ITERM_DECAY_TIME_YAW      = 119,
+
+    // Per-axis I-term relax score (1-10, higher = more relax, less bounce-back)
+    ADJUSTMENT_ITERM_RELAX_ROLL              = 120,
+    ADJUSTMENT_ITERM_RELAX_PITCH             = 121,
+    ADJUSTMENT_ITERM_RELAX_YAW               = 122,
+    ADJUSTMENT_TV_ITERM_RELAX_ROLL           = 123,
+    ADJUSTMENT_TV_ITERM_RELAX_PITCH          = 124,
+    ADJUSTMENT_TV_ITERM_RELAX_YAW            = 125,
+
+    // DAMPED lock strength, percent (0 = off) -- flight/damped_lock.c
+    ADJUSTMENT_DAMPED_LOCK                   = 126,
+
     ADJUSTMENT_FUNCTION_COUNT
 } adjustmentFunc_e;
 
 
+bool dampedLockChannelAvailable(int index, uint8_t channel);
 void adjustmentRangeInit(void);
 void adjustmentRangeReset(int index);
-void resyncServoTrimAdjustments(void);
 
 void processRcAdjustments(void);
 

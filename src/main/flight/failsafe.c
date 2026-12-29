@@ -101,6 +101,7 @@ void failsafeInit(void)
 {
     failsafeState.events = 0;
     failsafeState.monitoring = false;
+    failsafeState.active = false;
 
     return;
 }
@@ -164,8 +165,14 @@ void failsafeOnRxSuspend(uint32_t usSuspendPeriod)
 
 void failsafeOnRxResume(void)
 {
-    failsafeState.validRxDataReceivedAt = millis();                     // prevent RX link down trigger, restart rx link up
-    failsafeState.rxLinkState = FAILSAFE_RXLINK_UP;                     // do so while rx link is up
+    // Called after an EEPROM write, which also runs from the delayed write that
+    // follows a failsafe disarm. Only restart the link-up state if the receiver is
+    // actually delivering frames; otherwise a glide with no link was declared
+    // recovered 1 s after the motor cut, ending FAILSAFE_MODE and its leveling.
+    if (rxIsReceivingSignal()) {
+        failsafeState.validRxDataReceivedAt = millis();                 // prevent RX link down trigger, restart rx link up
+        failsafeState.rxLinkState = FAILSAFE_RXLINK_UP;                 // do so while rx link is up
+    }
 }
 
 void failsafeOnValidDataReceived(void)
@@ -208,7 +215,7 @@ void failsafeOnValidDataFailed(void)
     }
 }
 
-void failsafeCheckDataFailurePeriod(void)
+NOINLINE void failsafeCheckDataFailurePeriod(void)
 // runs directly from scheduler, every 10ms, to validate the link
 {
     if (cmp32(millis(), failsafeState.validRxDataReceivedAt) > (int32_t)failsafeState.rxDataFailurePeriod) {
@@ -224,7 +231,7 @@ uint32_t failsafeFailurePeriodMs(void)
     return failsafeState.rxDataFailurePeriod;
 }
 
-void failsafeUpdateState(void)
+NOINLINE void failsafeUpdateState(void)
 // triggered directly, and ONLY, by the cheduler, at 10ms = PERIOD_RXDATA_FAILURE - intervals
 {
     if (!failsafeIsMonitoring()) {
@@ -330,7 +337,8 @@ void failsafeUpdateState(void)
                             break;
 #ifdef USE_GPS_RESCUE
                         case FAILSAFE_PROCEDURE_GPS_RESCUE:
-                            if (navCanRTH()) {
+                            // No GPS rescue with bidirectional (4D) throttle: falls back to landing.
+                            if (navCanRTH() && !isThrottleBidirectional()) {
                                 // Fly home and orbit using the same fixed-wing RTH controller
                                 // BOXRTH uses (navRthStart()/updateGpsNav(), see
                                 // gps_nav.c) -- not gps_rescue.c's multirotor hover-throttle

@@ -23,7 +23,7 @@ extern "C" {
 #include "platform.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
-#include "flight/autotrim.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "sensors/battery.h"
 #include "sensors/sensors.h"
@@ -38,14 +38,16 @@ static struct {
     bool airborne, motorsRunning, rxLink, backupEnabled, backupActive;
     failsafePhase_e failsafe;
     bool gpsHealthy, canRth, canLoiter, rthSwitch, loiterSwitch;
+    bool gpsEnabled, gpsNavProvider, rthMapped, loiterMapped;
     uint32_t sensorMask;
     batteryState_e battery;
     bool saturationLatch;
     timeMs_t now;
     bool gyroOverflow, accCalibrated;
-    bool servoOverride, mixerOverride, motorOverride;
-    bool attHold, tvHold, autoHover, trainer;
-    autoTrimState_e autoTrim;
+    bool servoOverride, mixerOverride, motorOverride, modeOverride;
+    bool attHold, tvHold, trainer;
+    trimCaptureState_e trimCapture;
+    bool trimSaved;
     bool blackboxLogging, blackboxFull;
     bool logic[16];
     uint8_t pidProfile, ratesProfile, batteryProfile, tvProfile;
@@ -60,10 +62,17 @@ bool isRpmSourceActive(void) { return fc.rpm; }
 bool rxIsReceivingSignal(void) { return fc.rxLink; }
 bool rxInputBackupIsEnabled(void) { return fc.backupEnabled; }
 bool rxInputBackupIsActive(void) { return fc.backupActive; }
+bool rxInputBackupAllLinked(void) { return fc.backupActive; }
 failsafePhase_e failsafePhase(void) { return fc.failsafe; }
 bool gpsIsHealthy(void) { return fc.gpsHealthy; }
 bool navCanRTH(void) { return fc.canRth; }
 bool navCanLoiter(void) { return fc.canLoiter; }
+bool gpsIsEnabled(void) { return fc.gpsEnabled; }
+bool gpsProviderSupportsNav(void) { return fc.gpsNavProvider; }
+bool isModeActivationConditionPresent(boxId_e box)
+{
+    return (box == BOXRTH && fc.rthMapped) || (box == BOXLOITER && fc.loiterMapped);
+}
 bool IS_RC_MODE_ACTIVE(boxId_e box)
 {
     return (box == BOXRTH && fc.rthSwitch) || (box == BOXLOITER && fc.loiterSwitch);
@@ -81,11 +90,12 @@ bool gyroOverflowDetected(void) { return fc.gyroOverflow; }
 bool accHasBeenCalibrated(void) { return fc.accCalibrated; }
 bool isServoOverrideActive(void) { return fc.servoOverride; }
 bool isMixerOverrideActive(void) { return fc.mixerOverride; }
+bool isModeOverrideActive(void) { return fc.modeOverride; }
 bool attHoldIsHolding(int axis) { return fc.attHold && axis == 0; }
 bool tvHoldIsHolding(int axis) { return fc.tvHold && axis == 1; }
-bool autoHoverIsHolding(int axis) { return fc.autoHover && axis == 2; }
 bool acroTrainerIsLimiting(int axis) { return fc.trainer && axis == 1; }
-autoTrimState_e autoTrimGetState(void) { return fc.autoTrim; }
+trimCaptureState_e trimCaptureGetState(void) { return fc.trimCapture; }
+bool trimCaptureSaved(void) { return fc.trimSaved; }
 bool blackboxIsLogging(void) { return fc.blackboxLogging; }
 bool isBlackboxDeviceFull(void) { return fc.blackboxFull; }
 bool logicConditionGetValue(int index) { return index >= 0 && index < 16 && fc.logic[index]; }
@@ -138,7 +148,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
     fc.gyroOverflow = true;
     fc.servoOverride = true;
     fc.trainer = true;
-    fc.autoTrim = AUTOTRIM_SAVE_PENDING;              // 2
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;           // 2
     fc.blackboxLogging = true;
     fc.logic[0] = fc.logic[3] = true;
     fc.logic[4] = true;                               // beyond the four reported
@@ -152,7 +162,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
         (2u << 14) |                                  // battery critical
         (1u << 17) | (1u << 18) |                     // saturated, gyro overflow
         (1u << 20) | (1u << 21) |                     // override, assist
-        (2u << 22) |                                  // autotrim save pending
+        (2u << 22) |                                  // trim capture captured
         (1u << 24) |                                  // blackbox logging
         (1u << 25) | (1u << 28);                      // logic conditions 1 and 4
 
@@ -172,6 +182,25 @@ TEST_F(TelemetryStatusTest, BackupRxOnlyInControlWhenMainLinkIsDown)
 
     fc.backupEnabled = false;
     EXPECT_EQ(TELEM_STATUS_RX_LINK_UP, telemetrySystemStatus());
+}
+
+TEST_F(TelemetryStatusTest, TrimCaptureField)
+{
+    auto trim = [] { return statusField(TELEM_STATUS_TRIM_CAPTURE_SHIFT, TELEM_STATUS_TRIM_CAPTURE_MASK); };
+
+    for (trimCaptureState_e state : {TRIM_CAPTURE_IDLE, TRIM_CAPTURE_CAPTURING, TRIM_CAPTURE_CAPTURED,
+                                     TRIM_CAPTURE_REFUSED}) {
+        fc.trimCapture = state;
+        EXPECT_EQ((uint32_t)state, trim());
+    }
+
+    // REFUSED (3) fills the field and nothing else
+    EXPECT_EQ(3u << 22, telemetrySystemStatus());
+
+    // A ground save is CAPTURED (2) with bit 29
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
+    fc.trimSaved = true;
+    EXPECT_EQ((2u << 22) | (1u << 29), telemetrySystemStatus());
 }
 
 TEST_F(TelemetryStatusTest, GpsFixField)
@@ -240,14 +269,14 @@ TEST_F(TelemetryStatusTest, AnyOverrideOrAssistSetsItsBit)
     fc.mixerOverride = true;
     EXPECT_EQ(TELEM_STATUS_OVERRIDE_ACTIVE, telemetrySystemStatus());
     fc.mixerOverride = false;
+    fc.modeOverride = true;
+    EXPECT_EQ(TELEM_STATUS_OVERRIDE_ACTIVE, telemetrySystemStatus());
+    fc.modeOverride = false;
 
     fc.attHold = true;
     EXPECT_EQ(TELEM_STATUS_ASSIST_HOLDING, telemetrySystemStatus());
     fc.attHold = false;
     fc.tvHold = true;
-    EXPECT_EQ(TELEM_STATUS_ASSIST_HOLDING, telemetrySystemStatus());
-    fc.tvHold = false;
-    fc.autoHover = true;
     EXPECT_EQ(TELEM_STATUS_ASSIST_HOLDING, telemetrySystemStatus());
 }
 
@@ -262,22 +291,41 @@ TEST_F(TelemetryStatusTest, ConfigLayoutIsFixed)
     fc.backupEnabled = true;
     fc.blackboxFull = true;
     fc.rpm = true;
+    fc.gpsEnabled = fc.rthMapped = true;              // GPS can't navigate, RTH on a switch
 
     const uint32_t expected =
         (6u << 0) | (1u << 3) | (3u << 6) | (4u << 9) |
         (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15) |
         (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19) |
-        (1u << 20) | (1u << 21) | (1u << 22);
+        (1u << 20) | (1u << 21) | (1u << 22) |
+        (1u << 29);
 
     EXPECT_EQ(expected, telemetrySystemConfig());
+}
+
+// Only when GPS nav is set up, and from the settings: no fix is needed.
+TEST_F(TelemetryStatusTest, GpsNavUnsupportedOnlyWhenNavIsSetUp)
+{
+    auto unsupported = [] { return (telemetrySystemConfig() & TELEM_CONFIG_GPS_NAV_UNSUPPORTED) != 0; };
+
+    fc.gpsEnabled = true;                             // e.g. CRSF GPS
+    EXPECT_FALSE(unsupported());                      // no nav mode on a switch
+    fc.loiterMapped = true;
+    EXPECT_TRUE(unsupported());
+    fc.gpsNavProvider = true;                         // u-blox
+    EXPECT_FALSE(unsupported());
+    fc.gpsNavProvider = false;
+    fc.gpsEnabled = false;                            // no GPS at all
+    EXPECT_FALSE(unsupported());
 }
 
 TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
 {
     for (bool *flag : {&fc.airborne, &fc.motorsRunning, &fc.rxLink, &fc.backupEnabled, &fc.backupActive,
             &fc.gpsHealthy, &fc.canRth, &fc.canLoiter, &fc.rthSwitch, &fc.loiterSwitch, &fc.saturationLatch,
-            &fc.gyroOverflow, &fc.servoOverride, &fc.mixerOverride, &fc.motorOverride, &fc.attHold,
-            &fc.tvHold, &fc.autoHover, &fc.trainer, &fc.blackboxLogging, &fc.blackboxFull,
+            &fc.gpsEnabled, &fc.rthMapped, &fc.loiterMapped,
+            &fc.gyroOverflow, &fc.servoOverride, &fc.mixerOverride, &fc.motorOverride, &fc.modeOverride, &fc.attHold,
+            &fc.tvHold, &fc.trainer, &fc.trimSaved, &fc.blackboxLogging, &fc.blackboxFull,
             &fc.dirty, &fc.saving, &fc.reboot, &fc.beeper, &fc.rpm}) {
         *flag = true;
     }
@@ -287,7 +335,7 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
     fc.sensorMask = UINT32_MAX;
     fc.failsafe = FAILSAFE_GPS_RESCUE;
     fc.battery = BATTERY_INIT;
-    fc.autoTrim = AUTOTRIM_SAVE_PENDING;
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
     fc.pidProfile = fc.ratesProfile = fc.batteryProfile = fc.tvProfile = 5;
     armingFlags = 0xFF;
     stateFlags = 0xFF;

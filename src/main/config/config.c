@@ -59,6 +59,7 @@
 #include "flight/motors.h"
 #include "flight/servos.h"
 #include "flight/position.h"
+#include "flight/tune_advisor.h"
 #include "flight/tv_pid.h"
 #include "flight/tv_hold.h"
 
@@ -95,6 +96,8 @@
 #include "sensors/compass.h"
 #include "sensors/gyro.h"
 #include "sensors/esc_sensor.h"
+
+#include "flight/reverse_flight.h"
 
 #include "config.h"
 
@@ -163,6 +166,7 @@ static void activateConfig(void)
     loadControlRateProfile();
     loadTvProfile();
 
+    reverseFlightInit(reverseFlightConfig());
     initRcProcessing();
     adjustmentRangeInit();
 
@@ -199,8 +203,23 @@ static void validateAndFixRatesSettings(void)
     for (unsigned profileIndex = 0; profileIndex < CONTROL_RATE_PROFILE_COUNT; profileIndex++) {
         for (unsigned axis = FD_ROLL; axis <= FD_YAW; axis++) {
             controlRateProfilesMutable(profileIndex)->rcRates[axis] = constrain(controlRateProfilesMutable(profileIndex)->rcRates[axis], 0, CONTROL_RATE_CONFIG_RC_RATES_MAX);
-            controlRateProfilesMutable(profileIndex)->sRates[axis] = constrain(controlRateProfilesMutable(profileIndex)->sRates[axis], 0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX);
             controlRateProfilesMutable(profileIndex)->rcExpo[axis] = constrain(controlRateProfilesMutable(profileIndex)->rcExpo[axis], 0, CONTROL_RATE_CONFIG_RC_EXPO_MAX);
+        }
+    }
+}
+
+// F is RATE's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
+// profile saved outside that range (F was an absolute gain up to PID_GAIN_MAX) into it before
+// it's loaded. Master gain saved
+// under the old 25-1000 limit is pulled into MASTER_GAIN_MIN-MASTER_GAIN_MAX the same way,
+// rather than resetting every profile with a PG version bump.
+static void validateAndFixPidSettings(void)
+{
+    for (unsigned profileIndex = 0; profileIndex < PID_PROFILE_COUNT; profileIndex++) {
+        for (unsigned axis = PID_ROLL; axis <= PID_YAW; axis++) {
+            pidProfilesMutable(profileIndex)->pid[axis].F = constrain(pidProfilesMutable(profileIndex)->pid[axis].F, PID_F_GAIN_MIN, PID_F_GAIN_MAX);
+            pidProfilesMutable(profileIndex)->master_gain[axis] = constrain(pidProfilesMutable(profileIndex)->master_gain[axis], MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+            tvPidProfilesMutable(profileIndex)->master_gain[axis] = constrain(tvPidProfilesMutable(profileIndex)->master_gain[axis], MASTER_GAIN_MIN, MASTER_GAIN_MAX);
         }
     }
 }
@@ -212,6 +231,11 @@ static void validateAndFixPositionConfig(void)
 
 static void validateAndFixConfig(void)
 {
+    // Bit 7 was FEATURE_GPS, now retired: GPS follows the port/provider setup
+    // (gpsIsConfigured()). Configurators still set it for older firmware, so drop
+    // it here to keep it out of the stored config and MSP_FEATURE_CONFIG.
+    featureDisableImmediate(FEATURE_UNUSED_7);
+
 #ifdef SIMULATOR_BUILD
     // The Configurator offers every feature, but SITL compiles many of them out
     // and the checks below silently clear those - which on SITL looks exactly
@@ -224,40 +248,12 @@ static void validateAndFixConfig(void)
     }
 
 #if defined(USE_GPS)
+    // MSP, FBUS and CRSF providers don't read a GPS serial port; free it.
     const serialPortConfig_t *gpsSerial = findSerialPortConfig(FUNCTION_GPS);
-    const bool gpsUsesFbus = gpsUsesFbusTransport();
-    const bool gpsUsesCrsf = gpsUsesCrsfTransport();
-    // A FBUS/SPORT or CRSF sensors port assigned but not yet matched by gps_provider is still
-    // accepted as a valid transport (like a bare FUNCTION_GPS port is). Otherwise the feature
-    // gets disabled before the user can ever reach the GPS tab (which requires the feature to
-    // already be enabled) to pick the matching provider.
-    const bool gpsHasFbusPort =
-        findSerialPortConfig(FUNCTION_FBUS_MASTER) != NULL ||
-        findSerialPortConfig(FUNCTION_SPORT_MASTER) != NULL;
-    const bool gpsHasCrsfPort = findSerialPortConfig(FUNCTION_CRSF_SENSORS) != NULL;
-    const bool gpsHasValidTransport =
-        gpsConfig()->provider == GPS_MSP ||
-        gpsSerial != NULL ||
-        gpsUsesFbus ||
-        gpsUsesCrsf ||
-        gpsHasFbusPort ||
-        gpsHasCrsfPort;
-
-    if (gpsConfig()->provider == GPS_MSP && gpsSerial) {
-        serialRemovePort(gpsSerial->identifier);
-    }
-    if ((gpsUsesFbus || gpsUsesCrsf) && gpsSerial) {
+    if (gpsSerial && (gpsConfig()->provider == GPS_MSP || gpsUsesFbusTransport() || gpsUsesCrsfTransport())) {
         serialRemovePort(gpsSerial->identifier);
     }
 #endif
-    if (
-#if defined(USE_GPS)
-        !gpsHasValidTransport
-        &&
-#endif
-        true) {
-        featureDisableImmediate(FEATURE_GPS);
-    }
 
     if (motorConfig()->dev.motorPwmProtocol == PWM_TYPE_STANDARD ||
             motorConfig()->dev.motorPwmProtocol == PWM_TYPE_CASTLE_LINK) {
@@ -333,7 +329,7 @@ static void validateAndFixConfig(void)
         }
     }
 
-    if (!featureIsConfigured(FEATURE_GPS)
+    if (!gpsIsConfigured()
 #if !defined(USE_GPS) || !defined(USE_GPS_RESCUE)
         || true
 #endif
@@ -351,6 +347,35 @@ static void validateAndFixConfig(void)
     // older config so it doesn't sit around as a dead switch mapping.
     if (isModeActivationConditionPresent(BOXGPSRESCUE)) {
         removeModeActivationCondition(BOXGPSRESCUE);
+    }
+
+    // BOXTRADITIONAL is retired: DAMPED, the default base mode, flies without I, and RATE is the
+    // switch (flight/base_mode.c). Clear a leftover assignment the same way.
+    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
+        removeModeActivationCondition(BOXTRADITIONAL);
+    }
+
+    // A condition linked to a retired mode would follow a mode that never turns on, and the box
+    // lookups for it (CLI aux, MSP) find nothing: clear it too
+    for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
+        modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
+        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL) {
+            memset(mac, 0, sizeof(*mac));
+        }
+    }
+
+    // Servo trim and Shape (srate) adjustments were removed: clear any leftover assignment
+    // from an older config so it does not sit as a dead slot.
+    for (int i = 0; i < MAX_ADJUSTMENT_RANGE_COUNT; i++) {
+        adjustmentRange_t *range = adjustmentRangesMutable(i);
+        if (range->function == ADJUSTMENT_SERVO_TRIM_ROLL ||
+            range->function == ADJUSTMENT_SERVO_TRIM_PITCH ||
+            range->function == ADJUSTMENT_SERVO_TRIM_YAW ||
+            range->function == ADJUSTMENT_PITCH_SRATE ||
+            range->function == ADJUSTMENT_ROLL_SRATE ||
+            range->function == ADJUSTMENT_YAW_SRATE) {
+            range->function = ADJUSTMENT_NONE;
+        }
     }
 
 #if defined(USE_ESC_SENSOR)
@@ -563,6 +588,7 @@ static void validateAndFixConfig(void)
 
 
     validateAndFixRatesSettings();  // constrain the various rates settings to limits imposed by the rates type
+    validateAndFixPidSettings();
 
 #ifdef USE_SMARTFUEL
     validateAndFixSmartFuelConfig();
@@ -764,6 +790,10 @@ bool readEEPROM(void)
 
     validateAndFixConfig();
 
+    // Latch whether GPS is in use before activateConfig() builds the mode box list.
+    // Only the first (boot) load counts; port changes need a reboot, like features.
+    gpsLatchEnabled();
+
     activateConfig();
 
     resumeRxSignal();
@@ -781,11 +811,6 @@ void writeUnmodifiedConfigToEEPROM(void)
     eepromWriteInProgress = false;
     resumeRxSignal();
     configIsDirty = false;
-
-    // The servo mid points just written to flash become the new baseline that
-    // the SERVO_TRIM_* adjustments are allowed to move +-200us away from.
-    servoTrimCommit();
-    resyncServoTrimAdjustments();
 }
 
 void writeEEPROM(void)
@@ -800,7 +825,12 @@ void writeEEPROM(void)
 
 void dispatchConfigWrite(struct dispatchEntry_s* self)
 {
-    UNUSED(self);
+    // The flash erase stalls the MCU for longer than a PID loop. A re-arm inside
+    // the 500 ms delay after a disarm would run it in flight, so defer until disarmed.
+    if (ARMING_FLAG(ARMED)) {
+        dispatchAdd(self, 500000);
+        return;
+    }
 
     writeUnmodifiedConfigToEEPROM();
     beeperConfirmationBeeps(1);
@@ -865,6 +895,7 @@ void changePidProfile(uint8_t pidProfileIndex)
         systemConfigMutable()->pidProfileIndex = pidProfileIndex;
         loadPidProfile();
         pidChangeProfile(currentPidProfile);
+        tuneAdvisorTuneChanged();
     }
 
     beeperConfirmationBeeps(pidProfileIndex + 1);

@@ -35,26 +35,26 @@ typedef enum {
 
     // Flight modes
     BOXANGLE,
-    BOXHORIZON,
+    BOXHORIZON,         // reserved (HORIZON removed) -- kept to avoid renumbering later ids
     BOXTRAINER,
     BOXATTHOLD,         // ATT HOLD: quaternion-based hold of whatever attitude the stick was released at
-    BOXALTHOLD,
+    BOXALTHOLD,         // reserved (never implemented, removed) -- kept to avoid renumbering later ids
     BOXRESCUE,          // reserved (heli rescue removed) -- kept to avoid renumbering later ids
     BOXGPSRESCUE,       // reserved (redundant alias for BOXRTH removed) -- kept to avoid renumbering later ids
     BOXLOITER,          // GPS LOITER: hold position (and altitude) around the point engaged at
     BOXRTH,             // GPS RTH: fly to and loiter above the home position. See flight/gps_nav.c
     BOXFAILSAFE,
-    BOXPASSTHROUGH,
+    BOXPASSTHROUGH,     // PASSTHROUGH: raw stick straight to the surfaces (was named SETUP)
 
     BOXID_FLIGHTMODE_LAST = BOXPASSTHROUGH,
 
     // RC modes
     BOXPREARM,
-    BOXPARALYZE,
+    BOXPARALYZE,        // reserved (PARALYZE removed) -- kept to avoid renumbering later ids
     BOXBEEPERON,
     BOXBEEPERMUTE,
     BOXLEDLOW,
-    BOXCALIB,
+    BOXCALIB,           // reserved (never implemented, removed) -- kept to avoid renumbering later ids
     BOXOSD,             // reserved (OSD removed) -- kept to avoid renumbering later ids
     BOXTELEMETRY,
     BOXBEEPGPSCOUNT,
@@ -65,7 +65,7 @@ typedef enum {
     BOXCAMERA3,
     BOXVTXPITMODE,      // reserved (VTX removed) -- kept to avoid renumbering later ids
     BOXVTXCONTROLDISABLE, // reserved (VTX removed) -- kept to avoid renumbering later ids
-    BOXSTICKCOMMANDDISABLE,
+    BOXSTICKCOMMANDDISABLE, // reserved (STICK COMMANDS DISABLE removed) -- kept to avoid renumbering later ids
     BOXGOVERNOR,        // governor engage switch (repurposed from removed heli governor fallback box)
     BOXGOVSUSPEND,      // reserved (heli governor removed) -- kept to avoid renumbering later ids
     BOXGOVBYPASS,       // reserved (heli governor removed) -- kept to avoid renumbering later ids
@@ -73,20 +73,22 @@ typedef enum {
     BOXUSER2,
     BOXUSER3,
     BOXUSER4,
-    BOXAUTOHOVER,       // AUTO HOVER: quaternion-based vertical prop-hang attitude/heading hold
-    BOXMANUAL,          // MANUAL: same rates/expo curve as stabilised flight, but no gyro correction
-    BOXAUTOTRIM,        // AUTO TRIM: while armed, captures actual servo output over a fixed window
-                         // and writes it as the new center (see flight/autotrim.c)
+    BOXAUTOHOVER,       // reserved (AUTO HOVER removed) -- kept to avoid renumbering later ids
+    BOXMANUAL,          // MANUAL (was named GYRO OFF): same rates/expo curve as stabilised flight, but no gyro correction
+    BOXTRIMCAPTURE,     // TRIM CAPTURE: in MANUAL or DAMPED, hold on to capture the radio trim as a
+                         // RAM-only offset that RATE applies as a surface offset, not a stick command
+                         // (see flight/trim_capture.c)
     BOXTHRUSTVECTOR,    // THRUST VECTOR: live on/off for the independent TV mixer output
-                         // (FEATURE_THRUST_VECTOR) -- gates the mix only, not a flight mode
+                         // -- gates the mix only, not a flight mode
                          // (see subTaskPidController() in fc/core.c)
     BOXTVHOLD,          // THRUST VECTOR ATTITUDE HOLD: independent quaternion attitude/heading hold for the
                          // Thrust Vector loop only (flight/tv_hold.c) -- decoupled from the
-                         // main loop's ANGLE/AUTOHOVER/ATTHOLD chain, so the vectored nozzle
+                         // main loop's ANGLE/ATTHOLD chain, so the vectored nozzle
                          // can hold while control surfaces stay in plain rate/acro. Only
                          // meaningful while BOXTHRUSTVECTOR is also active.
-    BOXTRADITIONAL,     // TRADITIONAL: forces I-term output to zero while layered on top of
-                         // whatever stabilisation is already active (see TRADITIONAL_MODE)
+    BOXTRADITIONAL,     // reserved (TRADITIONAL retired: DAMPED, the default base mode, has no
+                         // I-term) -- kept to avoid renumbering later ids
+    BOXRATE,            // RATE: fly the rate base mode instead of DAMPED. See flight/base_mode.c
 
     CHECKBOX_ITEM_COUNT,
 
@@ -120,12 +122,26 @@ typedef struct modeActivationProfile_s {
 bool IS_RC_MODE_ACTIVE(boxId_e boxId);
 void rcModeUpdate(boxBitmask_t *newState);
 
+// A backup RX is flying the model and doesn't carry a channel this mode's switch uses, so
+// IS_RC_MODE_ACTIVE() only reflects stick center, not the switch
+bool isModeSwitchMissing(boxId_e boxId);
+
 void updateActivatedModes(void);
 bool isModeActivationConditionPresent(boxId_e modeId);
 bool isModeActivationConditionLinked(boxId_e modeId);
 void removeModeActivationCondition(boxId_e modeId);
 bool isModeActivationConditionConfigured(const modeActivationCondition_t *mac, const modeActivationCondition_t *emptyMac);
 void analyzeModeActivationConditions(void);
+
+// Temporary, RAM-only modes forced over MSP. See rc_modes.c.
+#define MODE_OVERRIDE_MAX_COUNT        4
+
+bool isModeOverrideAllowed(boxId_e boxId);
+bool setModeOverride(const boxBitmask_t *mask, uint16_t timeoutMs);
+void clearModeOverride(void);
+bool isModeOverrideActive(void);
+bool isModeOverrideForcing(boxId_e boxId);
+uint16_t getModeOverride(boxBitmask_t *mask);
 
 
 static inline bool isRangeUsable(const channelRange_t *range)
@@ -136,9 +152,15 @@ static inline bool isRangeUsable(const channelRange_t *range)
         range->startStep < range->endStep;
 }
 
+// The Configurator could save a range with no channel picked (index 255), which is past the end of rcInput[]
+static inline bool isAuxChannelValid(uint8_t auxChannelIndex)
+{
+    return auxChannelIndex < MAX_AUX_CHANNEL_COUNT;
+}
+
 static inline bool isRangeActive(uint8_t auxChannelIndex, const channelRange_t *range)
 {
-    if (isRangeUsable(range)) {
+    if (isAuxChannelValid(auxChannelIndex) && isRangeUsable(range)) {
         const uint16_t channelValue = rcInput[auxChannelIndex + CONTROL_CHANNEL_COUNT];
         return (channelValue >= STEP_TO_CHANNEL_VALUE(range->startStep) && channelValue < STEP_TO_CHANNEL_VALUE(range->endStep));
     }

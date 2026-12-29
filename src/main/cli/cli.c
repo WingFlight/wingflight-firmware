@@ -102,6 +102,7 @@ bool cliMode = false;
 #include "drivers/io_impl.h"
 
 #include "pg/bus_servo.h"
+#include "pg/servo_name.h"
 #include "pg/logic_condition.h"
 #include "drivers/light_led.h"
 #include "drivers/motor.h"
@@ -119,6 +120,7 @@ bool cliMode = false;
 #include "drivers/freq.h"
 #include "drivers/fbus_sensor.h"
 #include "drivers/srxl2_esc.h"
+#include "drivers/fbus_mux_fpga.h"
 
 #include "fc/board_info.h"
 #include "fc/rc_rates.h"
@@ -176,6 +178,8 @@ bool cliMode = false;
 #include "platform/multicore.h"
 #endif
 #include "pg/freq.h"
+#include "pg/fbus_master.h"
+#include "pg/fbus_mux_fpga.h"
 
 #include "rx/rx_bind.h"
 #include "rx/rx_spi.h"
@@ -266,7 +270,7 @@ static const char * const featureNames[] = {
     [ 4] = "",
     [ 5] = "",
     [ 6] = "SOFTSERIAL",
-    [ 7] = "GPS",
+    [ 7] = "",
     [ 8] = "",
     [ 9] = "",
     [10] = "TELEMETRY",
@@ -283,7 +287,7 @@ static const char * const featureNames[] = {
     [21] = "",
     [22] = "",
     [23] = "",
-    [24] = "THRUST_VECTOR",
+    [24] = "",
     [25] = "RX_SPI",
     [26] = "",
     [27] = "ESC_SENSOR",
@@ -371,11 +375,10 @@ static const char * const mixerInputNames[] = {
 #error MAX_SUPPORTED_MOTORS hardcoded to 4 in cli/cli.c
 #endif
 
-// Mixer output names (1 + 26 + 4 + 6), in mixer output order -- see flight/mixer.h
+// Mixer output names (1 + 24 + 2 reserved + 4), in mixer output order -- see flight/mixer.h
 static const char * const mixerOutputNames[] = {
     "-", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17", "S18",
-    "S19", "S20", "S21", "S22", "S23", "S24", "S25", "S26", "M1", "M2", "M3", "M4",
-    "S27", "S28", "S29", "S30", "S31", "S32"
+    "S19", "S20", "S21", "S22", "S23", "S24", "R25", "R26", "M1", "M2", "M3", "M4",
 };
 
 STATIC_ASSERT(ARRAYLEN(mixerOutputNames) >= MIXER_OUTPUT_COUNT, mixer_output_names_too_short);
@@ -583,7 +586,9 @@ static void cliPrintErrorVa(const char *cmdName, const char *format, va_list va)
         // appears -- only this error does, with nothing to say where it came
         // from. Tag it so it doesn't look like it fired out of context (e.g.
         // right after typing `defaults`, with no obvious connection to it).
-        if (processingCustomDefaults) {
+        // With DEBUG_CUSTOM_DEFAULTS the replay is echoed (cliWriter stays
+        // set), so the context is already visible and no tag is needed.
+        if (processingCustomDefaults && !cliWriter) {
             cliPrintInternal(cliErrorWriter, " (custom defaults)");
         }
 #endif
@@ -899,9 +904,33 @@ static uint16_t getValueOffset(const clivalue_t *value)
     case HARDWARE_VALUE:
         return value->offset;
     case PROFILE_VALUE:
-        return value->offset + (value->pgn == PG_ATTITUDE_LIMITS ? sizeof(attitudeLimits_t) : sizeof(pidProfile_t)) * getPidProfileIndexToUse();
+        switch (value->pgn) {
+        case PG_ATTITUDE_LIMITS:
+            return value->offset + sizeof(attitudeLimits_t) * getPidProfileIndexToUse();
+        case PG_FW_SPA_CONFIG:
+            return value->offset + sizeof(fwSpaConfig_t) * getPidProfileIndexToUse();
+        case PG_LEVEL_CONFIG:
+            return value->offset + sizeof(levelConfig_t) * getPidProfileIndexToUse();
+        case PG_SNAP_RELAX_CONFIG:
+            return value->offset + sizeof(snapRelaxConfig_t) * getPidProfileIndexToUse();
+        case PG_PROP_HANG_CONFIG:
+            return value->offset + sizeof(propHangConfig_t) * getPidProfileIndexToUse();
+        case PG_PID_AXIS_CONFIG:
+            return value->offset + sizeof(pidAxisConfig_t) * getPidProfileIndexToUse();
+        case PG_DAMPED_LOCK_CONFIG:
+            return value->offset + sizeof(dampedLockConfig_t) * getPidProfileIndexToUse();
+        case PG_STICK_RATE_CONFIG:
+            return value->offset + sizeof(stickRateConfig_t) * getPidProfileIndexToUse();
+        default:
+            return value->offset + sizeof(pidProfile_t) * getPidProfileIndexToUse();
+        }
     case PROFILE_RATE_VALUE:
-        return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        switch (value->pgn) {
+        case PG_THROW_CONFIG:
+            return value->offset + sizeof(throwConfig_t) * getRateProfileIndexToUse();
+        default:
+            return value->offset + sizeof(controlRateConfig_t) * getRateProfileIndexToUse();
+        }
     case PROFILE_TV_VALUE:
         return value->offset + sizeof(tvPidProfile_t) * getTvProfileIndexToUse();
     }
@@ -1125,9 +1154,11 @@ static void cliShowArgumentRangeError(const char *cmdName, char *name, int min, 
     }
 }
 
+// NULL when there is no further argument, also when currentArg already is NULL,
+// so callers can step through the arguments of an incomplete command.
 static const char *nextArg(const char *currentArg)
 {
-    const char *ptr = strchr(currentArg, ' ');
+    const char *ptr = currentArg ? strchr(currentArg, ' ') : NULL;
     while (ptr && *ptr == ' ') {
         ptr++;
     }
@@ -1321,7 +1352,7 @@ static void printAux(dumpFlags_t dumpMask, const modeActivationCondition_t *mode
     }
 }
 
-static void cliAux(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
 {
     int i, val = 0;
     const char *ptr;
@@ -1331,7 +1362,7 @@ static void cliAux(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
+        if (i >= 0 && i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
             modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
             uint8_t validArgumentCount = 0;
             ptr = nextArg(ptr);
@@ -1378,14 +1409,17 @@ static void cliAux(const char *cmdName, char *cmdline)
                 memset(mac, 0, sizeof(modeActivationCondition_t));
             }
             analyzeModeActivationConditions();
+            // A slot can still name a mode this build no longer has
+            const box_t *box = findBoxByBoxId(mac->modeId);
+            const box_t *linkedTo = findBoxByBoxId(mac->linkedTo);
             cliPrintLinef( "aux %u %u %u %u %u %u %u",
                 i,
-                findBoxByBoxId(mac->modeId)->permanentId,
+                box ? box->permanentId : 0,
                 mac->auxChannelIndex,
                 STEP_TO_CHANNEL_VALUE(mac->range.startStep),
                 STEP_TO_CHANNEL_VALUE(mac->range.endStep),
                 mac->modeLogic,
-                findBoxByBoxId(mac->linkedTo)->permanentId
+                linkedTo ? linkedTo->permanentId : 0
             );
         } else {
             cliShowArgumentRangeError(cmdName, "INDEX", 0, MAX_MODE_ACTIVATION_CONDITION_COUNT - 1);
@@ -1425,7 +1459,7 @@ static void printSerial(dumpFlags_t dumpMask, const serialConfig_t *serialConfig
     }
 }
 
-static void cliSerial(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliSerial(const char *cmdName, char *cmdline)
 {
     const char *format = "serial %d %d %ld %ld %ld %ld";
     if (isEmpty(cmdline)) {
@@ -1514,6 +1548,606 @@ static void cliSerial(const char *cmdName, char *cmdline)
         baudRates[portConfig.blackbox_baudrateIndex]
         );
 
+}
+
+// serialdebug: show what every serial port is doing, and listen to one to see raw bytes.
+// Blocks the scheduler while listening, like serialpassthrough, so it is CLI (disarmed) only.
+
+#define SERIAL_DEBUG_MONITOR_MAX_SECONDS  60
+#define SERIAL_DEBUG_MONITOR_MAX_PRINT    4096
+#define SERIAL_DEBUG_SCAN_MS              1500
+
+static const struct {
+    serialPortFunction_e function;
+    const char *name;
+} serialDebugFunctionNames[] = {
+    { FUNCTION_MSP,                 "MSP" },
+    { FUNCTION_GPS,                 "GPS" },
+    { FUNCTION_TELEMETRY_FRSKY_HUB, "FRSKY_HUB" },
+    { FUNCTION_TELEMETRY_HOTT,      "HOTT" },
+    { FUNCTION_TELEMETRY_LTM,       "LTM" },
+    { FUNCTION_TELEMETRY_SMARTPORT, "SMARTPORT" },
+    { FUNCTION_RX_SERIAL,           "RX_SERIAL" },
+    { FUNCTION_BLACKBOX,            "BLACKBOX" },
+    { FUNCTION_TELEMETRY_MAVLINK,   "MAVLINK" },
+    { FUNCTION_ESC_SENSOR,          "ESC_SENSOR" },
+    { FUNCTION_TELEMETRY_IBUS,      "IBUS" },
+    { FUNCTION_RCDEVICE,            "RCDEVICE" },
+    { FUNCTION_LIDAR_TF,            "LIDAR_TF" },
+    { FUNCTION_PRINTF,              "PRINTF" },
+    { FUNCTION_SBUS_OUT,            "SBUS_OUT" },
+    { FUNCTION_FBUS_MASTER,         "FBUS_MASTER" },
+    { FUNCTION_SPORT_MASTER,        "SPORT_MASTER" },
+    { FUNCTION_SRXL2_ESC,           "SRXL2_ESC" },
+    { FUNCTION_CRSF_SENSORS,        "CRSF_SENSORS" },
+    { FUNCTION_RX_INPUT_BACKUP,     "RX_BACKUP" },
+    { FUNCTION_RX_INPUT_BACKUP2,    "RX_BACKUP2" },
+};
+
+static void serialDebugPortName(char *buf, size_t len, int id)
+{
+    if (id == SERIAL_PORT_USB_VCP) {
+        tfp_sprintf(buf, "VCP");
+    } else if (id >= SERIAL_PORT_USART1 && id <= SERIAL_PORT_USART10) {
+        tfp_sprintf(buf, "UART%d", id - SERIAL_PORT_USART1 + 1);
+    } else if (id >= SERIAL_PORT_SOFTSERIAL1 && id <= SERIAL_PORT_SOFTSERIAL2) {
+        tfp_sprintf(buf, "SOFT%d", id - SERIAL_PORT_SOFTSERIAL1 + 1);
+    } else if (id == SERIAL_PORT_LPUART1) {
+        tfp_sprintf(buf, "LPUART1");
+    } else {
+        tfp_sprintf(buf, "?%d", id);
+    }
+    UNUSED(len);
+}
+
+// Accepts the `serial` command's port number (e.g. 6) or a name (e.g. UART7)
+static bool serialDebugParsePort(const char *arg, int *id)
+{
+    if (!arg || !*arg) {
+        return false;
+    }
+    if (*arg >= '0' && *arg <= '9') {
+        *id = atoi(arg);
+        return true;
+    }
+    for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
+        char name[12];
+        serialDebugPortName(name, sizeof(name), serialPortIdentifiers[i]);
+        const size_t n = strlen(name);
+        if (strncasecmp(arg, name, n) == 0 && (arg[n] == ' ' || arg[n] == '\0')) {
+            *id = serialPortIdentifiers[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+static void serialDebugPrintPadded(const char *str, int width)
+{
+    cliPrint(str);
+    for (int n = strlen(str); n < width; n++) {
+        cliWrite(' ');
+    }
+}
+
+static void serialDebugPinName(char *buf, ioTag_t tag)
+{
+    if (tag) {
+        tfp_sprintf(buf, "%c%02d", IO_GPIOPortIdxByTag(tag) + 'A', IO_GPIOPinIdxByTag(tag));
+    } else {
+        tfp_sprintf(buf, "-");
+    }
+}
+
+static void serialDebugPrintFunctions(uint32_t mask)
+{
+    char buf[48] = "";
+    if (!mask) {
+        strcpy(buf, "-");
+    }
+    for (unsigned i = 0; i < ARRAYLEN(serialDebugFunctionNames); i++) {
+        if (mask & serialDebugFunctionNames[i].function) {
+            if (buf[0] && strlen(buf) + strlen(serialDebugFunctionNames[i].name) + 2 < sizeof(buf)) {
+                strcat(buf, ",");
+            }
+            if (strlen(buf) + strlen(serialDebugFunctionNames[i].name) + 1 < sizeof(buf)) {
+                strcat(buf, serialDebugFunctionNames[i].name);
+            }
+        }
+    }
+    serialDebugPrintPadded(buf, 18);
+}
+
+static void serialDebugStatus(void)
+{
+    bool anyConflict = false;
+
+    cliPrintLine("port     id  rx   tx   functions         open  baud");
+    for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
+        const int id = serialPortIdentifiers[i];
+        const serialPortConfig_t *cfg = serialFindPortConfiguration(id);
+        const uint32_t mask = cfg ? cfg->functionMask : 0;
+        ioTag_t rxTag, txTag;
+        uint32_t baud;
+        const uint8_t diag = serialGetPortDiagnostics(id, &rxTag, &txTag, &baud);
+
+        char name[12];
+        serialDebugPortName(name, sizeof(name), id);
+        serialDebugPrintPadded(name, 9);
+        cliPrintf("%2d  ", id);
+
+        char pin[8];
+        serialDebugPinName(pin, rxTag);
+        serialDebugPrintPadded(pin, 5);
+        serialDebugPinName(pin, txTag);
+        serialDebugPrintPadded(pin, 5);
+        serialDebugPrintFunctions(mask);
+
+        if (id == SERIAL_PORT_USB_VCP) {
+            cliPrint(diag & SERIAL_DIAG_OPEN ? "yes" : "no");
+        } else if (diag & SERIAL_DIAG_NO_PINS) {
+            cliPrint("no pins");
+        } else if (diag & SERIAL_DIAG_OPEN) {
+            cliPrintf("yes   %d", (int)baud);
+            if (diag & SERIAL_DIAG_RX_CALLBACK) {
+                cliPrint(" (irq rx)");
+            }
+            if (diag & SERIAL_DIAG_TX_ONLY) {
+                cliPrint(" (tx only)");
+            }
+        } else {
+            cliPrint(mask ? "NO" : "no");
+        }
+        if (diag & SERIAL_DIAG_PIN_CONFLICT) {
+            cliPrint("  PIN CONFLICT");
+            anyConflict = true;
+        }
+        cliPrintLinefeed();
+    }
+
+    // Generic checks: a function that was given a port but isn't running, and a
+    // provider setting that needs a port function nobody has.
+    for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
+        const int id = serialPortIdentifiers[i];
+        const serialPortConfig_t *cfg = serialFindPortConfiguration(id);
+        ioTag_t rxTag, txTag;
+        uint32_t baud;
+        const uint8_t diag = serialGetPortDiagnostics(id, &rxTag, &txTag, &baud);
+        if (cfg && cfg->functionMask && id != SERIAL_PORT_USB_VCP && !(diag & SERIAL_DIAG_OPEN)) {
+            char name[12];
+            serialDebugPortName(name, sizeof(name), id);
+            if (diag & SERIAL_DIAG_NO_PINS) {
+                cliPrintLinef("# %s has a function but no pins, see `resource`", name);
+            } else {
+                cliPrintLinef("# %s has a function but did not open: its feature or provider may be off, see `serialdebug %d`", name, id);
+            }
+        }
+    }
+    if (anyConflict) {
+        cliPrintLine("# PIN CONFLICT: a pin is owned by something else, see `resource show`");
+    }
+#ifdef USE_GPS
+    if (!gpsIsConfigured() && gpsConfig()->provider != GPS_MSP) {
+        const char *needed = "GPS";
+        if (gpsConfig()->provider == GPS_FBUS) {
+            needed = "FBUS_MASTER or SPORT_MASTER";
+        } else if (gpsConfig()->provider == GPS_CRSF) {
+            needed = "CRSF_SENSORS";
+        }
+        cliPrintLinef("# gps_provider is %s but no port has the %s function, so GPS is off",
+            lookupTables[TABLE_GPS_PROVIDER].values[gpsConfig()->provider], needed);
+    }
+#endif
+}
+
+#ifdef USE_GPS
+// GPS detail for `serialdebug <port>` on a port with the GPS function
+static void serialDebugGpsDetail(int id)
+{
+    const bool serialProvider = gpsConfig()->provider == GPS_NMEA || gpsConfig()->provider == GPS_UBLOX;
+    const serialPort_t *gpsSerial = gpsGetPort();
+    const serialPortConfig_t *gpsCfg = findSerialPortConfig(FUNCTION_GPS);
+
+    cliPrintLinefeed();
+    cliPrintLinef("GPS: provider %s, active %s%s", lookupTables[TABLE_GPS_PROVIDER].values[gpsConfig()->provider],
+        gpsIsEnabled() ? "yes" : "no",
+        gpsIsEnabled() != gpsIsConfigured() ? " (setup changed: save and reboot)" : "");
+
+    if (!serialProvider) {
+        cliPrintLine("# gps_provider doesn't use a GPS port: set it to NMEA or UBLOX for a module on this port");
+        return;
+    }
+    if (gpsCfg && gpsCfg->identifier != id) {
+        char name[12];
+        serialDebugPortName(name, sizeof(name), gpsCfg->identifier);
+        cliPrintLinef("# GPS is set on more than one port and %s (id %d) comes first, so this one is not used", name, gpsCfg->identifier);
+        return;
+    }
+    if (!gpsIsEnabled()) {
+        return;
+    }
+    if (!gpsSerial) {
+        cliPrintLine("# the GPS port did not open");
+        return;
+    }
+    cliPrintLinef("GPS: state %s, last valid message %dms ago, at %d baud", gpsGetStateName(),
+        (int)(millis() - gpsData.lastMessage), (int)gpsSerial->baudRate);
+    cliPrintLinef("GPS: bytes %d, packets %d, errors %d, timeouts %d, sats %d, fix %s",
+        (int)gpsGetRxByteCount(), (int)GPS_packetCount, (int)gpsData.errors, (int)gpsData.timeouts,
+        gpsSol.numSat, STATE(GPS_FIX) ? "yes" : "no");
+
+    if (gpsGetRxByteCount() == 0) {
+        cliPrintLinef("# nothing received from the module: check its TX goes to this port's RX pin, power and ground; `serialdebug monitor %d` shows raw data", id);
+    } else if (GPS_packetCount == 0) {
+        cliPrintLinef("# data arriving but no valid messages: wrong baud rate or protocol, try `serialdebug scan %d`", id);
+    } else if (!gpsIsHealthy()) {
+        cliPrintLine("# the module answered before but has gone quiet");
+    }
+}
+#endif
+
+// One port in detail: its setup, live state, then whatever each function on it reports
+static void serialDebugPortDetail(int id)
+{
+    const serialPortConfig_t *cfg = serialFindPortConfiguration(id);
+    const serialPortUsage_t *usage = findSerialPortUsageByIdentifier(id);
+    ioTag_t rxTag, txTag;
+    uint32_t baud;
+    const uint8_t diag = serialGetPortDiagnostics(id, &rxTag, &txTag, &baud);
+    const uint32_t mask = cfg ? cfg->functionMask : 0;
+
+    char name[12];
+    serialDebugPortName(name, sizeof(name), id);
+    if (!usage && !cfg) {
+        cliPrintLinef("%s (id %d) is not on this board", name, id);
+        return;
+    }
+
+    char rxPin[8], txPin[8];
+    serialDebugPinName(rxPin, rxTag);
+    serialDebugPinName(txPin, txTag);
+    cliPrintf("%s (id %d): rx %s, tx %s, functions ", name, id, rxPin, txPin);
+    serialDebugPrintFunctions(mask);
+    cliPrintLinefeed();
+    if (cfg) {
+        cliPrintLinef("configured baud: msp %d, gps %d, telemetry %d, blackbox %d",
+            (int)baudRates[cfg->msp_baudrateIndex], (int)baudRates[cfg->gps_baudrateIndex],
+            (int)baudRates[cfg->telemetry_baudrateIndex], (int)baudRates[cfg->blackbox_baudrateIndex]);
+    }
+
+    if (id != SERIAL_PORT_USB_VCP && (diag & SERIAL_DIAG_NO_PINS)) {
+        cliPrintLine("open: no, no pins assigned (see `resource SERIAL_RX` / `SERIAL_TX`)");
+    } else if (!(diag & SERIAL_DIAG_OPEN)) {
+        cliPrintLine(mask ? "open: NO, although a function is set" : "open: no, nothing uses it");
+    } else {
+        const serialPort_t *port = usage->serialPort;
+        cliPrintf("open: yes, %d baud, %s%s%s", (int)baud,
+            (port->mode & MODE_RX) && (port->mode & MODE_TX) ? "rx+tx" : (port->mode & MODE_RX) ? "rx only" : "tx only",
+            (port->options & SERIAL_INVERTED) ? ", inverted" : "",
+            (port->options & SERIAL_BIDIR) ? ", half duplex" : "");
+        if (diag & SERIAL_DIAG_RX_CALLBACK) {
+            cliPrint(", rx read in interrupt");
+        }
+        cliPrintLinefeed();
+        cliPrintLinef("rx buffer: %d bytes waiting", (int)serialRxBytesWaiting(port));
+    }
+    if (diag & SERIAL_DIAG_PIN_CONFLICT) {
+        cliPrintLine("# PIN CONFLICT: a pin is owned by something else, see `resource show`");
+    }
+
+    // Function-specific detail; add a block here when a subsystem can report its state
+#ifdef USE_GPS
+    if (mask & FUNCTION_GPS) {
+        serialDebugGpsDetail(id);
+    }
+#endif
+}
+
+static void serialDebugPrintUsage(void)
+{
+    cliPrintLine("serialdebug                                         show all serial ports");
+    cliPrintLine("serialdebug <id>                                    one port in detail, with what its function reports");
+    cliPrintLine("serialdebug monitor <id> [<baud>] [<s>] [inverted]  print what a port receives (default 5s)");
+    cliPrintLine("serialdebug scan <id> [inverted]                    try common baud rates, look for known protocols");
+    cliPrintLine("<id> is the number in the id column, or a name like UART7");
+}
+
+// A port borrowed for listening. An open port is used as is (its owner's task
+// doesn't run while the CLI command blocks), and restored afterwards.
+typedef struct serialDebugSession_s {
+    serialPort_t *port;
+    bool opened;
+    uint32_t baud;
+    serialReceiveCallbackPtr rxCallback;
+    void *rxCallbackData;
+} serialDebugSession_t;
+
+static bool serialDebugAcquire(serialDebugSession_t *s, int id, uint32_t baud, bool inverted)
+{
+    memset(s, 0, sizeof(*s));
+
+    if (cliPort && id == cliPort->identifier) {
+        cliPrintLine("That is the CLI port");
+        return false;
+    }
+    serialPortUsage_t *usage = findSerialPortUsageByIdentifier(id);
+    if (!usage) {
+        cliPrintLine("Port not available: no pins assigned (see `resource`) or not on this MCU");
+        return false;
+    }
+
+    if (usage->serialPort) {
+        s->port = usage->serialPort;
+        if (!(s->port->mode & MODE_RX)) {
+            cliPrintLine("Port is open TX only, can't listen");
+            return false;
+        }
+        s->baud = s->port->baudRate;
+        s->rxCallback = s->port->rxCallback;
+        s->rxCallbackData = s->port->rxCallbackData;
+        s->port->rxCallback = NULL;
+        if (baud && baud != s->baud) {
+            serialSetBaudRate(s->port, baud);
+        }
+        cliPrintLinef("Listening on the open port at %d baud, %s%s", (int)s->port->baudRate,
+            (s->port->options & SERIAL_INVERTED) ? "inverted" : "not inverted",
+            (s->port->options & SERIAL_BIDIR) ? ", half duplex" : "");
+        if (inverted) {
+            cliPrintLine("(the port is open, so it keeps its own inversion setting)");
+        }
+    } else {
+        if (!baud) {
+            const serialPortConfig_t *cfg = serialFindPortConfiguration(id);
+            baud = (cfg && (cfg->functionMask & FUNCTION_GPS)) ? baudRates[cfg->gps_baudrateIndex] : 115200;
+        }
+        // RX only, so nothing is driven onto the line
+        s->port = openSerialPort(id, FUNCTION_NONE, NULL, NULL, baud, MODE_RX, inverted ? SERIAL_INVERTED : SERIAL_NOT_INVERTED);
+        if (!s->port) {
+            cliPrintLine("Port could not be opened");
+            return false;
+        }
+        s->opened = true;
+        cliPrintLinef("Opened the port at %d baud, %s", (int)baud, inverted ? "inverted" : "not inverted");
+    }
+
+    while (serialRxBytesWaiting(s->port)) {
+        serialRead(s->port);
+    }
+    return true;
+}
+
+static void serialDebugRelease(serialDebugSession_t *s)
+{
+    if (s->opened) {
+        closeSerialPort(s->port);
+    } else {
+        if (s->port->baudRate != s->baud) {
+            serialSetBaudRate(s->port, s->baud);
+        }
+        s->port->rxCallbackData = s->rxCallbackData;
+        s->port->rxCallback = s->rxCallback;
+    }
+}
+
+static bool serialDebugAbortRequested(void)
+{
+    bool abort = false;
+    while (cliPort && serialRxBytesWaiting(cliPort)) {
+        serialRead(cliPort);
+        abort = true;
+    }
+    return abort;
+}
+
+static void serialDebugMonitor(int id, uint32_t baud, int seconds, bool inverted)
+{
+    serialDebugSession_t s;
+    if (!serialDebugAcquire(&s, id, baud, inverted)) {
+        return;
+    }
+    cliPrintLinef("Listening for %ds, press any key to stop. Non-text bytes show as <hex>.", seconds);
+
+    uint32_t total = 0;
+    uint32_t printed = 0;
+    const timeMs_t end = millis() + seconds * 1000;
+    while (cmp32(millis(), end) < 0 && !serialDebugAbortRequested()) {
+        bool wrote = false;
+        while (serialRxBytesWaiting(s.port)) {
+            const uint8_t c = serialRead(s.port);
+            total++;
+            if (printed >= SERIAL_DEBUG_MONITOR_MAX_PRINT) {
+                continue;
+            }
+            printed++;
+            if (c == '\n') {
+                cliPrintLinefeed();
+            } else if (c == '\r') {
+                // shown by the '\n'
+            } else if (c >= 0x20 && c < 0x7f) {
+                cliWrite(c);
+            } else {
+                cliPrintf("<%02X>", c);
+            }
+            wrote = true;
+        }
+        if (wrote) {
+            bufWriterFlush(cliWriter);
+        }
+    }
+
+    cliPrintLinefeed();
+    if (total > printed) {
+        cliPrintLinef("(output stopped after %d bytes)", (int)printed);
+    }
+    cliPrintLinef("%d bytes received", (int)total);
+    if (total == 0) {
+        cliPrintLine("# nothing received: check the device's TX goes to this port's RX pin, power and ground");
+    }
+
+    serialDebugRelease(&s);
+}
+
+// Protocols the scan recognises from short byte patterns
+typedef enum {
+    SCAN_NMEA,      // '$' + capital letter
+    SCAN_UBX,       // 0xB5 0x62
+    SCAN_CRSF,      // 0xC8, length, RC channels or link statistics frame type
+    SCAN_FBUS,      // F.Port2/FBUS control frame: length 0x18, type 0xFF
+    SCAN_PROTOCOL_COUNT
+} serialDebugScanProtocol_e;
+
+static const char * const serialDebugScanProtocolNames[SCAN_PROTOCOL_COUNT] = { "NMEA", "UBX", "CRSF", "FBUS" };
+
+// GPS rates plus receiver rates (SBUS 100000, CRSF 400000/416666/420000, FBUS 460800)
+static const uint32_t serialDebugScanBauds[] = {
+    9600, 19200, 38400, 57600, 100000, 115200, 230400, 400000, 416666, 420000, 460800
+};
+
+static void serialDebugScan(int id, bool inverted)
+{
+    serialDebugSession_t s;
+    if (!serialDebugAcquire(&s, id, 0, inverted)) {
+        return;
+    }
+    cliPrintLinef("Listening %dms at each baud rate, press any key to stop", SERIAL_DEBUG_SCAN_MS);
+
+    uint32_t bestBaud = 0;
+    uint32_t bestFrames = 0;
+    int bestProtocol = 0;
+    uint32_t anyBytes = 0;
+    for (unsigned b = 0; b < ARRAYLEN(serialDebugScanBauds); b++) {
+        serialSetBaudRate(s.port, serialDebugScanBauds[b]);
+        delay(20);
+        while (serialRxBytesWaiting(s.port)) {
+            serialRead(s.port);
+        }
+
+        uint32_t bytes = 0, text = 0;
+        uint32_t frames[SCAN_PROTOCOL_COUNT] = { 0 };
+        uint8_t prev = 0, prev2 = 0;
+        bool aborted = false;
+        const timeMs_t end = millis() + SERIAL_DEBUG_SCAN_MS;
+        while (cmp32(millis(), end) < 0) {
+            if (serialDebugAbortRequested()) {
+                aborted = true;
+                break;
+            }
+            while (serialRxBytesWaiting(s.port)) {
+                const uint8_t c = serialRead(s.port);
+                bytes++;
+                if ((c >= 0x20 && c < 0x7f) || c == '\r' || c == '\n') {
+                    text++;
+                }
+                if (prev == '$' && c >= 'A' && c <= 'Z') {
+                    frames[SCAN_NMEA]++;
+                }
+                if (prev == 0xB5 && c == 0x62) {
+                    frames[SCAN_UBX]++;
+                }
+                if (prev2 == 0xC8 && prev >= 2 && prev <= 62 && (c == 0x16 || c == 0x14)) {
+                    frames[SCAN_CRSF]++;
+                }
+                if (prev == 0x18 && c == 0xFF) {
+                    frames[SCAN_FBUS]++;
+                }
+                prev2 = prev;
+                prev = c;
+            }
+        }
+        if (aborted) {
+            break;
+        }
+
+        cliPrintf("%7d: %5d bytes, %3d%% text", (int)serialDebugScanBauds[b], (int)bytes, bytes ? (int)(text * 100 / bytes) : 0);
+        for (int p = 0; p < SCAN_PROTOCOL_COUNT; p++) {
+            if (frames[p]) {
+                cliPrintf(", %d %s", (int)frames[p], serialDebugScanProtocolNames[p]);
+            }
+            if (frames[p] > bestFrames) {
+                bestFrames = frames[p];
+                bestProtocol = p;
+                bestBaud = serialDebugScanBauds[b];
+            }
+        }
+        cliPrintLinefeed();
+        anyBytes += bytes;
+    }
+
+    serialDebugRelease(&s);
+
+    if (bestBaud) {
+        cliPrintLinef("# looks like %s at %d baud", serialDebugScanProtocolNames[bestProtocol], (int)bestBaud);
+    } else if (anyBytes) {
+        cliPrintLine("# data seen but no known protocol: try `inverted`, or it is a protocol the scan doesn't know (SBUS isn't detected)");
+    } else {
+        cliPrintLine("# nothing received at any baud: check the device's TX goes to this port's RX pin, power and ground");
+    }
+}
+
+// Remaining args: optional numbers (baud, then seconds) and the word "inverted", in any order
+static void serialDebugParseOptions(const char *arg, uint32_t *baud, int *seconds, bool *inverted)
+{
+    bool haveBaud = false;
+    for (; arg && *arg; arg = nextArg(arg)) {
+        if (strncasecmp(arg, "inverted", 8) == 0) {
+            *inverted = true;
+        } else if (*arg >= '0' && *arg <= '9') {
+            if (!haveBaud) {
+                *baud = atoi(arg);
+                haveBaud = true;
+            } else {
+                *seconds = atoi(arg);
+            }
+        }
+    }
+}
+
+static void cliSerialDebug(const char *cmdName, char *cmdline)
+{
+    if (isEmpty(cmdline)) {
+        serialDebugStatus();
+        cliPrintLinefeed();
+        serialDebugPrintUsage();
+        return;
+    }
+    if (strncasecmp(cmdline, "help", 4) == 0) {
+        serialDebugPrintUsage();
+        return;
+    }
+
+    const bool monitor = strncasecmp(cmdline, "monitor", 7) == 0;
+    const bool scan = strncasecmp(cmdline, "scan", 4) == 0;
+    const char *arg = monitor || scan ? nextArg(cmdline) : cmdline;
+    int id;
+    if (!serialDebugParsePort(arg, &id)) {
+        cliShowParseError(cmdName);
+        serialDebugPrintUsage();
+        return;
+    }
+
+    if (!monitor && !scan) {
+        serialDebugPortDetail(id);
+        return;
+    }
+
+    uint32_t baud = 0;
+    int seconds = 5;
+    bool inverted = false;
+    serialDebugParseOptions(nextArg(arg), &baud, &seconds, &inverted);
+
+    if (scan) {
+        serialDebugScan(id, inverted);
+        return;
+    }
+    if (baud && (baud < 1200 || baud > 3000000)) {
+        cliShowArgumentRangeError(cmdName, "baud", 1200, 3000000);
+        return;
+    }
+    if (seconds < 1 || seconds > SERIAL_DEBUG_MONITOR_MAX_SECONDS) {
+        cliShowArgumentRangeError(cmdName, "seconds", 1, SERIAL_DEBUG_MONITOR_MAX_SECONDS);
+        return;
+    }
+    serialDebugMonitor(id, baud, seconds, inverted);
 }
 
 #if defined(USE_SERIAL_PASSTHROUGH)
@@ -1807,7 +2441,7 @@ static void printAdjustmentRange(dumpFlags_t dumpMask, const adjustmentRange_t *
     }
 }
 
-static void cliAdjustmentRange(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliAdjustmentRange(const char *cmdName, char *cmdline)
 {
     const char *format = "adjfunc %u %u %u %u %u %u %u %u %u %u %u %d %d";
     const char *ptr;
@@ -1818,8 +2452,9 @@ static void cliAdjustmentRange(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
-            adjustmentRange_t *ar = adjustmentRangesMutable(i);
+        if (i >= 0 && i < MAX_ADJUSTMENT_RANGE_COUNT) {
+            adjustmentRange_t candidate = {0};
+            adjustmentRange_t *ar = &candidate;
             uint8_t validArgumentCount = 0;
 
             ptr = nextArg(ptr);
@@ -1873,11 +2508,16 @@ static void cliAdjustmentRange(const char *cmdName, char *cmdline)
             }
 
             if (validArgumentCount != 12) {
-                memset(ar, 0, sizeof(adjustmentRange_t));
+                memset(adjustmentRangesMutable(i), 0, sizeof(adjustmentRange_t));
                 cliShowInvalidArgumentCountError(cmdName);
                 return;
             }
 
+            if (ar->function == ADJUSTMENT_DAMPED_LOCK && !dampedLockChannelAvailable(i, ar->adjChannel)) {
+                cliShowParseError(cmdName);
+                return;
+            }
+            *adjustmentRangesMutable(i) = candidate;
             adjustmentRangeReset(i);
 
             cliDumpPrintLinef(0, false, format,
@@ -1924,7 +2564,7 @@ static void printLed(dumpFlags_t dumpMask, const ledConfig_t *ledConfigs, const 
     }
 }
 
-static void cliLed(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliLed(const char *cmdName, char *cmdline)
 {
     const char *format = "led %u %s";
     char ledConfigBuffer[20];
@@ -1938,7 +2578,7 @@ static void cliLed(const char *cmdName, char *cmdline)
         i = atoi(ptr);
         if (i >= 0 && i < LED_MAX_STRIP_LENGTH) {
             ptr = nextArg(cmdline);
-            if (parseLedStripConfig(i, ptr)) {
+            if (ptr && parseLedStripConfig(i, ptr)) {
                 generateLedConfig((ledConfig_t *)&ledStripStatusModeConfig()->ledConfigs[i], ledConfigBuffer, sizeof(ledConfigBuffer));
                 cliDumpPrintLinef(0, false, format, i, ledConfigBuffer);
             } else {
@@ -1967,7 +2607,7 @@ static void printColor(dumpFlags_t dumpMask, const hsvColor_t *colors, const hsv
     }
 }
 
-static void cliColor(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliColor(const char *cmdName, char *cmdline)
 {
     const char *format = "color %u %d,%u,%u";
     if (isEmpty(cmdline)) {
@@ -1975,9 +2615,9 @@ static void cliColor(const char *cmdName, char *cmdline)
     } else {
         const char *ptr = cmdline;
         const int i = atoi(ptr);
-        if (i < LED_CONFIGURABLE_COLOR_COUNT) {
+        if (i >= 0 && i < LED_CONFIGURABLE_COLOR_COUNT) {
             ptr = nextArg(cmdline);
-            if (parseColor(i, ptr)) {
+            if (ptr && parseColor(i, ptr)) {
                 const hsvColor_t *color = &ledStripStatusModeConfig()->colors[i];
                 cliDumpPrintLinef(0, false, format, i, color->h, color->s, color->v);
             } else {
@@ -2064,56 +2704,58 @@ static void cliModeColor(const char *cmdName, char *cmdline)
 #endif
 
 #ifdef USE_SERVOS
-static bool serialConfigHasBusServos(const serialConfig_t *config)
+// Servo names (servoNames PG), as "servo name <servo> <name>"; "servo name <servo>" with
+// no name clears one. Lists the named servos, and in a diff any name that differs from
+// the default (empty), so a restore also clears a name set since.
+static void printServoName(dumpFlags_t dumpMask, const servoName_t *servoNames, const servoName_t *defaultServoNames, const char *headingStr)
 {
-    if (!config) {
-        return false;
-    }
+    headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
 
-    for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
-        if (config->portConfigs[i].functionMask & (FUNCTION_SBUS_OUT | FUNCTION_FBUS_MASTER)) {
-            return true;
+    for (uint32_t i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
+        const char *name = servoNames[i].name;
+        bool equalsDefault = false;
+        if (defaultServoNames) {
+            equalsDefault = strncmp(name, defaultServoNames[i].name, sizeof(servoNames[i].name)) == 0;
+        }
+        if (name[0] == '\0' && (!defaultServoNames || equalsDefault)) {
+            continue;
+        }
+        if (defaultServoNames) {
+            headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
+            const char *defaultName = defaultServoNames[i].name;
+            if (defaultName[0]) {
+                cliDefaultPrintLinef(dumpMask, equalsDefault, "servo name %u %s", i + 1, defaultName);
+            } else {
+                cliDefaultPrintLinef(dumpMask, equalsDefault, "servo name %u", i + 1);
+            }
+        }
+        if (name[0]) {
+            cliDumpPrintLinef(dumpMask, equalsDefault, "servo name %u %s", i + 1, name);
+        } else {
+            cliDumpPrintLinef(dumpMask, equalsDefault, "servo name %u", i + 1);
         }
     }
-
-    return false;
 }
 
-static bool shouldPrintBusServos(const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const serialConfig_t *serialConfigCurrent, const serialConfig_t *serialConfigDefault)
+// Lists the servos in use, and any other that isn't at its default.
+static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const char *headingStr)
 {
-    const bool hasBusServos = serialConfigHasBusServos(serialConfigCurrent) || serialConfigHasBusServos(serialConfigDefault);
-
-    if (hasBusServos || !defaultServoParams) {
-        return hasBusServos;
-    }
-
-    for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-        if (memcmp(&servoParams[i], &defaultServoParams[i], sizeof(servoParams[i])) != 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const serialConfig_t *serialConfigCurrent, const serialConfig_t *serialConfigDefault, const char *headingStr)
-{
-    const char *format = "servo %u %u %d %d %u %u %u %u %u";
-    const uint8_t pwmServoCount = getServoCount();
-    const bool printBusServos = shouldPrintBusServos(servoParams, defaultServoParams, serialConfigCurrent, serialConfigDefault);
+    const char *format = "servo %u %u %d %d %u %u %u %u";
+    const uint8_t servoCount = getServoCount();
 
     headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
 
-    // Print PWM servos
-    if (pwmServoCount > 0) {
-        cliPrintLine("# PWM Servos");
-    }
-    for (uint32_t i = 0; i < pwmServoCount; i++) {
+    for (uint32_t i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
         const servoParam_t *servoConf = &servoParams[i];
         bool equalsDefault = false;
         if (defaultServoParams) {
+            equalsDefault = !memcmp(servoConf, &defaultServoParams[i], sizeof(*servoConf));
+        }
+        if (i >= servoCount && (!defaultServoParams || equalsDefault)) {
+            continue;
+        }
+        if (defaultServoParams) {
             const servoParam_t *defaultServoConf = &defaultServoParams[i];
-            equalsDefault = !memcmp(servoConf, defaultServoConf, sizeof(*servoConf));
             headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
             cliDefaultPrintLinef(dumpMask, equalsDefault, format,
                 i + 1,
@@ -2122,7 +2764,6 @@ static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, co
                 defaultServoConf->max,
                 defaultServoConf->rneg,
                 defaultServoConf->rpos,
-                defaultServoConf->rate,
                 defaultServoConf->speed,
                 defaultServoConf->flags
             );
@@ -2134,97 +2775,32 @@ static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, co
             servoConf->max,
             servoConf->rneg,
             servoConf->rpos,
-            servoConf->rate,
             servoConf->speed,
             servoConf->flags
         );
-    }
-
-    // Print Bus servos
-    if (printBusServos) {
-        for (uint32_t i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-            const servoParam_t *servoConf = &servoParams[i];
-            bool equalsDefault = false;
-            if (defaultServoParams) {
-                const servoParam_t *defaultServoConf = &defaultServoParams[i];
-                equalsDefault = !memcmp(servoConf, defaultServoConf, sizeof(*servoConf));
-                headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
-                cliDefaultPrintLinef(dumpMask, equalsDefault, format,
-                    i + 1,
-                    defaultServoConf->mid,
-                    defaultServoConf->min,
-                    defaultServoConf->max,
-                    defaultServoConf->rneg,
-                    defaultServoConf->rpos,
-                    defaultServoConf->rate,
-                    defaultServoConf->speed,
-                    defaultServoConf->flags
-                );
-            }
-            cliDumpPrintLinef(dumpMask, equalsDefault, format,
-                i + 1,
-                servoConf->mid,
-                servoConf->min,
-                servoConf->max,
-                servoConf->rneg,
-                servoConf->rpos,
-                servoConf->rate,
-                servoConf->speed,
-                servoConf->flags
-            );
-        }
     }
 }
 
 static void printServoStatus(uint8_t index)
 {
-    const bool hasBusServos = hasBusServosConfigured();
-    const bool isBusServo = hasBusServos && index >= BUS_SERVO_OFFSET;
-    
-    if (isBusServo) {
-        // Bus servos occupy mixer slots S9-S26 and are numbered Bus Servo #1-#18.
-        const int busServoNum = index - BUS_SERVO_OFFSET + 1;
-        if (hasServoOverride(index))
-            cliPrintLinef("servo %d (Bus Servo %d, S%d): %4dus %3d OVERRIDE", index+1, busServoNum, index + 1,
-                getServoOutput(index),
-                getServoOverride(index));
-        else
-            cliPrintLinef("servo %d (Bus Servo %d, S%d): %4dus %3d", index+1, busServoNum, index + 1,
-                getServoOutput(index),
-                lrintf(mixerGetServoOutput(index) * 1000));
-    } else {
-        // PWM servos: S1-S8 (indices 0-7)
-        if (hasServoOverride(index))
-            cliPrintLinef("servo %d: %4dus %3d OVERRIDE", index+1,
-                getServoOutput(index),
-                getServoOverride(index));
-        else
-            cliPrintLinef("servo %d: %4dus %3d", index+1,
-                getServoOutput(index),
-                lrintf(mixerGetServoOutput(index) * 1000));
-    }
+    if (hasServoOverride(index))
+        cliPrintLinef("servo %d: %4dus %3d OVERRIDE", index+1,
+            getServoOutput(index),
+            getServoOverride(index));
+    else
+        cliPrintLinef("servo %d: %4dus %3d", index+1,
+            getServoOutput(index),
+            lrintf(mixerGetServoOutput(index) * 1000));
 }
 
 static void printServoOverride(uint8_t index)
 {
-    const bool hasBusServos = hasBusServosConfigured();
-    const bool isBusServo = hasBusServos && index >= BUS_SERVO_OFFSET;
-    
-    if (isBusServo) {
-        // Bus servos occupy mixer slots S9-S26 and are numbered Bus Servo #1-#18.
-        const int busServoNum = index - BUS_SERVO_OFFSET + 1;
-        if (hasServoOverride(index))
-            cliPrintLinef("servo override %d (Bus Servo %d, S%d) %d", index+1, busServoNum, index + 1, getServoOverride(index));
-        else
-            cliPrintLinef("servo override %d (Bus Servo %d, S%d) off", index+1, busServoNum, index + 1);
-    } else {
-        // PWM servos
-        if (hasServoOverride(index))
-            cliPrintLinef("servo override %d %d", index+1, getServoOverride(index));
-        else
-            cliPrintLinef("servo override %d off", index+1);
-    }
+    if (hasServoOverride(index))
+        cliPrintLinef("servo override %d %d", index+1, getServoOverride(index));
+    else
+        cliPrintLinef("servo override %d off", index+1);
 }
+
 
 static void cliServo(const char *cmdName, char *cmdline)
 {
@@ -2233,10 +2809,8 @@ static void cliServo(const char *cmdName, char *cmdline)
     char *saveptr, *ptr;
     int count = 0;
 
-    // Show PWM servos + bus servos if SBUS/FBUS is enabled
-    const int pwmServoCount = getServoCount();
-    const bool hasBusServos = hasBusServosConfigured();
-    const int servoCount = hasBusServos ? MAX_SUPPORTED_SERVOS : pwmServoCount;
+    // The servos in use: on a PWM output, a bus channel (SBUS, F.Bus) or both
+    const int servoCount = getServoCount();
 
     ptr = strtok_r(cmdline, " ", &saveptr);
     while (ptr && count < ARGS_MAX) {
@@ -2245,35 +2819,17 @@ static void cliServo(const char *cmdName, char *cmdline)
     }
 
     if (count == 0) {
-        printServo(DUMP_MASTER, servoParams(0), NULL, serialConfig(), NULL, NULL);
+        printServo(DUMP_MASTER, servoParams(0), NULL, NULL);
     }
     else if (strcasecmp(args[FUNC], "status") == 0) {
-        if (pwmServoCount > 0) {
-            cliPrintLine("# PWM Servos");
-            for (int i = 0; i < pwmServoCount; i++) {
-                printServoStatus(i);
-            }
-        }
-        if (hasBusServos) {
-            cliPrintLine("# Bus Servos");
-            for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-                printServoStatus(i);
-            }
+        for (int i = 0; i < servoCount; i++) {
+            printServoStatus(i);
         }
     }
     else if (strcasecmp(args[FUNC], "override") == 0) {
         if (count == 1) {
-            if (pwmServoCount > 0) {
-                cliPrintLine("# PWM Servos");
-                for (int i = 0; i < pwmServoCount; i++) {
-                    printServoOverride(i);
-                }
-            }
-            if (hasBusServos) {
-                cliPrintLine("# Bus Servos");
-                for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-                    printServoOverride(i);
-                }
+            for (int i = 0; i < servoCount; i++) {
+                printServoOverride(i);
             }
         }
         else if (count == 2) {
@@ -2328,6 +2884,44 @@ static void cliServo(const char *cmdName, char *cmdline)
             cliShowInvalidArgumentCountError(cmdName);
         }
     }
+    else if (strcasecmp(args[FUNC], "name") == 0) {
+        if (count == 1) {
+            printServoName(DUMP_MASTER, servoNames(0), NULL, NULL);
+        }
+        else {
+            enum { FUNC=0, INDEX, NAME };
+            const int index = atoi(args[INDEX]);
+            if (index < 1 || index > MAX_SUPPORTED_SERVOS) {
+                cliShowArgumentRangeError(cmdName, NULL, 0, 0);
+                return;
+            }
+            // The name may contain spaces: join the remaining words with one space each
+            char name[SERVO_NAME_LENGTH + 1];
+            int len = 0;
+            for (int i = NAME; i < count; i++) {
+                const int wordLen = strlen(args[i]);
+                if (len + (len > 0) + wordLen > SERVO_NAME_LENGTH) {
+                    cliShowArgumentRangeError(cmdName, "NAME LENGTH", 0, SERVO_NAME_LENGTH);
+                    return;
+                }
+                if (len > 0) {
+                    name[len++] = ' ';
+                }
+                memcpy(&name[len], args[i], wordLen);
+                len += wordLen;
+            }
+            if (!setServoName(index - 1, name, len)) {
+                cliShowArgumentRangeError(cmdName, NULL, 0, 0);
+                return;
+            }
+            const char *saved = servoNames(index - 1)->name;
+            if (saved[0]) {
+                cliPrintLinef("servo name %d %s", index, saved);
+            } else {
+                cliPrintLinef("servo name %d", index);
+            }
+        }
+    }
     else if (strcasecmp(args[FUNC], "flags") == 0) {
         if (count == 1) {
             for (int i=0; i<servoCount; i++) {
@@ -2375,20 +2969,26 @@ static void cliServo(const char *cmdName, char *cmdline)
             cliShowInvalidArgumentCountError(cmdName);
         }
     }
-    else if (count == 9) {
-        const char *format = "servo %u %u %d %d %u %u %u %u %u";
-        enum { INDEX = 0, MID, MIN, MAX, RNEG, RPOS, RATE, SPEED, FLAGS, ARGS_COUNT };
+    else if (count == 8 || count == 9) {
+        // servo <index> <mid> <min> <max> <rneg> <rpos> <speed> <flags>
+        // With nine values it is the form that had a per-servo update rate
+        // after rpos. The rate is one setting now (servo_pwm_rate), so that
+        // value is skipped and the rest is taken as it is.
+        const char *format = "servo %u %u %d %d %u %u %u %u";
+        enum { INDEX = 0, MID, MIN, MAX, RNEG, RPOS, SPEED, FLAGS, ARGS_COUNT };
         int vals[ARGS_COUNT] = { 0, };
-        for (int i=0; i<count; i++)
-            vals[i] = atoi(args[i]);
+        for (int i = 0, n = 0; i < count; i++) {
+            if (count == 9 && i == RPOS + 1)
+                continue;
+            vals[n++] = atoi(args[i]);
+        }
         if (vals[INDEX] < 1 || vals[INDEX] > MAX_SUPPORTED_SERVOS ||
-            vals[MID] < PWM_SERVO_PULSE_MIN || vals[MID] > PWM_SERVO_PULSE_MAX ||
+            vals[MID] < SERVO_CENTER_MIN || vals[MID] > SERVO_CENTER_MAX ||
             vals[MIN] < SERVO_LIMIT_MIN || vals[MIN] > SERVO_LIMIT_MAX  ||
             vals[MAX] < SERVO_LIMIT_MIN || vals[MAX] > SERVO_LIMIT_MAX ||
             vals[MIN] > vals[MAX] ||
             vals[RNEG] < SERVO_SCALE_MIN || vals[RNEG] > SERVO_SCALE_MAX ||
             vals[RPOS] < SERVO_SCALE_MIN || vals[RPOS] > SERVO_SCALE_MAX ||
-            vals[RATE] < SERVO_RATE_MIN || vals[RATE] > SERVO_RATE_MAX ||
             vals[SPEED] < SERVO_SPEED_MIN || vals[SPEED] > SERVO_SPEED_MAX ||
             vals[FLAGS] > SERVO_FLAGS_ALL) {
             cliShowArgumentRangeError(cmdName, NULL, 0, 0);
@@ -2401,9 +3001,20 @@ static void cliServo(const char *cmdName, char *cmdline)
         servo->max = vals[MAX];
         servo->rneg = vals[RNEG];
         servo->rpos = vals[RPOS];
-        servo->rate = vals[RATE];
         servo->speed = vals[SPEED];
         servo->flags = vals[FLAGS];
+
+        // min/max are kept as given, but at this center the output can't
+        // use all of them: say how much it can.
+        if (servoTravelMax(index) < servo->max) {
+            cliPrintLinef("###WARNING: servo %d max %d limited to %d by center %d (output max %d us)###",
+                index + 1, servo->max, servoTravelMax(index), servo->mid, servo->mid + servoTravelMax(index));
+        }
+        if (servoTravelMin(index) > servo->min) {
+            cliPrintLinef("###WARNING: servo %d min %d limited to %d by center %d (output min %d us)###",
+                index + 1, servo->min, servoTravelMin(index), servo->mid, servo->mid + servoTravelMin(index));
+        }
+
         cliPrintLinef(format,
             index + 1,
             servo->mid,
@@ -2411,7 +3022,6 @@ static void cliServo(const char *cmdName, char *cmdline)
             servo->max,
             servo->rneg,
             servo->rpos,
-            servo->rate,
             servo->speed,
             servo->flags
         );
@@ -2626,6 +3236,7 @@ static void cliMixer(const char *cmdName, char *cmdline)
         PG_RESET(mixerInputs);
         PG_RESET(mixerRules);
         PG_RESET(mixerCurves);
+        mixerUpdateMapping();
     }
     else if (strcasecmp(args[FUNC], "status") == 0) {
         for (unsigned i=1; i<MIXER_OUTPUT_COUNT; i++) {
@@ -2727,6 +3338,7 @@ static void cliMixer(const char *cmdName, char *cmdline)
         else if (count == 2) {
             if (strcasecmp(args[ARG1], "reset") == 0) {
                 PG_RESET(mixerRules);
+                mixerUpdateMapping();
             }
         }
         else if (count == 3) {
@@ -2735,6 +3347,7 @@ static void cliMixer(const char *cmdName, char *cmdline)
                 int index = atoi(args[RULE]);
                 if (index >= 0 && index < MIXER_RULE_COUNT) {
                     memset(mixerRulesMutable(index), 0, sizeof(mixerRule_t));
+                    mixerUpdateMapping();
                 } else {
                     cliShowArgumentRangeError(cmdName, NULL, 0, 0);
                 }
@@ -2797,6 +3410,7 @@ static void cliMixer(const char *cmdName, char *cmdline)
                 mix->condition = vals[CONDITION];
                 mix->role      = vals[ROLE];
                 mixerCaptureRuleSign(vals[RULE]);
+                mixerUpdateMapping();
             } else {
                 cliShowArgumentRangeError(cmdName, NULL, 0, 0);
             }
@@ -3562,6 +4176,11 @@ static void cliFlashRead(const char *cmdName, char *cmdline)
 
 static void cliFlashEraseSector(const char *cmdName, char *cmdline)
 {
+    // Without this, a bare command would erase the sector at address 0
+    if (isEmpty(cmdline)) {
+        cliShowInvalidArgumentCountError(cmdName);
+        return;
+    }
 
     // No flash device detected (flashfsSize == 0). Everything below reaches
     // flash.c's accessors, which dereference flashDevice.vTable without a NULL
@@ -3575,7 +4194,7 @@ static void cliFlashEraseSector(const char *cmdName, char *cmdline)
     const char *ptr = cmdline;
     uint32_t address = atoi(ptr);
     ptr = nextArg(cmdline);
-    uint32_t length = atoi(ptr);
+    uint32_t length = ptr ? atoi(ptr) : 0;
 
     const uint32_t sectorSize = flashGetGeometry()->sectorSize;
     const uint32_t totalSize = flashGetGeometry()->totalSize;
@@ -3832,6 +4451,61 @@ static void printFeature(dumpFlags_t dumpMask, const uint32_t mask, const uint32
     }
 }
 
+#ifdef USE_FBUS_MUX_FPGA
+static void cliFpgaPrintEcho(void)
+{
+    uint8_t echo[8];
+    const uint8_t count = fbusMuxFpgaGetLastEcho(echo, sizeof(echo));
+
+    cliPrintf("echo: %d byte(s)", count);
+    for (unsigned i = 0; i < MIN(count, sizeof(echo)); i++) {
+        cliPrintf(" %02x", echo[i]);
+    }
+    cliPrintLinefeed();
+}
+
+static void cliFpga(const char *cmdName, char *cmdline)
+{
+    if (!fbusMuxFpgaIsEnabled()) {
+        cliPrintErrorLinef(cmdName, "FPGA not configured");
+        return;
+    }
+
+    char *saveptr;
+    const char *sub = strtok_r(cmdline, " ", &saveptr);
+    const char *arg = sub ? strtok_r(NULL, " ", &saveptr) : NULL;
+    const bool extraArgs = arg && strtok_r(NULL, " ", &saveptr);
+
+    if (!sub) {
+        cliPrintLinef("FPGA: %s, word: 0x%08x (%s)", fbusMuxFpgaGetStatusName(), fbusMuxFpgaGetModeWord(), fbusMuxFpgaBitstreamInfo);
+        cliFpgaPrintEcho();
+    } else if (strcasecmp(sub, "reload") == 0 && !arg) {
+        const bool ok = fbusMuxFpgaReload();
+        cliPrintLinef("reload: %s", ok ? "OK" : fbusMuxFpgaGetStatusName());
+        cliFpgaPrintEcho();
+    } else if (strcasecmp(sub, "word") == 0 && arg && !extraArgs) {
+        // A raw word changes the live channel modes: accept 1..8 hex digits
+        // (optional 0x) only, so a typo cannot send 0 (= all channels FBUS)
+        const char *digits = (strncasecmp(arg, "0x", 2) == 0) ? arg + 2 : arg;
+        const size_t len = strlen(digits);
+        bool valid = len > 0 && len <= 8;
+        for (size_t i = 0; valid && i < len; i++) {
+            valid = isxdigit((unsigned char)digits[i]);
+        }
+        if (!valid) {
+            cliShowParseError(cmdName);
+            return;
+        }
+        const uint32_t word = strtoul(digits, NULL, 16);
+        const bool ok = fbusMuxFpgaSendRawWord(word);
+        cliPrintLinef("word 0x%08x: %s", word, ok ? "echo OK" : "no valid echo");
+        cliFpgaPrintEcho();
+    } else {
+        cliShowParseError(cmdName);
+    }
+}
+#endif
+
 static void cliFeature(const char *cmdName, char *cmdline)
 {
     uint32_t len = strlen(cmdline);
@@ -3876,12 +4550,6 @@ static void cliFeature(const char *cmdName, char *cmdline)
 
             if (strncasecmp(cmdline, featureNames[i], len) == 0) {
                 feature = 1 << i;
-#ifndef USE_GPS
-                if (feature & FEATURE_GPS) {
-                    cliPrintLine("unavailable");
-                    break;
-                }
-#endif
                 if (remove) {
                     featureConfigClear(feature);
                     cliPrint("Disabled");
@@ -4754,6 +5422,9 @@ static void cliDefaults(const char *cmdName, char *cmdline)
         index++;
         tok = strtok_r(NULL, " ", &saveptr);
     }
+#if !defined(USE_CUSTOM_DEFAULTS)
+    UNUSED(index);   // only read by "show"
+#endif
 
     if (expectParameterGroupId) {
         cliShowParseError(cmdName);
@@ -5166,6 +5837,11 @@ static void cliStatus(const char *cmdName, char *cmdline)
     }
 #endif
 
+#if defined(USE_XIP)
+    cliPrintLinef("XIP flash: %s Quad I/O, %dMHz, %d dummy cycles", xipFlashMode.dtr ? "DTR" : "SDR",
+        (int)(HAL_RCC_GetHCLKFreq() / xipFlashMode.prescaler / 1000000), xipFlashMode.dummyCycles);
+#endif
+
     // Stack and config sizes and usages
 
     cliPrintf("Stack size: %d, Stack address: 0x%x", stackTotalSize(), stackHighMem());
@@ -5269,6 +5945,17 @@ static void cliStatus(const char *cmdName, char *cmdline)
     // Battery meter
 
     cliPrintLinef("Voltage: %d * 0.01V (%dS battery - %s)", getBatteryVoltage(), getBatteryCellCount(), getBatteryStateString());
+
+#ifdef USE_FBUS_MUX_FPGA
+    if (fbusMuxFpgaIsEnabled()) {
+        static const char * const muxModeNames[FBUS_MUX_MODE_COUNT] = { "PWM", "FBUS", "DSHOT" };
+        cliPrintf("FBUS mux FPGA: %s, word: 0x%08x, modes:", fbusMuxFpgaGetStatusName(), fbusMuxFpgaGetModeWord());
+        for (int ch = 0; ch < FBUS_MUX_FPGA_CHANNELS; ch++) {
+            cliPrintf(" %s", muxModeNames[fbusMuxFpgaGetChannelMode(ch)]);
+        }
+        cliPrintLinef("%s (%s)", fbusMuxFpgaIsOverrideActive() ? " OVERRIDE" : "", fbusMuxFpgaBitstreamInfo);
+    }
+#endif
 
     // Other devices and status
 
@@ -5548,7 +6235,7 @@ const cliResourceValue_t resourceTable[] = {
 #endif
     DEFA( OWNER_MOTOR,         PG_MOTOR_CONFIG, motorConfig_t, dev.ioTags[0], MAX_SUPPORTED_MOTORS ),
 #ifdef USE_SERVOS
-    DEFA( OWNER_SERVO,         PG_SERVO_CONFIG, servoConfig_t, ioTags[0], MAX_SUPPORTED_SERVOS ),
+    DEFA( OWNER_SERVO,         PG_SERVO_CONFIG, servoConfig_t, ioTags[0], MAX_SUPPORTED_PWM_SERVOS ),
 #endif
 #if defined(USE_PPM)
     DEFS( OWNER_PPMINPUT,      PG_PPM_CONFIG, ppmConfig_t, ioTag ),
@@ -5660,6 +6347,14 @@ const cliResourceValue_t resourceTable[] = {
 #endif
 #ifdef USE_FREQ_SENSOR
     DEFA( OWNER_FREQ,          PG_FREQ_SENSOR_CONFIG, freqConfig_t, ioTag, FREQ_SENSOR_PORT_COUNT ),
+#endif
+#ifdef USE_FBUS_MASTER
+    DEFS( OWNER_FBUS_MASTER_SEND, PG_DRIVER_FBUS_MASTER_CONFIG, fbusMasterConfig_t, sendPin ),
+#endif
+#ifdef USE_FBUS_MUX_FPGA
+    DEFS( OWNER_FPGA_CS,       PG_FBUS_MUX_FPGA_CONFIG, fbusMuxFpgaConfig_t, csTag ),
+    DEFS( OWNER_FPGA_CRESET,   PG_FBUS_MUX_FPGA_CONFIG, fbusMuxFpgaConfig_t, cresetTag ),
+    DEFS( OWNER_FPGA_CDONE,    PG_FBUS_MUX_FPGA_CONFIG, fbusMuxFpgaConfig_t, cdoneTag ),
 #endif
 };
 
@@ -6752,7 +7447,8 @@ static void printConfig(const char *cmdName, char *cmdline, bool doDiff)
             printSerial(dumpMask, &serialConfig_Copy, serialConfig(), "serial");
 
 #ifdef USE_SERVOS
-            printServo(dumpMask, servoParams_CopyArray, servoParams(0), &serialConfig_Copy, serialConfig(), "servo");
+            printServo(dumpMask, servoParams_CopyArray, servoParams(0), "servo");
+            printServoName(dumpMask, servoNames_CopyArray, servoNames(0), "servo name");
 #endif
 
             printMixerInputs(dumpMask, mixerInputs_CopyArray, mixerInputs(0), "mixer input");
@@ -7042,6 +7738,9 @@ const clicmd_t cmdTable[] = {
 #if defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER)
     CLI_COMMAND_DEF("fbus_sensors", "show observed FBUS sensors", "[clear]", cliFbusSensors),
 #endif
+#ifdef USE_FBUS_MUX_FPGA
+    CLI_COMMAND_DEF("fpga", "FBUS mux FPGA diagnostics", "[reload | word <hex>]", cliFpga),
+#endif
     CLI_COMMAND_DEF("feature", "configure features",
         "list\r\n"
         "\t<->[name]", cliFeature),
@@ -7136,6 +7835,7 @@ const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("sd_info", "sdcard info", NULL, cliSdInfo),
 #endif
     CLI_COMMAND_DEF("serial", "configure serial ports", NULL, cliSerial),
+    CLI_COMMAND_DEF("serialdebug", "serial port diagnostics", "<> | <id> | monitor <id> [<baud>] [<seconds>] [inverted] | scan <id> [inverted]", cliSerialDebug),
 #if defined(USE_SERIAL_PASSTHROUGH)
 #if defined(USE_PINIO)
     CLI_COMMAND_DEF("serialpassthrough", "passthrough serial data data from port 1 to VCP / port 2", "<id1> [<baud1>] [<mode1>] [none|<dtr pinio>|reset] [<id2>] [<baud2>] [<mode2>]", cliSerialPassthrough),
@@ -7145,10 +7845,12 @@ const clicmd_t cmdTable[] = {
 #endif
 #ifdef USE_SERVOS
     CLI_COMMAND_DEF("servo", "configure servos",
-                    "<servo> <center> <min> <max> <-scale> <+scale> <update_rate> <speed> <flags>\r\n\t"
+                    "<servo> <center> <min> <max> <-scale> <+scale> <speed> <flags>\r\n\t"
                     "status\r\n\t"
                     "flags\r\n\t"
                     "flags <servo> <[+|-]FLAG> ...\r\n\t"
+                    "name\r\n\t"
+                    "name <servo> [<name>]\r\n\t"
                     "override\r\n\t"
                     "override <value>|off\r\n\t"
                     "override <servo> <value>|off",

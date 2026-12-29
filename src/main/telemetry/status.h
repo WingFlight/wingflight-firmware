@@ -36,8 +36,8 @@
 #define TELEM_STATUS_AIRBORNE               (1u << 1)   // isAirborne()
 #define TELEM_STATUS_MOTORS_RUNNING         (1u << 2)   // areMotorsRunning()
 #define TELEM_STATUS_RX_LINK_UP             (1u << 3)   // main RX receiving
-#define TELEM_STATUS_RX_BACKUP_LINK_UP      (1u << 4)   // backup RX has fresh frames
-#define TELEM_STATUS_RX_BACKUP_IN_CONTROL   (1u << 5)   // main RX down, backup RX flying the model
+#define TELEM_STATUS_RX_BACKUP_LINK_UP      (1u << 4)   // every configured backup RX has fresh frames
+#define TELEM_STATUS_RX_BACKUP_IN_CONTROL   (1u << 5)   // main RX down, a backup RX flying the model
 
 #define TELEM_STATUS_FAILSAFE_PHASE_SHIFT   6           // failsafePhase_e, 0 = idle
 #define TELEM_STATUS_FAILSAFE_PHASE_MASK    0x7u
@@ -55,18 +55,21 @@
 #define TELEM_STATUS_CONTROL_SATURATED      (1u << 17)  // stabilized roll/pitch/yaw hit its mixer limit recently
 #define TELEM_STATUS_GYRO_OVERFLOW          (1u << 18)  // gyroOverflowDetected()
 #define TELEM_STATUS_ACC_NOT_CALIBRATED     (1u << 19)  // ACC present but never calibrated
-#define TELEM_STATUS_OVERRIDE_ACTIVE        (1u << 20)  // Configurator servo/motor/mixer test override on
-#define TELEM_STATUS_ASSIST_HOLDING         (1u << 21)  // ATTHOLD/TV hold/autohover holding, or acro trainer limiting
+#define TELEM_STATUS_OVERRIDE_ACTIVE        (1u << 20)  // bench override on: servo/motor/mixer override,
+                                                        // servo probe or forced mode (setup state)
+#define TELEM_STATUS_ASSIST_HOLDING         (1u << 21)  // ATTHOLD/TV hold holding, or acro trainer limiting
 
-#define TELEM_STATUS_AUTOTRIM_SHIFT         22          // autoTrimState_e
-#define TELEM_STATUS_AUTOTRIM_MASK          0x3u
+#define TELEM_STATUS_TRIM_CAPTURE_SHIFT     22          // trimCaptureState_e
+#define TELEM_STATUS_TRIM_CAPTURE_MASK      0x3u
 
 #define TELEM_STATUS_BLACKBOX_LOGGING       (1u << 24)  // Blackbox is writing a log
 
 #define TELEM_STATUS_LOGIC_SHIFT            25          // logic conditions 1-4, one bit each
 #define TELEM_STATUS_LOGIC_COUNT            4
 
-// Bits 29-30 spare, bit 31 reserved.
+#define TELEM_STATUS_TRIM_SAVED             (1u << 29)  // the CAPTURED trim capture state is a ground save
+
+// Bit 30 spare, bit 31 reserved.
 
 /** TELEM_SYSTEM_CONFIG: slow-changing configuration and hardware state **/
 
@@ -84,11 +87,18 @@
 #define TELEM_CONFIG_BARO_PRESENT           (1u << 17)
 #define TELEM_CONFIG_MAG_PRESENT            (1u << 18)
 #define TELEM_CONFIG_GPS_PRESENT            (1u << 19)
-#define TELEM_CONFIG_RX_BACKUP_CONFIGURED   (1u << 20)
+#define TELEM_CONFIG_RX_BACKUP_CONFIGURED   (1u << 20)  // at least one backup RX port configured
 #define TELEM_CONFIG_BLACKBOX_FULL          (1u << 21)
 #define TELEM_CONFIG_RPM_SOURCE_ACTIVE      (1u << 22)  // motor RPM telemetry is arriving
 
-// Bits 23-30 spare, bit 31 reserved.
+// Bits 23-28 spare (were the removed out-of-trim monitor axes).
+
+// LOITER/RTH is on a switch, or the failsafe is GPS rescue, but the GPS provider can't navigate
+// (NMEA, FBUS or CRSF; see gpsProviderSupportsNav()). From the settings, not the live fix, so it
+// shows on the bench too.
+#define TELEM_CONFIG_GPS_NAV_UNSUPPORTED    (1u << 29)
+
+// Bit 30 spare, bit 31 reserved.
 
 typedef enum {
     TELEM_GPS_FIX_NONE = 0,
@@ -103,5 +113,6 @@ typedef enum {
     TELEM_NAV_BLOCKED_RTH,
 } telemetryNavBlocked_e;
 
+bool telemetryOverrideActive(void);
 uint32_t telemetrySystemStatus(void);
 uint32_t telemetrySystemConfig(void);

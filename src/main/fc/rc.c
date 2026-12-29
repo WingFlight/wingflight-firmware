@@ -41,9 +41,12 @@
 #include "fc/rc_modes.h"
 #include "fc/rc_rates.h"
 
+#include "flight/trim_capture.h"
 #include "flight/pid.h"
+#include "flight/reverse_flight.h"
 #include "flight/setpoint.h"
 
+#include "pg/reverse_flight.h"
 #include "pg/rx.h"
 
 #include "rx/rx.h"
@@ -68,11 +71,15 @@ FAST_DATA_ZERO_INIT float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];           /
 typedef struct {
 
     float       deflection[4];          // RPYC
+    float       trimDeflection[4];      // captured channel trim offset, RPY
     float       deadband[4];
     float       center[4];
     float       range[4];
 
     float       throttle;
+    float       throttleSigned;
+    float       throttleCenter;
+    float       throttleHalfRange;
     float       offThrottle;
     float       minThrottle;
     float       maxThrottle;
@@ -99,18 +106,73 @@ float getRcDeflection(int axis)
     return rc.deflection[axis];
 }
 
+float rcOffsetDeflection(int axis, float offsetUs)
+{
+    if (axis < 0 || axis >= CONTROL_CHANNEL_COUNT)
+        return 0.0f;
+
+    const float data = fapplyDeadband(offsetUs, rc.deadband[axis]);
+    return constrainf(data / rc.range[axis], -1.0f, 1.0f);
+}
+
+float getRcTrimDeflection(int axis)
+{
+    return rc.trimDeflection[axis];
+}
+
+float getRcControlDeflection(int axis)
+{
+    return constrainf(rc.deflection[axis] - rc.trimDeflection[axis], -1.0f, 1.0f);
+}
+
 float getThrottle(void)
 {
     return rc.throttle;
 }
 
+float getThrottleSigned(void)
+{
+    return rc.throttleSigned;
+}
+
+// Read from the stored config rather than reverseFlightIsEnabled(), so it is valid
+// before the flight code is initialised (rx.c uses it at RX init).
+bool isThrottleBidirectional(void)
+{
+    return reverseFlightConfig()->throttle_mode == THROTTLE_MODE_BIDIRECTIONAL;
+}
+
+// Throttle channel value for zero thrust in BIDIRECTIONAL mode: the middle of the
+// throttle range, which is rc_center unless rc_min_throttle/rc_max_throttle move it.
+// From the config alone, for the same reason as above.
+uint16_t getThrottleNeutral(void)
+{
+    const rcControlsConfig_t *cfg = rcControlsConfig();
+    const float minThrottle = cfg->rc_min_throttle ?
+        constrain(cfg->rc_min_throttle, RX_PWM_PULSE_MIN, RX_PWM_PULSE_MAX) :
+        cfg->rc_center - cfg->rc_deflection * 0.9f;
+    const float maxThrottle = cfg->rc_max_throttle ?
+        constrain(cfg->rc_max_throttle, RX_PWM_PULSE_MIN, RX_PWM_PULSE_MAX) :
+        cfg->rc_center + cfg->rc_deflection * 0.9f;
+    return lrintf((minThrottle + fmaxf(maxThrottle, minThrottle + 10)) / 2);
+}
+
+// "Throttle off" is what arming and the throttle-low checks want: below the low end
+// normally, inside the deadband around mid stick in BIDIRECTIONAL mode.
 bool isThrottleOff(void)
 {
+    if (isThrottleBidirectional()) {
+        return reverseFlightStickInDeadband(rcInput[THROTTLE] - rc.throttleCenter);
+    }
     return (rcInput[THROTTLE] < rc.offThrottle);
 }
 
 uint16_t getFailsafeThrottle(void)
 {
+    // Zero thrust. In BIDIRECTIONAL mode the low end would be full reverse.
+    if (isThrottleBidirectional()) {
+        return getThrottleNeutral();
+    }
     return rc.offThrottle - RC_THROTTLE_DEADBAND;
 }
 
@@ -206,14 +268,35 @@ void updateRcCommands(void)
         // Legacy rcCommand range is -500..500
         rcCommand[axis] = rc.deflection[axis] * 500;
 
+        // Captured trim offset: subtracted by the control law, left on the radio's own value
+        rc.trimDeflection[axis] = rcOffsetDeflection(axis, trimCaptureGetChannelOffsetUs(axis));
+
         DEBUG(RC_COMMAND, axis, rcCommand[axis]);
     }
 
-    // Throttle range is 0..1
-    rc.throttle = transition(rcInput[THROTTLE], rc.minThrottle, rc.maxThrottle, 0, 1);
+    if (isThrottleBidirectional()) {
+        // Signed thrust -1..1 around mid stick, with the deadband and direction latch
+        // (flight/reverse_flight.c). getThrottle() stays the magnitude 0..1, which is
+        // what TPA, the in-flight latch and the other 0..1 consumers need.
+        rc.throttleSigned = reverseFlightMapStick(rcInput[THROTTLE] - rc.throttleCenter, rc.throttleHalfRange);
+        rc.throttle = fabsf(rc.throttleSigned);
+    }
+    else {
+        // Throttle range is 0..1
+        rc.throttle = transition(rcInput[THROTTLE], rc.minThrottle, rc.maxThrottle, 0, 1);
+        rc.throttleSigned = rc.throttle;
+    }
 
-    // Legacy throttle command range is -500..500 for compatibility with other channels
-    rcCommand[THROTTLE] = rc.throttle * 1000 - 500;
+    // Legacy throttle command range is -500..500 for compatibility with other channels.
+    // With bidirectional throttle it is the stick itself, centred on the neutral point
+    // (no deadband), so the raw throttle channel mixer input and the stick commands see
+    // the low end as full reverse rather than as "off".
+    if (isThrottleBidirectional()) {
+        rcCommand[THROTTLE] = constrainf((rcInput[THROTTLE] - rc.throttleCenter) / fmaxf(rc.throttleHalfRange, 1.0f), -1, 1) * 500;
+    }
+    else {
+        rcCommand[THROTTLE] = rc.throttle * 1000 - 500;
+    }
 
     DEBUG(RC_COMMAND, THROTTLE, lrintf(rc.throttle * 1000));
 
@@ -260,6 +343,9 @@ INIT_CODE void initRcProcessing(void)
     rc.maxThrottle = fmaxf(rc.maxThrottle, rc.minThrottle + 10);
 
     rc.offThrottle = rc.minThrottle - RC_THROTTLE_DEADBAND;
+
+    rc.throttleCenter = (rc.minThrottle + rc.maxThrottle) / 2;
+    rc.throttleHalfRange = (rc.maxThrottle - rc.minThrottle) / 2;
 
     // Start with 100Hz rate
     rc.averageRxRefreshRate = 10000;

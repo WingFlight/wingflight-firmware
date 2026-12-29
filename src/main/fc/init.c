@@ -84,6 +84,7 @@
 #ifdef USE_USB_MSC
 #include "drivers/usb_msc.h"
 #endif
+#include "drivers/fbus_mux_fpga.h"
 #include "fc/board_info.h"
 #include "fc/dispatch.h"
 #include "fc/init.h"
@@ -265,6 +266,10 @@ static void swdPinsInit(void)
 
 void init(void)
 {
+#ifdef CONFIG_IN_EXTERNAL_FLASH
+    bool eraseFlashfsRequested = false;
+#endif
+
 #ifdef USE_ITM_PRINTF
     printfITMInit();
 #endif
@@ -277,6 +282,10 @@ void init(void)
 
     // initialize IO (needed for all IO operations)
     IOInitGlobal();
+
+#if defined(USE_XIP)
+    IOReserveBootLoaderPins();
+#endif
 
 #ifdef USE_HARDWARE_REVISION_DETECTION
     detectHardwareRevision();
@@ -382,6 +391,24 @@ void init(void)
         failureMode(FAILURE_EXTERNAL_FLASH_INIT_FAILED);
     }
     initFlags |= FLASH_INIT_ATTEMPTED;
+
+    // "Erase chip" through the loader's DFU: this flash isn't the one it erases, so wipe it here.
+    // The invalid config then falls back to the defaults below, which resets the board. The
+    // blackbox is erased in the boot after that reset, once flashfs is up, see below.
+    const uint32_t eraseRequest = persistentObjectRead(PERSISTENT_OBJECT_ERASE_CONFIG);
+    if (eraseRequest == PERSISTENT_ERASE_FLASHFS_REQUEST) {
+        persistentObjectWrite(PERSISTENT_OBJECT_ERASE_CONFIG, 0);
+        eraseFlashfsRequested = true;
+    } else if (eraseRequest == PERSISTENT_ERASE_CONFIG_REQUEST) {
+        persistentObjectWrite(PERSISTENT_OBJECT_ERASE_CONFIG, PERSISTENT_ERASE_FLASHFS_REQUEST);
+
+        const flashPartition_t *configPartition = flashPartitionFindByType(FLASH_PARTITION_TYPE_CONFIG);
+        const uint32_t sectorSize = flashGetGeometry()->sectorSize;
+        for (flashSector_t sector = configPartition->startSector; sector <= configPartition->endSector; sector++) {
+            flashEraseSector(sector * sectorSize);
+            flashWaitForReady();
+        }
+    }
 
 #endif // CONFIG_IN_EXTERNAL_FLASH
 
@@ -562,6 +589,10 @@ void init(void)
 
     mixerInit();
 
+#ifdef USE_SRXL2_ESC
+    srxl2escInitMotorConfig();
+#endif
+
 #ifdef USE_MOTOR
     motorInit();
     systemState |= SYSTEM_STATE_MOTORS_READY;
@@ -605,6 +636,12 @@ void init(void)
         configureSPIAndQuadSPI();
         initFlags |= SPI_AND_QSPI_INIT_ATTEMPTED;
     }
+#if defined(CONFIG_IN_EXTERNAL_FLASH) && defined(USE_SPI)
+    else {
+        // Only the buses with default pins could be set up before the config was loaded, set up the others now
+        spiInitPendingDevices(spiPinConfig(0));
+    }
+#endif
 
 #if defined(USE_SDCARD_SDIO) && !defined(CONFIG_IN_SDCARD) && defined(STM32H7)
     sdioPinConfigure();
@@ -718,9 +755,8 @@ void init(void)
     // Initialize PID control
     pidInit(currentPidProfile);
 
-    // Initialize the independent Thrust Vector PID loop. Always initialised (state
-    // stays valid even if FEATURE_THRUST_VECTOR is toggled without a reboot) -- only
-    // its execution is gated by the feature flag, in subTaskPidController().
+    // Initialize the independent Thrust Vector PID loop. Always initialised -- only
+    // its execution is gated, by BOXTHRUSTVECTOR in subTaskPidController().
     tvPidInit(currentTvPidProfile);
     tvHoldInit(currentTvPidProfile);
 
@@ -745,6 +781,13 @@ void init(void)
 
 #ifdef USE_RX_INPUT_BACKUP
     rxInputBackupInit();
+#endif
+
+#ifdef USE_FBUS_MUX_FPGA
+    // Outputs routed through the FPGA are dead until it is loaded. Loaded after
+    // the servo timers and the FBUS master (send pin) so the outputs start with
+    // valid signals.
+    fbusMuxFpgaInit();
 #endif
 
 #ifdef USE_PINIO
@@ -791,7 +834,7 @@ void init(void)
     positionInit();
 
 #ifdef USE_GPS
-    if (featureIsEnabled(FEATURE_GPS)) {
+    if (gpsIsEnabled()) {
         gpsInit();
     }
 #endif
@@ -846,6 +889,12 @@ void init(void)
 #endif
 #ifdef USE_FLASHFS
     flashfsInit();
+#ifdef CONFIG_IN_EXTERNAL_FLASH
+    // Takes a while, so it runs in the background like "Erase dataflash"
+    if (eraseFlashfsRequested) {
+        flashfsEraseCompletely();
+    }
+#endif
 #endif
 
 #ifdef USE_BLACKBOX
@@ -951,6 +1000,10 @@ void init(void)
     swdPinsInit();
 
     unusedPinsInit();
+
+    // Seed the pseudo-random generator (telemetry interval jitter, LED flicker)
+    // so the sequence differs between boards and boots.
+    randomSeed(micros() ^ U_ID_0 ^ U_ID_1 ^ U_ID_2);
 
     tasksInit();
 

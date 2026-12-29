@@ -23,6 +23,8 @@
 
 #include "platform.h"
 
+#include "build/atomic.h"
+
 #include "pg/fbus_master.h"
 #include "pg/sbus_output.h"
 #include "pg/servos.h"
@@ -31,10 +33,13 @@
 #include "common/maths.h"
 #include "common/time.h"
 
+#include "drivers/io.h"
+#include "drivers/nvic.h"
 #include "drivers/time.h"
 #include "drivers/sbus_output.h"
 #include "drivers/fbus_master.h"
 #include "drivers/fbus_sensor.h"
+#include "drivers/fbus_sniffer.h"
 #include "drivers/fbus_xact.h"
 
 #include "flight/mixer.h"
@@ -45,13 +50,17 @@
 #include "rx/frsky_crc.h"
 #include "rx/fbus.h"
 #include "io/serial.h"
+
+#if defined(USE_HAL_DRIVER)
+#include "drivers/serial_uart.h"
+#endif
 #define FBUS_MASTER_BUFFER_SIZE 64
 
 enum {
     FBUS_FRAME_ID_NULL = 0x00,
     FBUS_FRAME_ID_DATA = 0x10,
-    FBUS_FRAME_ID_WORKING_STATE = 0x21,
-    FBUS_FRAME_IDLE_STATE = 0x22,
+    FBUS_FRAME_ID_WORK = 0x20,
+    FBUS_FRAME_ID_IDLE = 0x21,
     FBUS_FRAME_ID_READ = 0x30,
     FBUS_FRAME_ID_WRITE = 0x31,
     FBUS_FRAME_ID_RESPONSE = 0x32,
@@ -77,15 +86,29 @@ uint8_t phsIdList[FBUS_MAX_PHYS_ID] = {0};
 uint8_t physIdsfound = 0;
 uint8_t physIdCnt = 0;
 uint8_t currentPhysId = 0;
-uint8_t readIngoreBytes = 0;
-uint8_t readBytes = 0;
+// Shared with the UART RX callback.
+static volatile uint8_t readIngoreBytes = 0;
+static volatile uint8_t readBytes = 0;
 uint8_t buffer[FBUS_MASTER_BUFFER_SIZE] = {0};
 
 static timeUs_t nextTelemetryPollTimeUs = 0;
 static timeUs_t sensorDiscoveryEndTimeUs = 0;
 
+// Checksum-valid frames received from devices on the line. The wiring trial
+// counts them: nothing arrives on the wrong pin, and a wrong polarity never
+// passes the checksum.
+static uint32_t validFrameCount = 0;
+
+static void fbusMasterTrialTick(void);
+
 fbusMasterPayloadState_e fbusMasterPayloadState = FBUS_MASTER_TELEMETRY;
 fbusMasterTelemetryState_e fbusMasterTelemetryState = FBUS_MASTER_SCAN_PHY_ID;
+
+uint16_t fbusMasterFrameRateHz(void)
+{
+    const uint16_t rate = fbusMasterConfig()->frameRate;
+    return fbusMasterConfig()->baudFast ? rate : MIN(rate, FBUS_MASTER_FRAME_RATE_MAX_SLOW_HZ);
+}
 
 static uint16_t fbusMasterTelemetryRateHz(void)
 {
@@ -142,6 +165,182 @@ static int8_t smartportMasterStripPhyIDCheckBits(uint8_t phyID)
     uint8_t phyIDCheck = smartportPhyID;
     smartportMasterPhyIDFillCheckBits(&phyIDCheck);
     return phyID == phyIDCheck ? smartportPhyID : -1;
+}
+
+/*
+  Requests from the radio for a device on this line, passed on by the receiver:
+  Ethos Device config and the radio's device scripts. Reads and writes (0x30/0x31)
+  and work/idle (0x20/0x21) go out in the downlink slot; the device's answer (0x32)
+  goes back to the radio under the ID the request was sent to.
+ */
+#define FBUS_RELAY_QUEUE_SIZE           4
+#define FBUS_RELAY_ANSWER_TIMEOUT_US    500000
+
+typedef struct {
+    uint8_t phyId;      // the device on this line
+    uint8_t replyId;    // the ID the radio sent the request to
+    uint8_t prim;
+    uint16_t appId;
+    uint32_t data;
+} fbusRelayFrame_t;
+
+// requests, from the receiver task
+static fbusRelayFrame_t relayRequests[FBUS_RELAY_QUEUE_SIZE];
+static uint8_t relayRequestCount = 0;
+// after a read or write, a data poll with its App ID collects the answer: a device may
+// answer in the request's own slot, or only when polled (XACT servos)
+static fbusRelayFrame_t relayPoll;
+static bool relayPollPending = false;
+// the request in flight, whose answer is awaited; shared with the UART RX callback.
+// The answer is matched on device, App ID and field, so an XACT response for another
+// field, or a late answer to an earlier request, is not relayed as this one's answer.
+// Kept whole so a repeat of it from the radio is recognised while it is in flight.
+static volatile bool relayWaiting = false;
+static fbusRelayFrame_t relayWait;
+static timeUs_t relayWaitStartUs = 0;
+// answers for the radio, written by the UART RX callback
+static fbusRelayFrame_t relayAnswers[FBUS_RELAY_QUEUE_SIZE];
+static volatile uint8_t relayAnswerCount = 0;
+
+static void relayQueuePush(fbusRelayFrame_t *queue, volatile uint8_t *count, const fbusRelayFrame_t *frame)
+{
+    if (*count >= FBUS_RELAY_QUEUE_SIZE) {
+        // full: drop the oldest
+        memmove(&queue[0], &queue[1], sizeof(queue[0]) * (FBUS_RELAY_QUEUE_SIZE - 1));
+        (*count)--;
+    }
+    queue[*count] = *frame;
+    (*count)++;
+}
+
+static void relayQueuePop(fbusRelayFrame_t *queue, volatile uint8_t *count, uint8_t index)
+{
+    for (uint8_t i = index; i + 1 < *count; i++) {
+        queue[i] = queue[i + 1];
+    }
+    (*count)--;
+}
+
+static bool relayFrameEquals(const fbusRelayFrame_t *a, const fbusRelayFrame_t *b)
+{
+    return a->phyId == b->phyId && a->replyId == b->replyId && a->prim == b->prim &&
+           a->appId == b->appId && a->data == b->data;
+}
+
+bool fbusMasterRelayRequest(uint8_t replyId, uint8_t prim, uint16_t appId, uint32_t data)
+{
+    if (!fbusMasterPort) {
+        return false;
+    }
+
+    // sent to the device's own ID, or to another ID (Ethos Device config uses 0x1B)
+    // for the device that sends this App ID
+    int8_t phyId = -1;
+    if (replyId != FC_COMMON_ID && fbusSensorIsObservedOnFbus(replyId)) {
+        phyId = replyId;
+    } else {
+        phyId = fbusSensorFindFbusPhysicalId(appId);
+    }
+    if (phyId < 0) {
+        return false;
+    }
+
+    // A write is acted on by App ID, not only by physical ID (see fbus_xact.c): with two
+    // devices sending the same App ID it would change both, so it is not passed on.
+    if (prim == FBUS_FRAME_ID_WRITE && fbusSensorCountFbusAppId(appId) > 1) {
+        return false;
+    }
+
+    const fbusRelayFrame_t request = {
+        .phyId = phyId, .replyId = replyId, .prim = prim, .appId = appId, .data = data,
+    };
+
+    // the radio repeats a request until it is answered: keep one copy, and do not send
+    // again one in flight or one whose answer waits to be collected
+    bool pending = false;
+    ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+        pending = relayWaiting && relayFrameEquals(&relayWait, &request);
+        for (uint8_t i = 0; i < relayAnswerCount && !pending; i++) {
+            const fbusRelayFrame_t *a = &relayAnswers[i];
+            pending = a->replyId == replyId && a->appId == appId && (a->data & 0xFF) == (data & 0xFF);
+        }
+    }
+    for (uint8_t i = 0; i < relayRequestCount && !pending; i++) {
+        pending = relayFrameEquals(&relayRequests[i], &request);
+    }
+    if (!pending) {
+        relayQueuePush(relayRequests, &relayRequestCount, &request);
+    }
+    return true;
+}
+
+bool fbusMasterRelayGetAnswer(uint8_t replyId, uint8_t *prim, uint16_t *appId, uint32_t *data)
+{
+    bool found = false;
+
+    ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+        for (uint8_t i = 0; i < relayAnswerCount; i++) {
+            if (relayAnswers[i].replyId == replyId) {
+                *prim = relayAnswers[i].prim;
+                *appId = relayAnswers[i].appId;
+                *data = relayAnswers[i].data;
+                relayQueuePop(relayAnswers, &relayAnswerCount, i);
+                found = true;
+                break;
+            }
+        }
+    }
+
+    return found;
+}
+
+// fills the downlink with the next relayed frame; false if there is none
+static bool relayPrepareDownlink(fbusMasterDownlink_t *downlink, timeUs_t currentTimeUs)
+{
+    // no settings changes in flight, as for XACT programming
+    if (ARMING_FLAG(ARMED)) {
+        relayRequestCount = 0;
+        relayPollPending = false;
+        return false;
+    }
+
+    if (relayWaiting && cmpTimeUs(currentTimeUs, relayWaitStartUs) > FBUS_RELAY_ANSWER_TIMEOUT_US) {
+        relayWaiting = false;
+    }
+
+    fbusRelayFrame_t frame;
+    if (relayPollPending) {
+        frame = relayPoll;
+        relayPollPending = false;
+    } else if (relayRequestCount > 0 && !relayWaiting) {
+        // the next request waits until the pending answer arrives or times out, so
+        // the single wait slot is never overwritten
+        frame = relayRequests[0];
+        relayQueuePop(relayRequests, &relayRequestCount, 0);
+        if (frame.prim == FBUS_FRAME_ID_READ || frame.prim == FBUS_FRAME_ID_WRITE) {
+            ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+                relayWait = frame;
+                relayWaiting = true;
+            }
+            relayWaitStartUs = currentTimeUs;
+            relayPoll = frame;
+            relayPoll.prim = FBUS_FRAME_ID_DATA;
+            relayPoll.data = 0;
+            relayPollPending = true;
+        }
+    } else {
+        return false;
+    }
+
+    downlink->length = FBUS_DOWNLINK_PAYLOAD_SIZE;
+    downlink->phyID = frame.phyId;
+    downlink->prim = frame.prim;
+    downlink->appId = frame.appId;
+    downlink->data[0] = frame.data & 0xFF;
+    downlink->data[1] = (frame.data >> 8) & 0xFF;
+    downlink->data[2] = (frame.data >> 16) & 0xFF;
+    downlink->data[3] = (frame.data >> 24) & 0xFF;
+    return true;
 }
 
 // channels[] holds 8 values: CH1-8 analog
@@ -256,6 +455,13 @@ static void fbusMasterPrepareDownlink(fbusMasterDownlink_t *downlink, timeUs_t c
                 break;
             }
 
+            // Then the radio's requests for devices on the line, also unthrottled
+            if (relayPrepareDownlink(downlink, currentTimeUs)) {
+                smartportMasterPhyIDFillCheckBits(&downlink->phyID);
+                downlink->crc = frskyCheckSum(&downlink->phyID, FBUS_DOWNLINK_PAYLOAD_SIZE);
+                break;
+            }
+
             if (cmpTimeUs(currentTimeUs, nextTelemetryPollTimeUs) < 0) {
                 downlink->phyID = 0;
                 downlink->prim = FBUS_FRAME_ID_NULL;
@@ -328,6 +534,10 @@ static void processDownlinkFrame(uint8_t *data)
         }
 
         downlink.phyID = decodedPhyId;
+        validFrameCount++;
+        fbusSnifferRecord(millis(), FBUS_SNIFFER_FROM_DEVICE, downlink.phyID, downlink.prim, downlink.appId,
+                          downlink.data[0] | (downlink.data[1] << 8) | (downlink.data[2] << 16) |
+                          ((uint32_t)downlink.data[3] << 24));
         if (fbusMasterTelemetryState == FBUS_MASTER_SCAN_PHY_ID) {
             bool alreadyInList = false;
             for (uint8_t i = 0; i < physIdsfound; i++) {
@@ -348,13 +558,32 @@ static void processDownlinkFrame(uint8_t *data)
                                   (downlink.data[2] << 16) | (downlink.data[3] << 24);
             fbusSensorProcessData(downlink.phyID, downlink.appId, sensorData);
         }
-        // XACT servo programming response frame:
+        // Response frame (XACT servo programming and relayed radio requests):
         // appId = App ID (16-bit), data[0] = FIELDID, data[1..2] = DATA1 (little-endian)
         else if (downlink.prim == FBUS_FRAME_ID_RESPONSE) {
             uint16_t appId = downlink.appId;
             uint8_t fieldId = downlink.data[0];
             uint16_t dataValue = (uint16_t)downlink.data[1] | ((uint16_t)downlink.data[2] << 8);
 
+            // field ID is the first data byte of the request
+            if (relayWaiting && downlink.phyID == relayWait.phyId && appId == relayWait.appId &&
+                fieldId == (relayWait.data & 0xFF)) {
+                // the answer to a request from the radio: back to the ID it was sent to
+                const fbusRelayFrame_t answer = {
+                    .phyId = downlink.phyID,
+                    .replyId = relayWait.replyId,
+                    .prim = downlink.prim,
+                    .appId = appId,
+                    .data = downlink.data[0] | (downlink.data[1] << 8) |
+                            (downlink.data[2] << 16) | ((uint32_t)downlink.data[3] << 24),
+                };
+                relayQueuePush(relayAnswers, &relayAnswerCount, &answer);
+                relayWaiting = false;
+            }
+
+            // Also an XACT answer when a parameter read is in progress for this servo
+            // and field; a no-op otherwise, so a relayed answer is never lost to XACT
+            // nor an XACT answer to the relay.
             fbusXactSetServoParam(downlink.phyID, fieldId, appId, dataValue);
             fbusXactNotifyResponse(downlink.phyID, fieldId);
         }
@@ -384,16 +613,6 @@ static FAST_CODE void dataReceive(uint16_t c, void *data)
     }
 }
 
-// Speed-limit state for F.Bus output, separate from SBUS output's so each
-// output steps only on its own frames.
-static float fbusMasterServoInput[FBUS_MASTER_CHANNELS_24_COUNT];
-static timeUs_t fbusMasterLastFrameUs = 0;
-
-static float fbusMasterGetChannelValue(uint8_t channel, float dt)
-{
-    return sbusOutGetValueMixer(channel, &fbusMasterServoInput[channel], dt);
-}
-
 static uint16_t fbusMasterConvertToSbus(float value, bool digital)
 {
     // Digital channels (the two in the flags byte) are on at 1500us and above
@@ -401,14 +620,18 @@ static uint16_t fbusMasterConvertToSbus(float value, bool digital)
         return (value >= 1500) ? 1 : 0;
     }
 
-    // Analog channels: bus servo range (1000 -> BUS_SERVO_MIN_SIGNAL) to
-    // (2000 -> BUS_SERVO_MAX_SIGNAL) -> SBUS 192-1792
-    const float scaledValue = scaleRangef(value, BUS_SERVO_MIN_SIGNAL, BUS_SERVO_MAX_SIGNAL, 192, 1792);
-    return constrain(nearbyintf(scaledValue), FBUS_MIN, FBUS_MAX);
+    // Analog channels: the 11-bit channel value, see pg/bus_servo.h
+    return busServoValue(value);
 }
 
 void fbusMasterUpdate(timeUs_t currentTimeUs)
 {
+    if (!fbusMasterPort)
+        return;
+
+    fbusMasterTrialTick();
+
+    // The trial reopens the port, and can end without one.
     if (!fbusMasterPort)
         return;
 
@@ -428,13 +651,6 @@ void fbusMasterUpdate(timeUs_t currentTimeUs)
         return;
     }
 
-    // Time since the previous frame, for the speed limit. The first frame
-    // assumes the configured frame rate; a long gap is capped at 100ms.
-    const float dt = fbusMasterLastFrameUs ?
-        constrainf(cmpTimeUs(currentTimeUs, fbusMasterLastFrameUs) * 1e-6f, 0.0f, 0.1f) :
-        1.0f / fbusMasterConfig()->frameRate;
-    fbusMasterLastFrameUs = currentTimeUs;
-
     // Start sending.
     uint16_t channels[FBUS_MASTER_CHANNELS_24_COUNT];
     for (int ch = 0; ch < frameChannels; ch++) {
@@ -445,11 +661,7 @@ void fbusMasterUpdate(timeUs_t currentTimeUs)
             continue;
         }
 
-        const float value = fbusMasterGetChannelValue(ch, dt);
-        channels[ch] = fbusMasterConvertToSbus(value, digital);
-
-        // Store the output value for getServoOutput() to retrieve
-        setBusServoOutput(ch, value);
+        channels[ch] = fbusMasterConvertToSbus(sbusOutGetServoValue(ch), digital);
     }
 
     // Control frame followed by the downlink slot, sent as one write
@@ -471,18 +683,249 @@ void fbusMasterUpdate(timeUs_t currentTimeUs)
     fbusMasterDownlink_t downlink;
     fbusMasterPrepareDownlink(&downlink, currentTimeUs);
     memcpy(frame + controlSize, &downlink, sizeof(downlink));
+    fbusSnifferRecord(millis(), FBUS_SNIFFER_TO_DEVICE, downlink.phyID & 0x1F, downlink.prim, downlink.appId,
+                      downlink.data[0] | (downlink.data[1] << 8) | (downlink.data[2] << 16) |
+                      ((uint32_t)downlink.data[3] << 24));
 
     const size_t frameSize = controlSize + sizeof(downlink);
 
-    // serial output
-    serialWriteBuf(fbusMasterPort, frame, frameSize);
-    readIngoreBytes = frameSize;
+    // Arm the echo skip before transmitting: on a half-duplex line the first echoed
+    // byte can arrive before serialWriteBuf() returns, and would otherwise be taken as
+    // a sensor reply byte while the count of bytes to skip was still stale.
     readBytes = 0;
+    readIngoreBytes = frameSize;
+    serialWriteBuf(fbusMasterPort, frame, frameSize);
+}
+
+// The send pin is high while the UART transmits. An FBUS mux (e.g. the RF007-V3
+// FPGA) uses it to switch the servo lines between downlink and telemetry.
+static void fbusMasterInitSendPin(void)
+{
+    const ioTag_t sendPinTag = fbusMasterConfig()->sendPin;
+
+    if (!fbusMasterPort || !sendPinTag) {
+        return;
+    }
+
+#if defined(USE_HAL_DRIVER)
+    // Hardware UARTs only (the identifier of a hardware UART is 0..SERIAL_PORT_USART10)
+    if (fbusMasterPort->identifier > SERIAL_PORT_USART10) {
+        return;
+    }
+
+    IO_t io = IOGetByTag(sendPinTag);
+    if (!io || !IOIsFreeOrPreinit(io)) {
+        return;
+    }
+
+    IOInit(io, OWNER_FBUS_MASTER_SEND, 0);
+    IOConfigGPIO(io, IOCFG_OUT_PP);
+    IOLo(io);
+
+    ((uartPort_t *)fbusMasterPort)->txControlPin = io;
+#endif
 }
 
 bool fbusMasterIsEnabled(void)
 {
     return fbusMasterPort != NULL;
+}
+
+// --- Wiring: which pin and polarity the line is on ---------------------------
+//
+// F.Bus runs half-duplex on the UART's TX pin, or on its RX pin with
+// fbus_master_pinswap, and inverted or not (fbus_master_inverted). Devices on
+// the line answer the master's polls, so the wiring can be found by trying
+// each combination until one answers: the same start / poll / stop shape as
+// the ESC telemetry trial (sensors/esc_sensor.c) and the receiver one
+// (rx/rx.c).
+
+#define FBUS_MASTER_TRIAL_COMBO_COUNT   4
+// One pass over every physical ID takes well under half a second at the
+// slowest telemetry rate; devices that have just seen the line change need a
+// moment to answer again.
+#define FBUS_MASTER_TRIAL_SETTLE_MS     1500
+#define FBUS_MASTER_TRIAL_MIN_FRAMES    3
+#define FBUS_MASTER_TRIAL_WATCHDOG_MS   3000
+
+static struct {
+    uint8_t state;          // fbusMasterTrialState_e
+    uint8_t comboOrder[FBUS_MASTER_TRIAL_COMBO_COUNT];
+    uint8_t comboIndex;
+    uint8_t savedPinSwap;
+    uint8_t savedInverted;
+    // True from the capture of the wiring above until it is put back: a stop
+    // restores exactly when there is something outstanding to restore.
+    bool hasSavedWiring;
+    timeMs_t comboStartedAt;
+    timeMs_t lastPollAt;
+    uint32_t comboBaselineFrameCount;
+} fbusMasterTrial;
+
+// Whether the port can be reopened while running. Not with a send pin (an
+// FBUS mux): the mux was told the line polarity at boot and the pin is
+// already claimed.
+// And not once the F.Bus function has been taken off the port
+// (MSP_SET_SERIAL_CONFIG can do that while the old port stays open):
+// fbusMasterInit() would find no port to open and leave the master without one.
+static bool fbusMasterCanReopen(void)
+{
+    return fbusMasterPort != NULL && findSerialPortConfig(FUNCTION_FBUS_MASTER) != NULL
+        && !fbusMasterConfig()->sendPin && !ARMING_FLAG(ARMED);
+}
+
+// Closing the old port first matters: openSerialPort() refuses an identifier
+// still marked in use, which would leave the master without a port.
+static void fbusMasterReopen(void)
+{
+    closeSerialPort(fbusMasterPort);
+    fbusMasterPort = NULL;
+    readBytes = 0;
+    readIngoreBytes = 0;
+    fbusMasterInit();
+}
+
+bool fbusMasterApplyWiring(void)
+{
+    if (!fbusMasterCanReopen() || fbusMasterTrial.state == FBUS_MASTER_TRIAL_RUNNING) {
+        return false;
+    }
+    fbusMasterReopen();
+    return true;
+}
+
+static void fbusMasterTrialApplyCombo(uint8_t combo)
+{
+    fbusMasterConfigMutable()->pinSwap = (combo & (1 << 0)) ? 1 : 0;
+    fbusMasterConfigMutable()->inverted = (combo & (1 << 1)) ? 1 : 0;
+
+    fbusMasterReopen();
+
+    fbusMasterTrial.comboStartedAt = millis();
+    fbusMasterTrial.comboBaselineFrameCount = validFrameCount;
+}
+
+static void fbusMasterTrialRestore(void)
+{
+    fbusMasterConfigMutable()->pinSwap = fbusMasterTrial.savedPinSwap;
+    fbusMasterConfigMutable()->inverted = fbusMasterTrial.savedInverted;
+    fbusMasterTrial.hasSavedWiring = false;
+
+    // Without the port function there is nothing to reopen; the settings are
+    // back, and the next boot uses them.
+    if (fbusMasterPort != NULL && findSerialPortConfig(FUNCTION_FBUS_MASTER) != NULL) {
+        fbusMasterReopen();
+    }
+}
+
+bool fbusMasterTrialIsRunning(void)
+{
+    return fbusMasterTrial.state == FBUS_MASTER_TRIAL_RUNNING;
+}
+
+bool fbusMasterTrialStart(void)
+{
+    if (fbusMasterTrial.state == FBUS_MASTER_TRIAL_RUNNING) {
+        return false;
+    }
+
+    if (!fbusMasterCanReopen()) {
+        fbusMasterTrial.state = FBUS_MASTER_TRIAL_REJECTED;
+        return false;
+    }
+
+    fbusMasterTrial.savedPinSwap = fbusMasterConfig()->pinSwap ? 1 : 0;
+    fbusMasterTrial.savedInverted = fbusMasterConfig()->inverted ? 1 : 0;
+    fbusMasterTrial.hasSavedWiring = true;
+
+    // Outward from the wiring already set, by the number of settings that
+    // differ: most miswiring is one setting wrong, and the wiring already in
+    // use is confirmed first.
+    const uint8_t current = (fbusMasterTrial.savedPinSwap ? (1 << 0) : 0)
+        | (fbusMasterTrial.savedInverted ? (1 << 1) : 0);
+    int n = 0;
+    for (int distance = 0; distance <= 2; distance++) {
+        for (int combo = 0; combo < FBUS_MASTER_TRIAL_COMBO_COUNT; combo++) {
+            if ((int)BITCOUNT((uint8_t)(combo ^ current)) == distance) {
+                fbusMasterTrial.comboOrder[n++] = (uint8_t)combo;
+            }
+        }
+    }
+
+    fbusMasterTrial.comboIndex = 0;
+    fbusMasterTrial.lastPollAt = millis();
+    fbusMasterTrial.state = FBUS_MASTER_TRIAL_RUNNING;
+    fbusMasterTrialApplyCombo(fbusMasterTrial.comboOrder[0]);
+
+    return true;
+}
+
+void fbusMasterTrialStop(void)
+{
+    // Only a captured wiring that is still outstanding is put back. A
+    // rejected start captured nothing, and a failed run has already restored;
+    // a rejected start after a success still owes the restore of that success.
+    if (fbusMasterTrial.hasSavedWiring) {
+        fbusMasterTrialRestore();
+    }
+    fbusMasterTrial.state = FBUS_MASTER_TRIAL_IDLE;
+}
+
+static void fbusMasterTrialTick(void)
+{
+    if (fbusMasterTrial.state != FBUS_MASTER_TRIAL_RUNNING) {
+        return;
+    }
+
+    const timeMs_t now = millis();
+
+    if (cmp32(now, fbusMasterTrial.lastPollAt) > FBUS_MASTER_TRIAL_WATCHDOG_MS || ARMING_FLAG(ARMED)
+        || findSerialPortConfig(FUNCTION_FBUS_MASTER) == NULL) {
+        // The client stopped polling, the model was armed, or the F.Bus
+        // function was taken off the port: the line must not stay on a wiring
+        // nobody chose.
+        fbusMasterTrialRestore();
+        fbusMasterTrial.state = FBUS_MASTER_TRIAL_IDLE;
+        return;
+    }
+
+    if (validFrameCount - fbusMasterTrial.comboBaselineFrameCount >= FBUS_MASTER_TRIAL_MIN_FRAMES) {
+        // Left live, and in the config in RAM: the client saves it.
+        fbusMasterTrial.state = FBUS_MASTER_TRIAL_SUCCESS;
+        return;
+    }
+
+    if (cmp32(now, fbusMasterTrial.comboStartedAt) < FBUS_MASTER_TRIAL_SETTLE_MS) {
+        return;
+    }
+
+    if (fbusMasterTrial.comboIndex + 1 >= FBUS_MASTER_TRIAL_COMBO_COUNT) {
+        fbusMasterTrialRestore();
+        fbusMasterTrial.state = FBUS_MASTER_TRIAL_FAILED;
+        return;
+    }
+
+    fbusMasterTrial.comboIndex++;
+    fbusMasterTrialApplyCombo(fbusMasterTrial.comboOrder[fbusMasterTrial.comboIndex]);
+}
+
+fbusMasterTrialStatus_t fbusMasterTrialGetStatus(void)
+{
+    const uint32_t frameDelta = validFrameCount - fbusMasterTrial.comboBaselineFrameCount;
+
+    const fbusMasterTrialStatus_t status = {
+        .state = fbusMasterTrial.state,
+        .comboIndex = fbusMasterTrial.comboIndex,
+        .comboCount = FBUS_MASTER_TRIAL_COMBO_COUNT,
+        .pinSwap = fbusMasterConfig()->pinSwap ? 1 : 0,
+        .inverted = fbusMasterConfig()->inverted ? 1 : 0,
+        .frameDelta = (uint16_t)MIN(frameDelta, 0xFFFFu),
+        .portOpen = fbusMasterPort != NULL,
+    };
+
+    fbusMasterTrial.lastPollAt = millis(); // watchdog keep-alive
+
+    return status;
 }
 
 void fbusMasterInit(void)
@@ -503,9 +946,12 @@ void fbusMasterInit(void)
 
     serialReceiveCallbackPtr callback = dataReceive;
     fbusMasterPort = openSerialPort(
-        portConfig->identifier, FUNCTION_FBUS_MASTER, callback, NULL, 460800, MODE_RXTX,
+        portConfig->identifier, FUNCTION_FBUS_MASTER, callback, NULL,
+        fbusMasterConfig()->baudFast ? FBUS_MASTER_BAUD_FAST : FBUS_MASTER_BAUD_SLOW, MODE_RXTX,
         SERIAL_STOPBITS_1 | SERIAL_PARITY_NO |
             (fbusMasterConfig()->inverted ? SERIAL_INVERTED : SERIAL_NOT_INVERTED) |
             SERIAL_BIDIR |
             (fbusMasterConfig()->pinSwap ? SERIAL_PINSWAP : SERIAL_NOSWAP));
+
+    fbusMasterInitSendPin();
 }

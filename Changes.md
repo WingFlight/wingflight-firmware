@@ -3,6 +3,1490 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock strength
+
+100% now gives the previous 20% correction, capped at 2.1% of surface
+travel. Continuous adjustment 126 sets strength directly from 0 to 100%
+across profiles. Removing it restores the active profile's saved strength.
+Stored values are unchanged. See `src/main/flight/damped_lock.c`.
+
+## Bidirectional (4D) Throttle and Reverse Flight
+
+`throttle_mode = BIDIRECTIONAL` puts zero thrust at mid stick, forward above and
+reverse below, for airframes with a reversible motor, usually on a tilting
+(thrust vector) mount (`fc/rc.c`, `flight/reverse_flight.c`). `NORMAL`, the
+default, leaves every existing setup unchanged.
+
+| Setting | Default | |
+|---|---|---|
+| `throttle_mode` | `NORMAL` | `BIDIRECTIONAL` for 4D |
+| `throttle_deadband` | 40 us | motor stopped this far each side of mid stick |
+| `throttle_reverse_hysteresis` | 50 % | of the deadband, past which the direction flips |
+| `throttle_reverse_limit` | 100 % | largest reverse thrust |
+| `reverse_motor_time` | 80 ms | lag of the ESC, motor and prop reversing |
+| `reverse_time_constant` | 400 ms | lag of the aircraft's speed |
+| `reverse_fade` | 15 % | thrust or speed over which a gyro correction fades in |
+| `reverse_motor_dwell` | 0 ms | rest at zero before the motor may reverse |
+| `reverse_roll_gyro`, `_pitch_`, `_yaw_` | `MOTION` | when that axis reverses, see below |
+| `reverse_roll_stick`, `_pitch_`, `_yaw_` | `OFF` | `ON`: the stick reverses with the gyro |
+| `reverse_vario_crossover` | 3.0 m/s | nose-first speed where the surfaces flip in a vertical line, 0 = off |
+| `reverse_vario_fade` | 1.5 m/s | fade either side of it |
+| `esc_neutral` | 0 | pulse for zero thrust (us), 0 = middle of `min_throttle`..`max_throttle` |
+
+- **The stick does not reverse; the gyro does.** The sticks move every surface
+  and the gimbal the same way in both directions and keep their throw through a
+  reversal. Only the gyro's correction reverses, and fades out while it could
+  have the wrong sign. `reverse_*_stick ON` reverses the stick on that axis too.
+- **When it reverses.** The thrust vector loop follows the estimated real thrust.
+  A surface with `MOTION` follows the estimated direction of flight: its gyro is
+  off from the thrust reversal until the aircraft flies the other way. `THRUST`
+  is for an actuator that follows the thrust (in the prop wash, or a rudder
+  linked to the gimbal; drive that servo from the surface's stabilized input
+  only), `NONE` for one that never reverses (differential thrust). In a vertical
+  line without prop wash the vario decides instead of the estimate. A surface's
+  gyro never reverses while the throttle has not been below neutral.
+- **Base modes.** In DAMPED the stick flies the throw in both directions. In RATE
+  the rate loop holds I through the handover and starts each leg from the trim it
+  last learned in that direction (cleared on the ground). MANUAL is the same
+  stick travel without the gyro, and with 4D it also drives the gimbal from the
+  stick (with THRUST VECTOR on; the TV loop's feedforward at the full-stick rate,
+  at least 30 % travel). PASSTHROUGH is unchanged.
+- **DAMPED lock.** Its correction reverses and fades with the gyro's.
+- **Prop hang** relax also detects the tail-up hang on reverse thrust. **Trim
+  Capture** in flight works only while flying forward (new reason 12 in
+  `MSP2_WING_TRIM_CAPTURE`).
+- **Motors.** A bidirectional motor's mixer output stays on the side of the
+  throttle and is zero while the throttle is, whatever differential thrust adds.
+- **Arming and safety.** Arming needs the throttle inside the deadband, every
+  motor on `motor_control_mode = BIDIR`, and an ARM switch: the sticks never arm
+  or disarm in this mode. Without an ARM mode range arming is refused with
+  `NO_ARM_SWITCH` (arming disable flag bit 14, the never-set `CMS_MENU` until
+  now). Failsafe is zero thrust; GPS rescue falls back to landing; RTH and LOITER
+  do not engage. No auto-disarm in the deadband once airborne.
+- `rcCommand[THROTTLE]` and the throttle mixer inputs are signed in this mode;
+  `getThrottle()` stays the magnitude 0..1.
+
+**Bidirectional PWM/OneShot output, any throttle mode:** zero is now `esc_neutral`
+or the middle of `min_throttle`..`max_throttle`, not `min_command`, which a 3D ESC
+reads as full reverse. DShot is not affected. In SITL a bidirectional motor's
+`motor_speed` is the signed command -1..1, as `target.h` documents.
+
+New parameter group `PG_REVERSE_FLIGHT_CONFIG` (1026). Its version starts at 3:
+1 and 2 were used by test builds.
+
+MSP, payload version 1 each:
+
+- `MSP2_WING_REVERSE_FLIGHT_CONFIG` (0x5F42): the settings (21 bytes: U8 version,
+  U8 mode, U8 deadband, U8 hysteresis, U8 reverse limit, U16 motor time, U16 time
+  constant, U8 fade, U8 dwell, U16 vario crossover, U8 vario fade, U8 x3 gyro
+  mode, U8 stick mask, U16 `esc_neutral`, U8 mask of bidirectional motors), then
+  read only U16 throttle neutral and U8 motor count.
+- `MSP2_WING_SET_REVERSE_FLIGHT_CONFIG` (0x5F43): those 21 bytes. Refused while
+  armed. The motor mask applies after a reboot, `esc_neutral` at once.
+- `MSP2_WING_REVERSE_FLIGHT_STATUS` (0x5F44): U8 version, U8 enabled, U8 state,
+  S8 direction, U8 stick in deadband, U16 throttle channel, then S16 x1000 stick
+  thrust, motor command, thrust estimate, speed estimate, gimbal factor and
+  surface factor.
+
+Blackbox: header line `reverse_flight` (mode, deadband, hysteresis, reverse limit,
+motor time, time constant, a fixed 100, fade, dwell, mask of the `THRUST` axes,
+vario crossover, vario fade, gyro modes, stick mask, `esc_neutral`) and debug mode
+`REVERSE_FLIGHT`.
+
+## DAMPED leaves the rotation the stick asks for alone
+
+In logs the gyro took back 26-42 % of the roll throw at small sticks and 16-27 % at
+full stick, and the lock pushed against small commanded rolls too. New per-axis PID
+profile setting `damped_stick_rate` (roll, pitch, yaw; deg/s, 0-2000, default 0 =
+off): how fast the aircraft turns at full stick in DAMPED (`updateCommandedRate()` in
+`src/main/flight/pid.c`).
+
+- Sustained rotation (0.2 s) in the stick's direction, up to that rate times the
+  throw shape, is commanded. P damps only the rest, and the DAMPED lock's held
+  attitude follows it (`src/main/flight/damped_lock.c`).
+- Rotation against the stick, with a centred stick or faster than asked for is damped
+  as before, and most of a wobble while holding stick is. Letting go brings all the
+  damping back at once.
+- It is no rate loop: a steady rotation slower than asked for gets nothing added.
+  RATE and the leveling modes are unchanged, and so is D.
+- It is not a rate setting. Too high gives away damping of gusts in the stick's
+  direction: set it at or below the rate the model reaches in a log.
+- `MSP2_WING_BASE_MODE_CONFIG` ends with U16 x3 `damped_stick_rate`, and the set
+  takes 20 bytes with it. The payload version stays 5 and the shorter sets still work.
+- Stored in a new parameter group (`PG_STICK_RATE_CONFIG`), so nothing is reset.
+
+## DAMPED lock is weaker and its knob scales the saved strength
+
+Flight logs showed the lock was far too strong over most of its range. At
+`damped_lock` = 100 it now gives 0.014 of surface travel per degree of error,
+easing into 0.105 (was 0.04 and 0.30), so 100 is what 35 was
+(`src/main/flight/damped_lock.c`).
+
+The continuous knob of adjustment 126 now runs from off at the low end to the
+saved `damped_lock` at the high end. It had the saved strength at centre and
+always 100% at the top. It never exceeds the saved strength, so with
+`damped_lock` = 0, the default, the knob does nothing: set a strength first.
+Without a knob the saved strength applies in full, as before. The same holds
+until the knob's channel has sent its first valid value; it was taken as
+centred until then, which gave half the saved strength.
+
+- No setting, MSP layout or PG change. Saved strengths are kept and act at
+  about a third of their former effect: review them.
+- The logged and live strength is still in percent of the new, lower maximum.
+
+## DAMPED lock follows stick rotation immediately
+
+`src/main/flight/damped_lock.c` integrates filtered body rates and releases
+heading about the estimated vertical. Stick-driven rotation moves the
+reference in the same cycle. Existing error still leaks away. A persistent
+roll rate can sustain a correction. In `src/main/flight/pid.c` the lock
+fades over 0.3 s across modes and releases roll with prop-hang relax.
+
+- Adjustment 126 in `src/main/fc/rc_adjustments.c` now leaves profiles
+  unchanged. Its continuous mapping uses the full knob span (see above).
+  Reserve one AUX channel separate from switches.
+- `MSP2_WING_EFFECTIVE_PID_GAINS` payload v4 appends a U8 live percentage
+  before ground scaling. Base-mode v5 and the saved settings are unchanged.
+- `blackbox_log_lock` enables optional field group 22 in
+  `src/main/blackbox/blackbox.c`. The strength includes ground scaling.
+
+## DAMPED lock no longer resists turns
+
+The DAMPED lock now holds bank and nose angle only, not heading. It held the
+full attitude before, so in a banked turn with the rudder centred it pushed
+rudder and elevator against the turn, up to its cap, for as long as the turn
+lasted (the turn adds error as fast as the leak removes it). Each loop the held
+attitude now takes on the aircraft's heading change, its twist about the earth
+vertical. A gust that only swings the heading is left to the gyro damping. On a
+near-vertical line the body roll axis is the earth vertical, so the release
+fades out between 60° and 80° of nose angle and roll stays held there. No
+setting, MSP or PG change (`flight/damped_lock.c`).
+
+## DAMPED lock
+
+A light attitude lock on top of the DAMPED base mode, set per PID profile by
+one value: `damped_lock` (0-100, default 0). 0 is off, plain DAMPED; higher
+holds the attitude harder. The stick, throws and radio trim drive the surfaces
+exactly as in DAMPED. On top, a capped surface correction pulls the aircraft
+back to the attitude it was left at (at 100: 0.04 of travel per degree, easing
+into 0.30). The held attitude lets go over `damped_lock_leak_time` (0.1 s,
+default 30 = 3 s), so a gust is resisted but a steady offset is not: an
+out-of-trim surface still drifts and the radio trim still fixes it, and in
+steady flight the correction is zero. No integral. The stick fades the lock
+out past `damped_lock_deadband` (%, default 5) and the held attitude follows
+it over `damped_lock_relax_time` (10 ms, default 20). It steps aside on axes
+where RATE, leveling or ATT HOLD close the loop, is a quarter strength before
+takeoff, and is quaternion-based, so it works at any attitude.
+
+- New `PG_DAMPED_LOCK_CONFIG` (1032), one per PID profile, so no existing
+  setting resets.
+- Adjustment function 126 `DAMPED_LOCK` sets the strength in flight (0-100).
+  Turning it up from 0 holds the attitude at that moment.
+- `MSP2_WING_BASE_MODE_CONFIG` is payload version 5: U8 strength, leak time,
+  deadband and relax time are appended after the status byte.
+  `MSP2_WING_SET_BASE_MODE_CONFIG` takes 9 bytes as before or 13 with the lock.
+- Debug mode `DAMPED_LOCK`: 0 surface x1000, 1 error deg x10, 2 authority
+  x1000, 3 let-go rate x100, 4 flags (1 clamped, 2 saturated, 4 ground),
+  5 strength (`flight/damped_lock.c`).
+
+## Loiter radius 50 m, widened to what the bank limit holds
+
+`nav_loiter_radius` now defaults to 50 m instead of 100 m (range still
+20-500 m, `nav_max_bank_angle` still 25°). The orbit at home after RTH uses
+the same radius. A circle tighter than the bank limit can hold at the current
+speed is no longer attempted: LOITER and RTH fly the larger of
+`nav_loiter_radius` and V² / (g · tan(`nav_max_bank_angle`)), so at 25° a 50 m
+circle holds up to about 15 m/s and a model at 20 m/s flies a steady circle of
+about 87 m. V is the peak ground speed, decaying at 0.05 m/s per second, so in
+wind the circle is sized for the downwind side. Raise the radius or the bank
+limit for a fast model. `PG_GPS_NAV` is bumped to version 2, so all `nav_*`
+settings reset to their defaults. No MSP or CLI change
+(`flight/gps_nav.c`, `pg/gps_nav.c`).
+
+## Trim Capture reports why a request failed
+
+`MSP2_WING_TRIM_CAPTURE` (0x5F40) is payload version 2: one byte is appended,
+U8 reason (`trimCaptureReason_e`, `flight/trim_capture.h`) why the last
+request was refused or ended without a trim: 0 none (a trim was taken, or no
+request yet), 1 sticks not still for 1 s within 5 s, 2 a stick more than 30 %
+from centre, 3 switch released, 4 armed (ground save), 5 disarmed (in-flight
+capture), 6 not yet airborne, 7 no receiver signal, 8 failsafe, 9 not MANUAL or
+DAMPED, 10 CLI open, 11 Configurator connected (ground save from the switch).
+Clients reading version 1 stop before it. Behaviour is unchanged. No PG,
+telemetry or MSP API version change.
+
+## Trim Capture ground save over MSP
+
+Two new commands let a client (the Ethos Lua suite's Save trim button) do the
+Trim Capture ground save without the switch, or clear the saved trim:
+
+- `MSP2_WING_TRIM_CAPTURE` (0x5F40, read): U8 payload version (1), U8 state
+  (`trimCaptureState_e`), U8 flags (bit 0 the CAPTURED shown is a ground save,
+  bit 1 an in-flight capture is in use instead of the saved trim), S16 x3 saved
+  trim, S16 x3 trim in use now (us from `rc_center`, roll/pitch/yaw).
+- `MSP2_WING_SET_TRIM_CAPTURE` (0x5F41): U8 action. 1 starts a ground save:
+  the same capture as the switch disarmed (sticks still for 1 s, within 5 s,
+  0.30 limit, then written to EEPROM); the result shows in the state above and
+  in the System Status telemetry ("Trim saved" bit 29). 2 clears the saved trim
+  and any in-flight capture, and writes EEPROM. Both reply with an error while
+  armed; a save also without receiver signal, in failsafe, with the CLI open
+  or while a capture runs (a refused save reports REFUSED as the switch does).
+  A Configurator/MSP session does not block it, unlike the switch.
+
+No PG or telemetry changes; the MSP API version is unchanged.
+
+## Trim Capture ground save
+
+The TRIM CAPTURE switch request (off 0.2 s, then on 1 s) made **disarmed** now
+runs the same capture on the ground and saves it to EEPROM, as AegisV2's
+neutral recapture (spec §4.9). It needs receiver signal, no failsafe and no
+Configurator or CLI session (`ARMING_DISABLED_MSP` / `ARMING_DISABLED_CLI`);
+the same 1 s still window, 5 s limit and 0.30 deflection limit apply. The
+saved trim applies from start-up whenever no in-flight capture has replaced
+it, so the trim no longer has to be captured again after every restart.
+
+- New PG `PG_TRIM_CAPTURE_CONFIG` (1031, `pg/trim_capture.h`), version 0:
+  int16 roll/pitch/yaw offsets from `rc_center` in us, default 0 (no trim).
+  CLI settings `trim_capture_roll`, `trim_capture_pitch`, `trim_capture_yaw`
+  (-250 to 250).
+- System Status telemetry bit 29 (`TELEM_STATUS_TRIM_SAVED`) is set with the
+  CAPTURED (2) state while that capture was a ground save. A client that does
+  not know bit 29 hears an ordinary "captured".
+- A disarmed request was reported as refused (3, previous entry) and is now a
+  ground save; armed but not yet airborne is still refused.
+- A request is only taken with the receiver link up, so a switch left on at
+  power-up does not save a trim when the link comes up.
+
+No MSP changes.
+
+## Trim Capture reports a refused request
+
+The Trim Capture state in the System Status telemetry (bits 22-23,
+`TELEM_STATUS_TRIM_CAPTURE_SHIFT`) has a fourth value, **3 = refused**
+(`TRIM_CAPTURE_REFUSED`, `flight/trim_capture.h`). It is reported for 3 s
+when the TRIM CAPTURE switch asks for a capture while one is not allowed:
+not MANUAL or DAMPED (RATE, a leveling, hold or GPS mode, PASSTHROUGH),
+disarmed, not yet airborne, no receiver signal or failsafe. Until now such a
+request was dropped with no trace, so the radio said nothing. The request is
+still dropped and the captured trim is unchanged. The field already had two
+bits, so no other bit moves; a client that knows only 0-2 sees an unknown
+value for 3 s. No MSP or PG changes.
+
+## Master Gain up to 300 %
+
+`MASTER_GAIN_MAX` (`flight/pid.h`) is 300 (was 200), for the main and
+thrust-vector loops: the `master_gain` and `tv_master_gain` settings,
+`MSP_SET_PID_PROFILE` / `MSP_SET_TV_PID_PROFILE`, and the Master Gain and TV
+Master Gain adjustment functions (84-86, 92-94) all clamp to 0-300. Stored
+values and adjustment ranges are unchanged, so an existing gain knob keeps
+the range it was saved with; the Configurator's Setup Wizard now maps a new
+gain knob across 0-180 % (centre 90 %, was 0-150 %). No PG version or MSP
+layout changes; the Configurator, Ethos and EdgeTX clients raise their
+limits in step.
+
+## Simplified Rates: Rate %, One Expo, No Shape (MSP API 22.17)
+
+The rates page is now one stick-shaping curve (`fc/rc_rates.c`, `flight/setpoint.c`):
+
+- `roll/pitch/yaw_rc_rate` is **Rate %**: 1-200 %, 100 % = 500 deg/s at
+  full stick (200 % = 1000 deg/s). It is the same stored value as before
+  (500 deg/s per unit in the old display), now shown as a percentage; the
+  maximum velocity is Rate % x 5 deg/s.
+- `roll/pitch/yaw_expo` is the one cubic expo, 0-100 %, shared by the RATE
+  curve and the DAMPED/MANUAL throw path: `x(1-e) + x^3 e`.
+- **Shape is removed**: the `roll/pitch/yaw_srate` CLI settings, the `rates`
+  Blackbox header line, the Shape column and the Shape adjustment functions
+  are gone. Adjustment IDs 5-7 are reserved and leftover assignments are
+  cleared on load (`fc/rc_adjustments.h`, `config/config.c`).
+- `throw_expo` is removed; the throws use the shared axis expo. The
+  `throw_expo` CLI setting and Blackbox `throw_expo` header line are gone.
+- **Storage:** `PG_CONTROL_RATE_PROFILES` version 9 (Shape removed) resets
+  rate profiles; `PG_THROW_CONFIG` version 1 (throw_expo removed) resets
+  throws.
+- **MSP:** `MSP_RC_TUNING` drops the three Shape bytes (one per axis): per
+  axis U8 rc_rate (Rate %), U8 expo, U8 response time, U16 accel limit, then
+  the boost and yaw dynamic fields. `MSP2_WING_BASE_MODE_CONFIG` payload
+  version 4 drops `throw_expo` and `rate_default`: reply 11 bytes (version,
+  throw x3, gyro_authority x3, iterm_stick_limit x3, status), set 9 bytes.
+  The API version is not bumped manually; the Configurator, Ethos and EdgeTX
+  clients and the docs are updated in step.
+
+## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
+
+**The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
+mode active the aircraft used to fly rate mode: the stick was a rate command,
+so a radio trim was a slow roll, a deployed flap's pitching moment was taken up
+by I (and given back as a bump on retracting), and F, P and the master gain
+changed how far the surfaces moved. Now the base mode is **DAMPED**, and
+**RATE** is a switch (`flight/base_mode.c`, `pidApplyMode1()` in
+`flight/pid.c`, `flight/setpoint.c`).
+
+- **DAMPED** (default): the stick moves the surface through the **throw**:
+  `throw` % of the PASSTHROUGH throw at full stick, shaped by the shared axis
+  `expo` (cubic). The gyro only damps rotation: P on the gyro only and D, capped by
+  `gyro_authority` (default 40 % travel). No I: trims, flaps and flap
+  compensation are offsets nothing integrates away. P, D, F, the master gain,
+  gain curves and the rates never change the stick's travel; TPA and GPS speed
+  attenuation still scale the whole surface command as before (1 with the
+  defaults). The throw path is fed to the F-term as a rate-like setpoint
+  (`getThrowSetpoint()`) with `Kf = throw / full-stick rate`. B and
+  `setpoint_boost_gain` are RATE's stick feel and don't act in DAMPED: the
+  throw path takes the stick before the boost, and B differentiates the
+  setpoint as RATE sees it and fades in with RATE.
+- **MANUAL** is DAMPED without the gyro: `throw` and the shared `expo`, not
+  attenuated. It no longer depends on F or the rates; `MANUAL_MIN_THROW` is
+  gone. Turning the gain knob to 0 in DAMPED gives MANUAL's travel, scaled
+  by TPA and GPS speed attenuation (1 with the defaults), which MANUAL as the
+  bail-out mode skips.
+- **RATE** (new mode `RATE`, permanent box id 66): the stick is a rate command
+  as before, P/I/D/F/B. **F is now the feedforward match in percent**
+  (`PID_F_GAIN_MAX` 200): `Kf = F % x throw / full-stick rate`, so at 100 the
+  feedforward alone gives the throw at the full-stick rate, and P and I only
+  correct towards the commanded rate. Stored F values are kept and read as
+  percent (the default 65 gives 65 %); values above 200 are clamped on load.
+- **Per axis.** `roll_rate_mode`, `pitch_rate_mode`, `yaw_rate_mode` (PID
+  profile, default `ON`): `OFF` keeps that axis DAMPED while the RATE switch is
+  on, e.g. a damped roll with rate on pitch and yaw. Leveling, holds and the
+  fades work per axis as they did. The tune advisor skips such an axis, and
+  Trim Capture is still refused while the RATE switch is on.
+- `rate_default` is removed: RATE is selected only by the RATE switch, and
+  DAMPED is always the base mode when it is off. The Configurator and Lua
+  clients now enter the RATE full-stick rate in °/s and convert to the stored
+  Rate % (`°/s / 5`), since the stored value is a `uint8` percent.
+- **Flaps.** There is no flap interlock or flap-channel setting: lowering
+  flaps does not switch modes or beep. In DAMPED deployed flaps are plain mixer
+  offsets. In RATE a flap's pitching moment is a persistent rate error; I
+  absorbs part of an uncompensated moment, but it is bounded (`error_limit`)
+  and decays (default 0.60 s time constant), so it settles rather than winds up
+  and bleeds out as a small bump on retraction. Mixer flap compensation cancels
+  the pitch change in both modes; tune it so the airframe does not pitch with
+  flaps down, or fly flaps in DAMPED.
+- **Leveling and holds.** ANGLE and the modes leveling with it (failsafe, GPS
+  rescue, LOITER, RTH) close the loop on roll and pitch on either base mode, as
+  before. ATT HOLD and TRAINER layer on the base mode: on DAMPED an axis tracks
+  through the throw and gets P on the error and I only while holding (ATT HOLD)
+  or limiting (TRAINER).
+- **Fades.** The stick path and F (DAMPED <-> RATE), P's share of the setpoint
+  and I fade over 150 ms, so no mode change steps a surface. Once I has faded
+  out it is cleared, so RATE or a hold engaged later starts from zero. Debug
+  `ITERM_RELAX` value 7 is P's share in use (x1000), debug `SETPOINT` value 6
+  the throw setpoint.
+- **TRADITIONAL is retired.** It zeroed the I output on top of the rate loop;
+  DAMPED is that feel with the stick on the throws instead of on the gains.
+  Permanent box id 65 and flight mode bit 14 stay reserved, and a leftover
+  TRADITIONAL switch assignment is cleared when the config loads
+  (`config/config.c`).
+  A condition linked to a retired mode (TRADITIONAL, GPS RESCUE) is cleared
+  too, and `aux` in the CLI no longer dereferences a missing box.
+- The tune advisor and the trim monitor only measure in RATE. The tune
+  advisor's tune identity includes the throws and `iterm_stick_limit`, so
+  changing them starts new statistics. The CRSF flight mode text is `DAMPED`
+  or `RATE` instead of `NORMAL`.
+- An F adjustment range saved for the old 0-1000 range can't push F past 200:
+  adjustments now apply the adjustment range first and the setting's bounds
+  last (for every adjustment function).
+
+Ported from `feature/4d` (without reverse flight): the damper (P on the gyro
+only with `gyro_authority`), `iterm_stick_limit`, F down to 0, the prop-hang
+vario smoothing and yaw I relax, and the ATT HOLD lost-target handling. The
+damper's `p_setpoint_weight` is not a setting here: it follows the base mode,
+which `rate_mode` below chooses per axis.
+
+| Setting | Scope | Range | Default |
+|---|---|---|---|
+| `throw` | rate profile, roll,pitch,yaw | 10-100 % | 41,33,30 |
+| `gyro_authority` | PID profile, roll,pitch,yaw | 5-100 % travel | 40,40,40 |
+| `iterm_stick_limit` | PID profile, roll,pitch,yaw | 0-100 % stick, 0 off | 0,0,0 |
+| `roll/pitch/yaw_rate_mode` | PID profile | OFF, ON | ON |
+| `roll/pitch/yaw_f_gain` | PID profile | 0-200 % (was 0-1000 gain) | 65 |
+
+The default throws are the full-stick MANUAL travel of the default rates and F
+(0.000025 x 65 x 250/200/150 deg/s, yaw raised to the old 30 % floor), so a
+setup at defaults keeps the travel it had in MANUAL. A setup with its own
+rates or F gets the default throws: set them once, e.g. with full stick in
+MANUAL.
+
+**Storage.** New parameter group `PG_THROW_CONFIG` (1029, per rate profile);
+`PG_PID_AXIS_CONFIG` is 1028 (1027 on `feature/4d`, taken by
+`PG_SERVO_NAMES` here), version 2 with `rate_mode`: `gyro_authority` and
+`iterm_stick_limit` go back to their defaults once. `PG_BASE_MODE_CONFIG` (1030) was removed with
+`rate_default` and its ID is reserved. The rate simplification above bumps
+`PG_CONTROL_RATE_PROFILES` to 9 and `PG_THROW_CONFIG` to 1, resetting those
+settings. Blackbox header lines `throw`, `iterm_stick_limit`,
+`gyro_authority`, `rate_mode`; the DAMPED-era `base_mode` line (the old `rate_default`) is
+gone.
+
+**MSP, API 22.17.** The API version is bumped for the new base mode messages,
+the retired TRADITIONAL and new RATE box, and the F range.
+`MSP2_WING_BASE_MODE_CONFIG` (0x5F3E) returns payload version 5, U8 x3
+`throw` of the current rate profile, U8 x3 `gyro_authority` and U8 x3
+`iterm_stick_limit` of the current PID profile, then U8 status flags (bit 0
+RATE flown, 1 RATE selected), then the four DAMPED lock bytes (version 5, see
+above), then U8 `rate_mode` of the current PID profile (bit 0 roll, 1 pitch,
+2 yaw), appended without a new payload version.
+`MSP2_WING_SET_BASE_MODE_CONFIG` (0x5F3F) takes the settings without the
+version byte and status (14 bytes, 13 without `rate_mode`, or 9 without the lock
+too; what is left out is kept), and is refused while armed: these settings
+decide the base mode and MANUAL's travel. It writes the current rate and PID
+profile, so a client keeps the profile it read selected until it has written.
+`MSP_SET_PID_TUNING` clamps F to 0-200.
+`MSP_SET_RESET_CURR_PID` also resets `gyro_authority`, `iterm_stick_limit` and
+`rate_mode`.
+The thrust vector loop is unchanged.
+
+## In-Flight Trim Take-Over and Servo Trim Removal
+
+With DAMPED and MANUAL as the primary modes, the separate servo trim system
+was redundant: in DAMPED and MANUAL the radio's own trims already move the
+surfaces. The per-servo trim storage and everything built on it were removed,
+and **TRIM CAPTURE** (box permanent ID 60 unchanged, formerly AUTO TRIM) now
+takes over the radio trim offsets in flight, in the style of AegisV2
+(`flight/trim_capture.c`, `fc/rc.c`, `flight/setpoint.c`, `flight/pid.c`).
+
+- **TRIM CAPTURE** (MANUAL or DAMPED, armed, airborne, receiver signal, no
+  failsafe): with the switch off for 0.2 s then on for 1.0 s, and the roll,
+  pitch and yaw channels still within 10 us for 1.0 s (restarting on movement,
+  5 s timeout), the mean channel offset from `rc_center` is stored per axis.
+  A capture beyond 0.30 of full stick travel on any axis is refused. Offsets
+  are RAM only -- cleared by a restart and not written to EEPROM -- and a new
+  capture replaces them. Status telemetry bits 22-23 report 0 idle, 1
+  capturing, 2 captured (shown for 3 s after a capture).
+- **Control law sees a centred stick.** `getRcControlDeflection()` subtracts
+  the captured offset for setpoint, airborne, snap relax, I-term stick limit,
+  gain curve position and the tune advisor, so in RATE a radio trim is not a
+  rotation command. The offset is added back as a surface offset
+  (`getTrimSurfaceOffset()`, `stick_throw * expo(trim)`) to the PID
+  output in `pidApplyMode0()`/`pidApplyMode1()` (TPA/SPA scaled in mode 1),
+  and as a second throw term in `getManualDeflection()`; PASSTHROUGH keeps
+  the raw RC channels. In DAMPED and MANUAL the radio trim still moves the
+  surfaces as before.
+- **Removed:** the saved and runtime per-servo trim (`servoTrims` PG
+  `PG_SERVO_TRIMS`, 1024, left reserved), the trim monitor
+  (`flight/trim_monitor.c`), the Servo Trim Roll/Pitch/Yaw adjustments
+  (IDs 89-91 left reserved; leftover assignments cleared on load), the
+  `servo trim` CLI command, and `MSP_SERVO_TRIM` (233) /
+  `MSP2_WING_SET_SERVO_TRIM` (0x5F1D) (both left reserved). The telemetry
+  System Config out-of-trim bits 23-28 are spare. Accelerometer trim and
+  mounting trim are unchanged.
+- **Compatibility:** MSP API and firmware versions are not bumped. The
+  Configurator, Ethos Lua suite and docs are updated in step; the removed
+  MSP commands answer unsupported and their IDs are not reused. `rate_default`
+  was removed from CLI, MSP and Blackbox after API 22.17; its parameter group
+  ID 1030 is reserved. Saved servo
+  trims from older firmware are no longer read, and `servo trim` lines in
+  older CLI backups are rejected as unknown commands. The box name changes
+  from `AUTO TRIM` to `TRIM CAPTURE` at the same permanent ID 60; the flight
+  mode bit (11), the CRSF mode text (`TRIM CAPTURE`) and the System Status
+  trim capture state field (bits 22-23) keep their positions.
+
+## RPM Sensor Status
+
+New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
+(frequency) sensor input: a flags byte (bit 0 active, bit 1 pin level) and a
+16-bit edge counter. The edges count at any speed, also below where the RPM
+reading starts, so the wiring can be checked by turning the prop by hand.
+
+## Goosky ESC Telemetry
+
+New `esc_sensor_protocol = GOOSKY`. Goosky ESCs run AM32 firmware, so it reads
+the same telemetry as `BLHELI32`; the separate name lets the Configurator
+offer Goosky's own ESC settings.
+
+## CRSF Sniffer
+
+New `MSP2_WING_CRSF_SNIFFER` (0x5F3D) captures the frames the CRSF sensors
+port receives, whole: their bytes, whether the CRC matched, and whether the
+sensor decoder used them. The driver holds one frame between its receive
+interrupt and its task, so a frame arriving before the task took the previous
+one is lost; the capture shows these as skipped. A frame type filter and the
+frames with a bad CRC are optional.
+
+A developer option like the FBUS sniffer: only in builds made with
+`make OPTIONS="USE_CRSF_SNIFFER"`. The payloads are described in
+[src/main/msp/msp_protocol.h](src/main/msp/msp_protocol.h), the capture in
+[src/main/drivers/crsf_sniffer.h](src/main/drivers/crsf_sniffer.h).
+
+## FBUS Sniffer
+
+New `MSP2_WING_FBUS_SNIFFER` (0x5F3C) captures the frames passing through the
+flight controller between the radio and the devices on the FBUS master line,
+for debugging device configuration (Ethos Device config, XAct servo scripts).
+Each frame has a time, where it was seen (from the radio, to the device, from
+the device, back to the radio), physical ID, frame ID, App ID and data. A
+request from the radio that was not passed on to a device is marked.
+
+A developer option: it is only in builds made with
+`make OPTIONS="USE_FBUS_SNIFFER"`, so release builds carry neither its code
+nor its buffer, and answer the command as unsupported. The capture is off
+until a client asks for it, and stops when the client has not asked for 5
+seconds. By default it holds configuration traffic only (reads,
+writes, responses and the polls that collect them); a flag adds telemetry. The
+payloads are described in
+[src/main/msp/msp_protocol.h](src/main/msp/msp_protocol.h), the capture in
+[src/main/drivers/fbus_sniffer.h](src/main/drivers/fbus_sniffer.h).
+
+## Motor Off Default Lowered to 980 µs
+
+The default of `min_command` (Motor Off, the PWM pulse sent while the motor is
+stopped) is now 980 µs, down from 1000 µs. Some ESCs do not treat 1000 µs as
+throttle off and refuse to arm or initialise.
+
+The motor parameter group version is bumped, so the motor settings stored by an
+older build (protocol, endpoints, pole counts, gear ratios, motor pins) reset to
+defaults on upgrade. No MSP change. See
+[src/main/pg/motor.c](src/main/pg/motor.c).
+
+## ANGLE Bench Check Under the Mode Override
+
+The setup wizards (Configurator and the Ethos Lua suite) force ANGLE with
+`MSP2_WING_SET_MODE_OVERRIDE` and ask the pilot to tilt the model and watch the
+surfaces push back. That used the flight response, which is quartered on the
+ground and follows the tune, so the surfaces often barely moved: about 7 % of
+travel at 30° of tilt with the defaults.
+
+While the override is forcing ANGLE (`isModeOverrideForcing(BOXANGLE)`, bench
+only: the override is refused and cleared when armed):
+
+- Roll and pitch tilt maps straight to surface travel. 20° of tilt gives the
+  rate profile's full-stick rate, raised if needed so that F alone gives full
+  travel, and proportionally less below 20°. `angle_level_strength`,
+  `angle_level_damping` and the on-ground quarter do not apply.
+- Throttle and GPS speed attenuation (`fw_tpa_gain`, `fw_tpa_curve`, SPA) is
+  not applied, so a curve that is low at idle does not shrink the response.
+
+- Yaw has no attitude to level to, so the swing of the nose is added up from the
+  yaw rate and treated like tilt: 20° of swing gives full rudder travel against
+  it. The swing fades over about 3 s, so the rudder returns to center after the
+  model stops. Before, the rudder only moved while the model was turning, and
+  by very little.
+
+ANGLE from a switch, armed or not, is unchanged, and so are the other modes the
+override can force. No MSP or settings change; the API version is
+unchanged.
+
+## F.Bus Master Wiring Detection
+
+New `MSP2_WING_FBUS_MASTER_TRIAL` (0x5F37) finds which pin and polarity the
+F.Bus output is on, the way `MSP2_WING_ESC_SENSOR_TRIAL` does for ESC telemetry.
+The flight controller reopens the F.Bus port with each combination of
+`fbus_master_pinswap` and `fbus_master_inverted`, starting from the one already
+set, until a device on the line answers.
+
+- Request: U8 action, optional: 0 poll, 1 start, 2 stop and put the wiring back.
+- Reply, 8 bytes: U8 state (0 idle, 1 running, 2 success, 3 failed, 4
+  rejected), U8 combination index, U8 combination count, U8 `pinSwap`, U8
+  `inverted` (the wiring in use now), U16 valid frames received on it, U8 port
+  open.
+- Success leaves the found wiring live and in the configuration in RAM; the
+  client saves it. Stop after a success puts the old wiring back.
+- Each combination is tried for 1.5 s. A run that is not polled for 3 s, or a
+  model that is armed, restores the old wiring.
+- Rejected when no F.Bus port is open (the port function needs a restart
+  first), when armed, and on boards with an F.Bus send pin (the FBUS mux): the
+  mux is told the line polarity at boot.
+
+`MSP2_WING_SET_FBUS_MASTER_CONFIG` now applies a pin swap or inversion change
+at once under the same conditions, by reopening the port. Otherwise the change
+still applies at the next boot.
+
+Also fixed: a stop sent after a rejected start of the ESC telemetry trial or
+the receiver trial restored wiring settings that were never saved (zeros on a
+fresh boot) over the ones in use, in RAM.
+
+The API version is unchanged. Firmware without the command answers it with no
+payload.
+
+## F.Bus Master Pin Swap and Inversion over MSP
+
+`MSP2_WING_FBUS_MASTER_CONFIG` now carries `fbus_master_pinswap` and
+`fbus_master_inverted`, which could only be set in the CLI. F.Bus output runs
+on the UART's TX pin; the pin swap moves it to the RX pin, which is the SBUS
+connector on boards such as the RF007 and Nexus X/XR.
+
+- Reply, payload version 2, 11 bytes: U8 version, 8 x U8 forwarding slots,
+  U8 `pinSwap`, U8 `inverted`. Version 1 ended after the forwarding slots.
+- `MSP2_WING_SET_FBUS_MASTER_CONFIG`, 10 bytes: 8 x U8 forwarding slots, U8
+  `pinSwap`, U8 `inverted`, with no version byte. Each wiring value is stored
+  as 0 or 1.
+- The 8-byte set request (forwarding slots only) still works and leaves the
+  wiring unchanged.
+- The forwarding slots apply at once. The wiring applies after a reboot,
+  because the port is opened at boot. The FBUS mux FPGA keeps the polarity the
+  port was opened with until then.
+
+The API version is unchanged. Clients tell the two layouts apart by the reply
+length.
+
+## 24 Servos, PWM or Bus
+
+A servo is no longer a "PWM servo" (S1-S8) or a "bus servo" (S9-S32). There are
+24 servos, S1-S24. Servo N is sent on PWM output N where the board has one, and
+on channel N of a bus output (SBUS, F.Bus) when one is set up. Both get the same
+finished output from one output stage (`servoUpdate()` in `flight/servos.c`):
+override, geometry correction, balance curve, speed limit, reverse, scale, trim
+and travel limits. The bus drivers only convert it to the wire format.
+
+- `bus_servo_clone_pwm` is removed. A bus channel always carries the servo with
+  the same number, so there is nothing to clone. To send something different on
+  the bus, use a servo number the board has no PWM output for.
+- The servos in use are S1 up to the larger of the board's PWM outputs and the
+  bus channel count.
+- Every servo has the same signal range, 880-2159us, on a PWM output and on a
+  bus alike. It is the whole 11-bit channel field of SBUS / F.Bus at the usual
+  scale (1500us is 992; 1000/2000us are 192/1792), which was clipped to
+  1000-2000us before. A PWM output could go from 50 to 2250us before.
+- The default travel (`servo` min/max) is -600/600 on every servo. It was
+  -700/700 on S1-S8 and -500/500 on the bus servos.
+- The servo center (`servo` mid) is limited to 1000-2000us on every servo.
+  Narrow-pulse (760us) servos are no longer supported.
+- The PWM update rate is one setting for every servo output,
+  `servo_pwm_rate` (25-333Hz, default 50), instead of a rate per servo that
+  servos on one hardware timer had to share. 50Hz suits any servo; a higher
+  rate is for digital servos only. It takes effect at boot. The `servo` CLI
+  line no longer has a rate: `servo <index> <mid> <min> <max> <rneg> <rpos>
+  <speed> <flags>`. A line with nine values, from an older `diff`/`dump`, is
+  still taken, without its rate.
+- The two digital channels of a 16-channel SBUS/F.Bus frame (CH17-18) come from
+  S17 and S18 (they were S25 and S26).
+- The speed limit of every servo now steps at the PID loop rate. Before, bus
+  servos stepped once per bus frame, separately for SBUS and F.Bus.
+- Servo probe (`MSP2_WING_SET_SERVO_PROBE`) works on every servo, not only the
+  ones with a PWM output.
+- Mixer outputs: S1-S24 are outputs 1-24 and the motors stay at 27-30. Outputs
+  25 and 26 (were S25, S26) are reserved, and 31-36 (were S27-S32) are gone.
+- Stored settings reset on upgrade: `servoParams`, `servoConfig`, `servoCurves`,
+  `servoTrims` and `mixerRules` have a new PG version. A rule or servo line that
+  named S9 or above meant a bus channel 8 lower than it does now, so an old
+  `diff`/`dump` must not be pasted back as it is.
+- CLI: `servo`, `servo status`, `servo override` and `servo trim` list the
+  servos in use without the PWM/bus split. `diff`/`dump` also print any other
+  servo that isn't at its default.
+- Blackbox logs the first eight servos in use, as before, whether they are on
+  a PWM output or a bus.
+
+MSP, API 22.16. The API version is bumped with this change because older
+Configurator and Lua versions misread the servo lists:
+
+- Servo index N is servo S(N+1) in every message. The remapping that skipped
+  the missing PWM outputs is gone from `MSP_SERVO_CONFIGURATIONS`,
+  `MSP_SET_SERVO_CONFIGURATION`, `MSP_SERVO_TRIM`, `MSP2_WING_SET_SERVO_TRIM`,
+  `MSP_SERVO_CURVES` and `MSP_SET_SERVO_CURVE`.
+- `MSP_STATUS` servo count, `MSP_SERVO`, `MSP_SERVO_CONFIGURATIONS`,
+  `MSP_SERVO_TRIM`, `MSP_SERVO_CURVES` and `MSP_SERVO_OVERRIDE` hold the servos
+  in use (`MSP_SERVO` and `MSP_SERVO_OVERRIDE` used to send every slot).
+- The set messages take any servo 0-23, in use or not.
+- After `MSP_SET_MIXER_CONFIG` changes a bus channel count, the servo lists
+  read next already have the new length.
+- `MSP2_WING_SERVO_TIMING` count is the number of PWM outputs: servos below it
+  have one, the rest are bus only.
+- `MSP_MIXER_CONFIG` / `MSP_SET_MIXER_CONFIG`: the second byte (was
+  `bus_servo_clone_pwm`) is sent as 0 and ignored. `U16 servo_pwm_rate` is
+  appended (optional on set, after the two bus channel counts).
+- `MSP_SERVO_CONFIGURATIONS`, `MSP_SET_SERVO_CONFIGURATION`,
+  `MSP_GET_SERVO_CONFIG` and `MSP_SET_SERVO_CONFIG` have seven `U16` per servo
+  instead of eight: the rate, which came after rpos, is gone.
+
+## ATT HOLD Gives Up a Lost Target
+
+The quaternion hold (`flight/hold_engine.c`, shared by ATT HOLD and the thrust
+vector hold) used to keep its target however far the aircraft turned away. In a
+continuous rotation it can't stop, such as torque roll in a hang where the
+ailerons get no airflow, the error grew to 180 degrees. There the
+shortest way back flips to the other side, and the correction jumped from full
+one way to full the other way in one loop: a full-throw surface snap once per
+turn. Now, once the target is more than 90 degrees away, the frozen axes go back
+to tracking (rate mode). The correction they were commanding fades out over
+0.3 s, as a blend from that command into the incoming setpoint, so the thrust
+vector hold, fed the main loop's setpoint that already carries ATT HOLD's
+fade, doesn't add a second one. An axis that freezes again within the fade
+keeps the rest of it. They stay in tracking until the aircraft has actually stopped turning,
+without the usual 0.4 s settle cap, and then hold the attitude it stopped at.
+The stall re-capture count also counts these. Debug ATTHOLD value 6 has bit 3
+set while an axis's target is lost.
+
+## SRXL2 Dual Motor
+
+An SRXL2 ESC can drive a second motor (Spektrum "Smart" dual ESCs such as the
+SPMXAE1020). `srxl2esc_motor2_channel` (0 = off, 2..32) names the SRXL2
+channel that carries motor 2; channel 1 stays motor 1. With it set the motor
+count is 2, mixer output M2 is sent as that channel's value in the same channel
+data frame, and the per-frame throttle timing accounts for the longer frame
+(`drivers/srxl2_esc.c`, `flight/motors.c`). `srxl2escConfig` became PG
+version 1, so stored SRXL2 ESC settings reset to defaults on upgrade. Ported
+from Rotorflight PR #537.
+
+Channels are numbered from 1, as in Rotorflight PR #537. Before, the setting
+was a 0-based index (0 = off, 1..31, motor 1 on channel 0), so a stored value
+now names the channel one lower. `srxl2escConfig` is PG version 2 for that
+reason, which resets the SRXL2 ESC settings once more on upgrade. The MSP
+payload layout is unchanged; `motor2_channel` is 0 or 2..32, and anything else
+reads as off.
+
+MSP: new `MSP2_WING_SRXL2_ESC_CONFIG` (0x5F35) returns payload version 1, then
+`throttle_rate_hz` (U16), `telem_interval_frames` (U8) and `motor2_channel`
+(U8). `MSP2_WING_SET_SRXL2_ESC_CONFIG` (0x5F36) takes the same three fields
+without the version byte. The throttle rate is applied through `motor_pwm_rate`,
+which the driver follows and adopts at runtime (capped at 250 Hz while the ESC is
+active), so GET returns the rate in effect. The telemetry interval and motor 2
+channel are read at driver init, so a change to them needs a save and reboot.
+
+## Second Backup Receiver
+
+Up to two backup receivers can now be configured. A new serial port function
+`FUNCTION_RX_INPUT_BACKUP2` (bit 24, value 16777216 in the `serial` command,
+shown as `RX_BACKUP2` by `serialdebug`, `io/serial.h`) carries the second one;
+the existing `FUNCTION_RX_INPUT_BACKUP` (8388608, `RX_BACKUP`) is the first. Failover is a fixed priority chain: main RX, then backup 1, then
+backup 2 (`drivers/rx_input_backup.c`, `rx/rx.c`). Telemetry stays on the
+primary receiver only; the backup links remain receive-only.
+
+Each backup has its own protocol and wiring settings. The first keeps
+`rx_input_backup_*`; the second gets `rx_input_backup2_provider`,
+`rx_input_backup2_inverted`, `rx_input_backup2_halfduplex` and
+`rx_input_backup2_pinswap`. The `rxInputBackupConfig` parameter group became
+an array of two port records (PG version 2), so stored backup settings reset to
+defaults on upgrade. Every backup provider now keeps one parser state per port,
+so both ports may run the same protocol.
+
+MSP: `MSP2_WING_RX_INPUT_BACKUP_STATUS` payload version 4 appends a port count
+and a per-port block (enabled, provider, link up, channels) after the first
+backup's fields, and `activeSource` is now 0 = no backup in control (the main
+RX is flying, or every link is down; `mainLinkUp` tells which), n = backup n.
+`MSP2_WING_RX_INPUT_BACKUP_CONFIG` version 2 and its SET variant append a port
+count and the second port's four bytes; a version 1 SET still writes port 1
+only. `MSP2_WING_RX_INPUT_BACKUP_TRIAL` takes an optional backup index after
+the action byte and reports it as a trailing status byte. Telemetry status
+bit 4 (`TELEM_STATUS_RX_BACKUP_LINK_UP`) now means every configured backup is
+linked; the `BACKUPRX` arming check likewise waits for all of them before the
+first arm. A backup with a protocol selected whose UART fails to open counts as
+configured but never linked, so it blocks the first arm rather than being
+skipped.
+
+## Governor on a Backup Receiver
+
+The governor now keeps running while a backup receiver flies the model
+(`flight/governor.c`). Before, losing the main RX bypassed it: the idle hold and
+RPM control stopped, and a governor switch in the off position no longer held the
+motor off. It is still bypassed, with the throttle stick in direct control, when
+every link is down or in failsafe, and when the backup doesn't carry the governor
+switch's channel (`isModeSwitchMissing()`, `fc/rc_modes.c`). A missing switch also
+no longer ends the in-flight state at low throttle (`fc/core.c`). No MSP, CLI or
+PG change.
+
+## No I-Term Build-Up Before Takeoff
+
+The rate loop's I-term no longer accumulates until the aircraft is airborne
+(`isAirborne()`, which latches on sustained roll/pitch response and holds until
+disarm), and it decays at the normal rate until then (`flight/pid.c`). Before,
+a tail-dragger armed on the ground in ANGLE asked for nose-down it could never
+reach; with decay suspended under leveling, I built up to `error_limit` and the
+aircraft took off with the elevator already wound in. A launch with sticks
+centred starts I at the first sustained correction. No MSP, CLI or PG change.
+
+## Roll D Scaled Like Pitch and Yaw
+
+`roll_d_gain` (and `tv_roll_d_gain`) used a D scale 10 times smaller than
+pitch and yaw, left over from the helicopter firmware (`flight/pid.h`). All
+three axes now use the same scale, so the same D value gives the same damping
+on every axis. D defaults to 0, so default tunes are unchanged. A tune with a
+non-zero roll D now gets 10 times the roll damping: divide `roll_d_gain` and
+`tv_roll_d_gain` by 10 to keep the old behaviour. No MSP, CLI or PG change.
+
+## FBUS GPS Fix, Speed and Position
+
+Three fixes for FBUS/S.Port GPS sensors such as the FrSky GPS ADV
+(`src/main/drivers/fbus_sensor.c`):
+
+- **Fix state.** FrSky GPS sensors keep sending latitude/longitude as 0 while
+  they have no fix. `GPS_FIX` used to be set by any position frame, so the 0/0
+  placeholder counted as a fix. Now the fix needs a non-zero latitude and
+  longitude and, when the sensor sends its satellite count (`0x0860`), at
+  least 4 satellites. Without a fix the last real position is kept and
+  `gpsSol.numSat` still shows the sensor's satellite count.
+- **Ground speed** was 10 times too low: `gpsSol.groundSpeed` is in cm/s, the
+  conversion gave 0.1 m/s.
+- **Latitude/longitude** are converted with integer maths. The float
+  conversion was off by up to about 3 m.
+
+A sensor that also sends the temperature IDs `0x0400`/`0x0410` (T1/T2) could be
+classified as an RPM sensor when one of those arrived first, and its GPS data
+was then dropped. A GPS App ID now always classifies the sensor as GPS.
+
+## Motor PWM Default: 50 Hz
+
+`motor_pwm_rate` now defaults to 50 Hz instead of 250 Hz (`pg/motor.c`).
+The motor parameter-group version is incremented, so stored motor settings
+from older builds reset to the current defaults on upgrade. Review motor
+protocol, throttle endpoints and other motor settings before use. MSP and
+CLI formats are unchanged; the Configurator's Virtual FC and help text
+use the same default.
+
+## Serial Port Diagnostics: `serialdebug` CLI Command and `MSP2_WING_SERIAL_STATUS`
+
+New CLI command for serial wiring and setup problems (`cli/cli.c`), generic
+across what the port carries:
+
+- `serialdebug` lists every port with its pins, functions, whether it opened
+  and at what baud, and flags pins owned by something else. Footer hints
+  name a port whose function did not open and a `gps_provider` that has no
+  matching port.
+- `serialdebug <id>` shows one port in detail: configured baud rates, live
+  mode, inversion and half duplex, bytes waiting, then a block from each
+  function on it that reports state. GPS is the first: provider, state,
+  byte/packet/error/timeout counters and hints. Receiver, ESC telemetry and
+  others can add a block the same way.
+- `serialdebug monitor <id> [<baud>] [<seconds>] [inverted]` prints the raw
+  bytes a port receives (non-text as `<hex>`), default 5 s.
+- `serialdebug scan <id> [inverted]` listens at GPS and receiver baud rates
+  (9600 to 460800) and reports NMEA, UBX, CRSF and FBUS frames seen at each.
+
+Listening blocks the scheduler like `serialpassthrough`. A port that is
+already open is borrowed and its baud and RX callback restored afterwards.
+`io/serial.c` gains `serialGetPortDiagnostics()` for the shared per-port
+checks, and `io/gps.c` keeps the last 64 bytes read from the GPS port.
+
+New read-only `MSP2_WING_SERIAL_STATUS` (0x5F34) returns the same: a
+version byte, then every port (identifier, function mask, RX/TX pin tags,
+diagnostic flags, baud, options), then a detail block for the port id given
+in the request (0xFF/none when absent or unknown): its four configured baud
+rates and one sub-block per reporting function, each as function id, length
+and payload, so a client skips blocks it does not know. The GPS sub-block
+carries flags, provider, baud, state, last-message age, the counters,
+satellite count and the recent bytes. The Configurator's GPS tab shows this
+as a Diagnostics panel. Belongs to the next API version.
+
+## GPS Feature Removed (API 22.15)
+
+`FEATURE_GPS` (feature bit 7) is gone. GPS now runs when `gps_provider`
+matches a port: `NMEA` or `UBLOX` with a `GPS` port, `FBUS` with an FBUS or
+S.Port master port, `CRSF` with a CRSF sensors port, or `MSP` with no port.
+This is read once at boot (`gpsIsEnabled()` in `io/gps.c`), like features.
+Bit 7 is cleared at boot and on save, so `MSP_FEATURE_CONFIG` no longer
+reports it and `MSP_SET_FEATURE_CONFIG` ignores it. `feature GPS` is no
+longer a CLI feature name. No MSP layout change.
+
+## FBUS/S.Port Sensor Readings over MSP
+
+New read-only `MSP2_WING_FBUS_SENSORS_STATUS` (0x5F33) returns the latest
+decoded value from each FBUS/S.Port sensor type the master understands
+(`drivers/fbus_sensor.c`): GPS, current (FAS), cells (FLVSS), ESC/RPM sensor
+and XACT servo. Each block starts with a flags byte; 0 means nothing fresh in
+the last second, and the block's fields are then zero. Built with
+`USE_FBUS_MASTER` or `USE_SPORT_MASTER`, like `MSP2_WING_FBUS_SENSORS`. The
+Configurator's FBUS/S.Port Sensors tab shows these as live readings.
+
+## F.Bus Master Speed Selectable
+
+The F.Bus master output runs at 460800 baud by default. The new CLI setting
+`fbus_master_baud_fast = OFF` runs it at 115200 instead, for receivers set to
+F.Port2 speed. At 115200 the frame rate is capped at 150 Hz, since a frame and
+the sensor reply take 4-5 ms. CLI only, no MSP change.
+`PG_DRIVER_FBUS_MASTER_CONFIG` version bumped, so F.Bus master settings reset
+to defaults on update.
+
+## FBUS and F.Port2 Speed Detected
+
+FBUS (460800 baud) and F.Port2 (115200 baud) are the same protocol, so
+`serialrx_provider` `FBUS` and `FPORT2` now both detect the receiver's speed.
+The port starts at the selected speed and switches to the other one every
+150 ms until three good frames arrive, then keeps it. No telemetry is sent
+until then. If no frame arrives for 1 s while disarmed, it searches again, so
+changing the receiver's setting needs no reboot. The backup RX
+(`rx_input_backup_provider` `FBUS`/`FPORT2`) does the same. Both names stay
+valid in the CLI and MSP; the Configurator shows them as one option.
+
+## Thrust Vector Always Available
+
+The `THRUST_VECTOR` feature is gone. The Thrust Vector loop, its mixer inputs
+and the `THRUST VECTOR` and `THRUST VECTOR ATTITUDE HOLD` modes are always
+there; the `THRUST VECTOR` mode switch still turns the nozzle mix on and off.
+Feature bit 24 is now unused and is cleared from stored configs; `feature
+THRUST_VECTOR` is no longer accepted in the CLI. Blackbox logs the TV PID
+terms when a mixer rule uses a TV input, instead of when the feature was on.
+
+`tv_hold_gain` default 25 -> 45. In a hang the nozzle cannot stop torque roll,
+so the pointing error turns round the airframe and the I-term cannot build
+against it; at 25 the hold used only about 30% of the nozzle at 70 degrees off
+target while the nose sagged. `PG_THRUST_VECTOR_PROFILE` version bumped, so TV
+profiles reset to the new defaults on update.
+
+## Thrust Vector Tuned for the Hang
+
+The thrust vector loop now has its own defaults, taken from prop-hang logs of a
+single pusher with a pitch/yaw nozzle, instead of copies of the main loop's.
+
+| Setting | Old | New |
+| --- | --- | --- |
+| `tv_*_p_gain` | 105 (yaw 190) | 150 |
+| `tv_*_i_gain` | 45 | 15 |
+| `tv_*_f_gain` | 65 | 30 |
+| `tv_error_limit` | 45,45,60 | 25,25,25 |
+| `tv_iterm_decay_time` | 60,60,60 | 30,30,30 |
+| `tv_iterm_decay_limit` | 35 | 0 (no cap) |
+| `tv_hold_gain` | 40 | 25 |
+
+The old I parked the nozzle at up to half its travel and took over a second to
+return to centre after a stick move. `PG_THRUST_VECTOR_PROFILE` version bumped,
+so TV profiles reset to the new defaults on update.
+
+A TV axis that no mixer rule drives (`Stabilized TV Roll` on a pitch/yaw nozzle)
+now outputs zero and builds no I. Thrust Vector Attitude Hold leaves that axis
+free: with one free axis it holds only the direction of the thrust axis and
+ignores rotation about it, so torque roll in a hang no longer turns the
+pitch/yaw correction with the airframe. The main loop's ATTHOLD is unchanged.
+
+## FBUS Mux FPGA (STM32F7X2M)
+
+Boards with an iCE40 FPGA between the MCU and the servo/ESC outputs (FrSky
+Vantac RF007 V3) get their own unified target, `STM32F7X2M`, for board designs
+ending in `M` (e.g. `F7B5M`). Only this build carries the mux driver and its
+bitstream; `STM32F7X2` is unchanged. The board identifier is `S7XM`.
+
+- At boot the FC loads the bitstream over SPI, then sends the channel modes
+  over a UART and checks the FPGA's echo. Arming is blocked
+  (`MOTOR_PROTOCOL`) while the mux is configured but not ready.
+- Resources: `FPGA_CS`, `FPGA_CRESET`, `FPGA_CDONE`, and `FBUS_MASTER_SEND`
+  (GPIO high while the FBUS master transmits; available on every HAL build).
+- Settings: `fpga_spi_bus`, `fpga_serial` (hardware), and
+  `fbus_mux_ch1_mode` .. `fbus_mux_ch5_mode` = `PWM` / `FBUS` / `DSHOT`
+  (`DSHOT` = bidirectional DShot passthrough, only on channels the bitstream
+  bridges).
+- CLI: `fpga` shows the state, mode word and bitstream; `fpga reload` and
+  `fpga word <hex>` are diagnostics. `status` prints the mux state.
+- MSP: `MSP2_WING_FBUS_MUX_CONFIG` (0x5F22) reads the channel count, the DShot
+  channel mask, `fpga_serial`, the mux state, the mode word and, per channel,
+  the configured mode and the mode in use. `MSP2_WING_SET_FBUS_MUX_CONFIG`
+  (0x5F23) sets the channel modes, which apply after save and reboot.
+  `MSP2_WING_SET_FBUS_MUX_OVERRIDE` (0x5F24) applies channel modes at once
+  without saving them, e.g. FBUS on one output at a time to give XACT servos
+  their Physical IDs. Like `MSP2_WING_SET_MODE_OVERRIDE` it is refused while
+  armed, blocks arming while held (`OVERRIDE`), and lapses back to the saved
+  modes unless refreshed (500-30000 ms). All three exist on `STM32F7X2M`
+  only; other builds report them as unsupported.
+- The bitstream leaves an FBUS output whose line is stuck (e.g. floating with
+  nothing connected) out of the combined servo response, so it can no longer
+  corrupt every device's answer, and takes it back once the line is idle.
+- The bitstream is built for the RF007 V3's 26 MHz FPGA oscillator. A board
+  with another oscillator frequency needs a bitstream built for it (the config
+  UART tolerates about ±2 %).
+- New PG `fbusMuxFpgaConfig` (1025). `fbusMasterConfig` version bumped for
+  the send pin, so FBUS master settings reset to defaults on update.
+
+## Servo Trims Never Move the Servo Center
+
+Stepped `SERVO_TRIM_*` adjustments and AUTO TRIM used to rewrite the servo
+center (`servo` mid). Min/max are offsets from the center, so every trim also
+moved the end stops. They now write a saved per-servo trim instead
+(`servoTrims` PG), added at the output on top of the center. The center and
+the end stops set on the bench stay put.
+
+- Output: `mid + limitTravel(scale * pos + trim)`, where `trim` is the saved
+  trim plus the runtime trim from continuous (pot) `SERVO_TRIM_*`, limited
+  together to 20% of the larger scale. The output stays inside min/max. Bus
+  (SBUS/F.Bus) servos get the trim too, except a channel cloned from its PWM
+  servo (`bus_servo_clone_pwm`): it sends the PWM servo's output, trim
+  included, and trims skip it.
+- Stepped `SERVO_TRIM_*`: the value is absolute (0 = no trim), read from the
+  first servo the axis moves, and no longer re-baselined on every save. Each
+  press gives exactly one step (40 ms debounce); holding repeats after 500 ms,
+  every 50 ms. Only the first step of a press beeps. The axis stops as a whole
+  when any of its servos reaches its trim limit.
+- AUTO TRIM: the averaged output minus center (minus any pot trim) becomes the
+  saved trim. Switching off before disarming restores the previous trims.
+- `MSP_SERVO_TRIM` (233) appends one `S16` saved trim per servo after the
+  runtime block, same order. Clients that read only the runtime block still
+  work.
+- `MSP2_WING_SET_SERVO_TRIM` (0x5F1D): `U8 servo` (same indexing as
+  `MSP_SET_SERVO_CURVE`), `S16 trim` in us. Limited like every other way of
+  setting it.
+- CLI: `servo trim` lists the saved trims, `servo trim <servo> <us>` sets one.
+  `diff`/`dump` print them after the `servo` lines.
+- Trims already folded into a servo center by older firmware stay there; the
+  saved trims start at 0.
+
+## Tune Advisor Statistics
+
+The FC measures, during plain rate flight, how the airframe answers the rate
+loop, so the radio or Configurator can suggest tuning changes per axis
+(`flight/tune_advisor.c`). It only measures; the advice rules live in the
+clients. Flight behaviour is unchanged.
+
+- Samples count only when armed, airborne, the body has rotated in the last
+  2 s, and no ANGLE, ATT HOLD, TRAINER, GPS, failsafe, MANUAL or PASSTHROUGH
+  layer is active. The PID loop is averaged into 100 Hz samples.
+- Feed-forward match: gyro / setpoint for 40-200 deg/s requests with no
+  surface saturated, at the delay (0-250 ms) with the best correlation.
+  1.0 means F matches the airframe. Also split by request size and throttle.
+- Full stick: saturation share and the rate reached against the rate asked.
+- Stick releases: rebound as a fraction of the peak rate, the controller's
+  counter-surface and the I-term at release.
+- Statistics accumulate across flights. Two tunes are never mixed: editing the
+  PID gains, master gains, I-term relax, PID mode or rates of the profile flown
+  (RC adjustment, MSP write) starts them again, when arming or in flight.
+  Switching to another PID or rate profile keeps them: the reply describes the
+  profile with more data from the last flight and the gains it was measured on,
+  whichever profile is active by then.
+- `MSP2_WING_TUNE_ADVISOR` (0x5F18) reads one axis per request. Request:
+  `U8 axis` (0 roll, 1 pitch, 2 yaw). Reply (48 bytes: one CRSF frame),
+  payload v2: `U8 version, U8 flags` (bits 0-1 axis, bit 2 collecting),
+  `U16 seconds`, then `U32 P | F << 10 | B << 20, U8 iterm_relax, U8 rc_rate`,
+  `U16 ffCount, U8 ffGain x64, S8 ffCorr x100, U8 ffLagMs`,
+  3 x `U8 gain x64, U16 count` by request (40-100, 100-200, 200+ deg/s),
+  3 x `U8 gain x64, U16 count` by throttle (<30%, 30-60%, 60%+),
+  `U16 fullCount, U16 fullSatCount, U8 fullRatio x100, U8 fullMaxRate`
+  (10 deg/s steps), `U16 releases, U16 bigRebounds, U8 meanRebound x100,
+  U8 meanOvershoot x64, U8 meanCounter x100, S16 meanIterm x1000`. Scaled
+  values saturate at their byte's range, counts at 65535. Payload v1
+  (65 bytes, snapshots 0.0.32 to 0.0.38) was 16-bit throughout.
+- Request axis 3 for the profiles the statistics were measured on. Reply
+  (6 bytes): `U8 version, U8 flags, U16 seconds` as above (axis bits 3),
+  `U8 pid_profile, U8 rate_profile` (from 1). Firmware without it answers with
+  an error.
+- `MSP2_WING_TUNE_ADVISOR_CLEAR` (0x5F19) clears them.
+- New messages only, so the API version is unchanged. Firmware without the
+  feature answers 0x5F18 with an error.
+- Built on targets with more than 128 KB flash (`USE_TUNE_ADVISOR`).
+
+## Gentler GPS Nav Bearing Gain
+
+`nav_bearing_kp` now defaults to 120 (1.2° of bank per degree of bearing
+error) instead of 200, so LOITER, RTH and GPS rescue turn onto track more
+gently. `nav_throttle` now defaults to 65 % instead of 60 %. `PG_GPS_NAV`
+is bumped to version 1, so all `nav_*` settings reset
+to their defaults on upgrade.
+
+## Snap Relax for Pop Tops, Pinwheels and Snaps
+
+Pop tops, pinwheels and snaps start with roll, pitch and yaw slammed in
+together. The airframe stalls and autorotates past the commanded rate (2 to
+2.5 times the roll setpoint in the logs), and the rate loop fought it: up to
+35 % opposite aileron with the stick held full over, then the I-term it wound
+up came back as a bump on the exit. Rotating the roll/pitch I-term with yaw
+rate also carried roll I into pitch, because the aircraft yaws 100-200° on
+the way through.
+
+`updateSnapRelax()` in `flight/pid.c` detects a snap when the roll, pitch and
+yaw sticks all pass `snap_relax_threshold` within `snap_relax_window` of each
+other, so a slow build-up of the same inputs does not count. While all three
+stay past the threshold, and fading out over `snap_relax_hold` after, roll and
+pitch P and D are scaled down by `snap_relax_strength` only where they push
+against the direction the stick was snapped in. I stops building up against
+that direction, and the I-term rotation is paused. Feedback that helps the
+rotation, F, B and yaw are unchanged. If the stick is reversed during the
+fade, full feedback comes back.
+
+New per-profile settings, in their own parameter group
+(`PG_SNAP_RELAX_CONFIG`) so existing PID profiles are not reset:
+
+| Setting | Range | Default |
+| --- | --- | --- |
+| `snap_relax_strength` | 0-100 % (0 = off) | 100 |
+| `snap_relax_threshold` | 20-100 % stick | 60 |
+| `snap_relax_window` | 0-1000 ms | 400 |
+| `snap_relax_hold` | 0-1000 ms | 150 |
+
+`MSP_PID_PROFILE` / `MSP_SET_PID_PROFILE` append the four values after the
+level damping byte (u8 strength, u8 threshold, u16 window, u16 hold), taking
+the reply from 65 to 71 bytes. Older clients omit them on set and leave the
+settings untouched. New debug mode `SNAP_RELAX`: relax ×1000, active flag,
+stick-crossing spread (ms), and roll, pitch, yaw deflection ×1000. New
+blackbox header line `snap_relax`.
+
+## MANUAL Full-Stick Throw Floor and I-Term Hold
+
+MANUAL's throw is `Kf · rate`, so its authority at full stick is F times the
+maximum rate. The F-gain floor (`PID_F_GAIN_MIN`) only covered half of that:
+a low rate profile, or an in-flight `rc_rate` adjustment down to 1 (5 °/s),
+still left MANUAL with almost no travel. `getManualDeflection()` in
+`flight/setpoint.c` now takes the stick shape from the rates/expo curve,
+normalised to full stick, and floors the full-stick throw at 30 %
+(`MANUAL_MIN_THROW`). Above the floor the output is `Kf · rate`, unchanged.
+With the default rates and F the floor is not reached (47 % roll and pitch,
+66 % yaw).
+
+While MANUAL or PASSTHROUGH drives the surfaces, the PID loop no longer
+integrates I (`mixerStabilizationBypassed()` in `flight/mixer.c`, used by
+`pidApplyMode1` in `flight/pid.c`). The gyro is not tracking the setpoint in
+those modes, so I wound up and was released as a bump on switching back.
+With a leveling mode also on, I decay is suspended and nothing bled it off.
+I decay still applies while bypassed.
+
+No setting or MSP changes.
+
+## Default F 75 and B 35
+
+The default F gain drops from 100 to 75 and the default B gain rises from 0
+to 35 on every axis, in both the main PID profile (`pg/pid.c`) and the
+thrust-vector profile (`pg/tv_pid.c`). The split cuts bounce-back at the end
+of a roll or loop: B kicks the surface while the stick moves, including a
+stopping kick as it returns to centre, so less steady F throw has to unwind.
+
+Both parameter groups are version-bumped, so saved PID and thrust-vector
+profiles reset to the new defaults on flashing. The PID profile version was
+already 15, the 4-bit maximum, so it wraps to 0 (see the comment in
+`pg/pid.c`).
+
+MANUAL mode's throw is `Kf · rate`, so it drops by a quarter with F. With
+the default rates (250 °/s roll and pitch, 350 °/s yaw), full stick now gives
+about 47 % travel on roll and pitch (was 63 %) and 66 % on yaw (was 88 %).
+
+No setting or MSP layout changes.
+
+## TPA and GPS Speed Attenuation Also Scale F and B
+
+Throttle attenuation (`fw_tpa_gain`, `fw_tpa_curve`) and GPS speed
+attenuation (`fw_spa_*`) now scale F and B as well as P and D
+(`pidApplyMode1` in `flight/pid.c`). F sets most of the surface deflection
+for a commanded rate, so when prop wash or airspeed makes the surfaces more
+effective, attenuating only P and D could not bring the achieved rate back
+to the setpoint. I is still not scaled. ANGLE damping goes out through F, so
+it follows the attenuation too.
+
+The combined TPA x SPA factor is now floored at 25 % (`PID_ATTENUATION_MIN`),
+so a curve point near zero, or both baselines at their minimum, can no longer
+leave the surfaces without throw. The floor applies to P and D as well.
+
+MANUAL (`pidGetFeedforward`) is deliberately not attenuated: it is the
+bail-out mode, and `PID_F_GAIN_MIN` keeps it at least half travel at full
+stick whatever the tune.
+
+The MSP effective-gains reply now reports attenuated F and B.
+
+No setting or MSP layout changes. With `fw_tpa_gain` and `fw_spa_gain` at
+100 and no curve assigned (the defaults) nothing changes. Profiles with a TPA
+or SPA curve, or a baseline other than 100, get lower roll and pitch rates
+wherever the attenuation is below 100 %.
+
+## ANGLE Engagement, Rate Cap and Damping (MSP API 22.13)
+
+ANGLE mode (and the GPS and failsafe modes that share `angleModeApply` in
+`flight/leveling.c`) no longer steps the rate command on engagement:
+
+- The level target starts at the current attitude and moves toward the stick
+  target no faster than the rate profile's full-stick rate. Engaging 49° off
+  level used to ask for 196 °/s at once; the command now ramps in over about
+  `1 / (angle_level_strength / 10)` seconds.
+- The rate command is capped at the rate profile's full-stick rate for that
+  axis (known issue L-6).
+- New per-profile setting `angle_level_damping` (0-100 %, default 25)
+  subtracts that fraction of the measured roll/pitch rate from the command.
+  The damping reaches the surfaces through the rate PID's F term, so it scales
+  with each airframe's tune. It also lowers the steady-state tracking rate by
+  `1 / (1 + damping)`.
+
+MSP: `MSP_PID_PROFILE` / `MSP_SET_PID_PROFILE` append one byte (damping,
+percent). Older clients omit it and the stored value is left untouched. The
+setting has its own parameter group (`PG_LEVEL_CONFIG`), so existing PID
+profiles are not reset. The blackbox header gains `level_damping`.
+
+## PARALYZE, STICK COMMANDS DISABLE, ALTHOLD and CALIB Removed
+
+Four modes the Configurator already hid, or that never did anything, are
+removed. No MSP payload or setting changes, so the API version is unchanged;
+clients build their mode list from what the FC reports.
+
+- PARALYZE (box permanent ID 45): gone, along with the sticky-mode logic in
+  `fc/rc_modes.c` it was the only user of. `ARMING_DISABLED_PARALYZE` (bit
+  17) is reserved and never set.
+- STICK COMMANDS DISABLE (ID 51): gone. Stick arming and stick commands are
+  always available when enabled in the usual way.
+- ALTHOLD (ID 3): the box was defined but never offered and nothing acted on
+  it. Flight mode bit 4 is reserved; CRSF no longer reports `ALTHOLD`.
+- CALIB (ID 17): never offered; it only fed the accelerometer calibration
+  check.
+
+The box IDs stay in `boxId_e` as placeholders, so nothing renumbers. A saved
+mode range on any of them is inert.
+
+## HORIZON Removed (MSP API 22.12)
+
+The HORIZON flight mode (`horizonModeApply` in `flight/leveling.c`) is
+removed. ANGLE, ATT HOLD, TRAINER and the GPS modes are unchanged.
+
+Every slot it used is reserved rather than reused or renumbered, so the MSP
+and storage layouts do not move:
+
+- Mode: box permanent ID 2 ("HORIZON") is no longer offered. A saved mode
+  range on it is inert. `BOXHORIZON` stays in `boxId_e` as a placeholder.
+- Flight mode bit 2 is reserved and never set.
+- Adjustment function 46 (Horizon level gain) has no entry; a saved
+  adjustment range on it does nothing.
+- LED strip mode colour slot 1 (`LED_MODE_HORIZON`) is kept but never used,
+  so the stored ANGLE and RESCUE colours stay at their indexes.
+- CLI: `horizon_level_strength`, `horizon_transition`, `horizon_tilt_effect`
+  and `horizon_tilt_expert_mode` are removed. Restoring an older diff reports
+  them as unknown settings.
+- MSP_PID_PROFILE keeps the byte after the ANGLE level limit: the FC sends
+  zero and ignores what a client writes.
+- Storage: the 4 bytes in `pidProfile_t` become `horizon_reserved`, same size
+  and alignment, so `PG_PID_PROFILE` stays at v15 and saved profiles are kept.
+- Blackbox header `levelPID` carries only the ANGLE level strength and limit.
+- Telemetry (CRSF, LTM, iBUS, iBUS2) no longer reports a HORIZON mode.
+
+The API minor goes to 22.12 only so clients can tell the mode is gone and
+hide its settings; the payload is unchanged.
+
+## AUTO HOVER Removed (MSP API 22.11)
+
+The AUTO HOVER flight mode (`flight/autohover.c`) is removed, along with its
+throttle assist and the rudder-travel widening the mixer applied while it
+held. ATT HOLD and THRUST VECTOR ATTITUDE HOLD are unchanged.
+
+Every slot it used is reserved rather than reused or renumbered, so the MSP
+and storage layouts do not move:
+
+- Mode: box permanent ID 58 ("AUTO HOVER") is no longer offered. A saved mode
+  range on it is inert. `BOXAUTOHOVER` stays in `boxId_e` as a placeholder.
+- Flight mode bit 9 is reserved and never set.
+- Adjustment function 87 (Auto Hover gain) has no entry; a saved adjustment
+  range on it does nothing.
+- Debug mode 79 is `UNUSED_79`.
+- CLI: `autohover_gain`, `autohover_max_angle`, `autohover_max_rate`,
+  `autohover_roll_deadband`, `autohover_throttle_assist_gain`,
+  `autohover_throttle_assist_max` and `autohover_throttle_assist_trigger_ms`
+  are removed. Restoring an older diff reports them as unknown settings.
+- MSP_PID_PROFILE keeps the 9 bytes (4 after the master gains, 5 after the
+  ATT HOLD max rate): the FC sends zeros and ignores what a client writes.
+- Storage: the 10 bytes in `pidProfile_t` become `autohover_reserved`, same
+  size and alignment, so `PG_PID_PROFILE` stays at v15 and saved profiles
+  are kept.
+- CRSF flight mode text no longer reports `AUTOHOVER`.
+
+The API minor goes to 22.11 only so clients can tell the mode is gone and
+hide its settings; the payload is unchanged.
+
+## GPS Speed Attenuation (MSP API 22.10)
+
+A second gain attenuation next to TPA, driven by GPS speed instead of
+throttle (`src/main/flight/speed_atten.c`). It scales P and D, multiplied
+with TPA, so a tune that is right at cruise does not oscillate in a fast
+dive with the throttle closed. The shape mirrors `fw_tpa_gain` /
+`fw_tpa_curve`: a baseline gain times a curve from the shared gain-curve
+pool, evaluated at `speed / fw_spa_speed_max`.
+
+- CLI (per PID profile, not on targets without GPS): `fw_spa_gain` (25-200 %,
+  default 100), `fw_spa_curve` (0-8, default 0 = off), `fw_spa_speed_max`
+  (10-600 km/h, default 150).
+- Speed is 3D speed where the receiver reports it (u-blox), otherwise ground
+  speed. It is low-passed at 1 Hz. GPS speed is not airspeed; wind shifts it.
+- No fix: SPA holds its last scale for 3 s, then eases back to 100 % at
+  20 %/s. When SPA engages (first fix, fix regained, profile change) it eases
+  onto the curve at the same rate.
+- Storage: new `PG_FW_SPA_CONFIG` (one entry per PID profile), so existing
+  PID profiles are kept.
+- MSP: 4 bytes appended to MSP_PID_PROFILE / MSP_SET_PID_PROFILE (gain U8,
+  curve U8, speed_max U16). MSP2_WING_EFFECTIVE_PID_GAINS payload v3 appends
+  the SPA scale (U32, centi-percent), filtered speed (U16, 0.1 km/h) and an
+  enabled flag (U8); P and D effective gains now include SPA.
+- Blackbox: header `fw_spa` (gain, curve, speed_max) and debug mode
+  `GAIN_ATTEN`: [0] TPA x1000, [1] SPA x1000, [2] filtered speed 0.1 km/h,
+  [3] raw GPS speed cm/s, [4] GPS fix.
+
+## Minimum F Gain of 50
+
+MANUAL mode moves the surfaces by the F-term alone (`getManualDeflection()`
+in `src/main/flight/setpoint.c`), so an F gain of 0 left MANUAL with no
+surface movement at all. Roll, pitch and yaw F gain now have a floor of 50
+(`PID_F_GAIN_MIN` in `src/main/flight/pid.h`), which at 400 deg/s rates still
+gives half surface travel at full stick.
+
+The floor applies to the CLI (`roll_f_gain`, `pitch_f_gain`, `yaw_f_gain`),
+in-flight adjustments and `MSP_SET_PID_TUNING`. A profile saved below 50 is
+raised to 50 when the config loads. The default (100) is unchanged. Thrust
+Vector F gains do not drive MANUAL and can still be 0.
+
+## Accelerometer-Fused Altitude and Vario
+
+Altitude and vario now come from a vertical inertial estimator
+(`src/main/flight/alt_fusion.c`, wired in `src/main/flight/position.c`): a
+third-order complementary filter, the same structure as INAV's position
+estimator and ArduPilot's AP_InertialNav. The earth-frame vertical
+acceleration carries the short term; the baro (or GPS altitude on boards
+without one) pulls altitude, velocity and an accelerometer-bias estimate back
+in over a time constant. Vario no longer lags behind a filtered baro
+derivative, which is what GPS nav altitude hold, telemetry vario and Blackbox
+all read.
+
+If the altitude measurement drops out (a GPS-only board losing its fix), the
+estimate coasts on the accelerometer for 5 s, then reports itself invalid and
+holds the last altitude with zero vario. Before, altitude read 0.
+
+Vertical acceleration is clipped at about 3 g and the learned bias at
+2 m/s^2, so a snap or a momentarily lost attitude estimate cannot run the
+estimate away.
+
+Without an accelerometer, altitude and vario are the filtered measurement and
+its derivative, as before.
+
+New settings (CLI):
+
+- `position_fusion_baro_tc` (20 = 2.0 s) and `position_fusion_gps_tc`
+  (40 = 4.0 s): how long the accelerometer is trusted over each measurement,
+  in 0.1 s. Longer gives a smoother estimate but slower correction.
+
+Fixes in the same code:
+
+- GPS altitude was never used on the default `position_alt_source`: the test
+  was `source & ALT_SOURCE_DEFAULT`, and `ALT_SOURCE_DEFAULT` is 0. A board
+  without a baro had no altitude at all unless the source was set to GPS
+  only.
+- `position_gps_min_sats` default 12 -> 6, matching `nav_min_sats`. At 12,
+  GPS altitude was unavailable on most fixes.
+- Recorded ground offsets are flagged explicitly instead of testing the offset
+  against 0.0, which a baro zeroed at calibration can legitimately average to.
+
+`DEBUG_ALTITUDE` fields are now: 0 altitude, 1 vario, 2 measured altitude,
+3 measured (derivative) vario, 4 baro altitude, 5 GPS altitude, 6 vertical
+acceleration (cm/s^2), 7 accelerometer bias (cm/s^2).
+
+## GPS Nav Dead Reckoning
+
+LOITER and RTH now ride through short GPS dropouts
+(`src/main/flight/gps_nav.c`). Every GPS task tick with a good fix records the
+position, ground speed, course and IMU heading. When the fix drops out, the
+position is carried forward at the last ground speed along a course turned by
+the IMU heading change since, for up to 5 s. Only after that does nav report the
+mode unavailable and ease the wings level. Before this, a single bad frame or a
+satellite lost in a bank dropped guidance, and telemetry reported
+"loiter/RTH unavailable", for as long as the blip lasted.
+
+Nav health still needs a 3D fix and `nav_min_sats`, the same on every GPS
+provider (UBLOX, NMEA, CRSF, FBUS, MSP); it does not use HDOP or receiver
+accuracy, which CRSF and FBUS don't supply. While the estimate is fresh, one
+satellite under `nav_min_sats` (never under 4) is still accepted, so a count on
+the threshold no longer flips nav in and out.
+
+Two fixes in the same code:
+
+- Switching LOITER or RTH on during a dropout used to leave nav inactive
+  (flying level at `nav_throttle`) until the switch was cycled. Nav now
+  engages and captures its target once the position is usable. Loiter still
+  holds the altitude from the moment the switch was flipped.
+- RTH switched on with no recorded home no longer steers toward latitude and
+  longitude 0,0; it flies level instead (home is only recorded at arming).
+
+Nav altitude hold now needs a real altitude estimate (`hasEstimatedAltitude()`
+in `src/main/flight/position.c`). Without a baro, and with GPS altitude not
+passing `position_gps_min_sats` (default 12), the estimate reads 0, which the
+altitude hold took as far below its target and answered with full nose-up.
+Nav now holds level pitch until an estimate exists; loiter engaged without one
+holds the first real altitude it gets.
+
+The `nav_min_sats` default drops from 8 to 6 (`src/main/pg/gps_nav.c`), in line
+with INAV's `gps_min_sats`. 8 left a single-satellite margin over a typical
+9-10 satellite fix at arming, and a banked wing easily loses two or three.
+Saved configurations keep their value; set `nav_min_sats = 6` to take the new
+default on an existing model.
+
+## I-Term Relax Score (MSP API 22.9)
+
+The per-axis I-term relax cutoff is replaced by an **I-term relax** score,
+1-10, default 5, where higher means more relax, so less bounce-back after a
+fast stick move (`src/main/pg/pid.h`, `src/main/flight/pid.c`). The firmware turns the
+score into the relax filter cutoff through one table in
+`pidItermRelaxCutoff()`:
+
+| Score | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Cutoff (Hz) | 50 | 30 | 20 | 15 | 10 | 8 | 7 | 6 | 5 | 3 |
+
+Score 5 is the previous 10 Hz default, and 5-9 cover the 10-5 Hz range wing
+pilots tune in. The CLI, MSP, adjustment functions and blackbox all carry the
+score, so every tool shows the same number in the same direction.
+
+- CLI: `iterm_relax_cutoff` / `tv_iterm_relax_cutoff` become `iterm_relax` /
+  `tv_iterm_relax` (three values, 1-10). Out-of-range values are clamped.
+- MSP: same byte positions in MSP_PID_PROFILE and MSP2_WING_TV_PID_CONFIG,
+  now the score.
+- Adjustment functions 120-125 are `ITERM_RELAX_ROLL`/`_PITCH`/`_YAW` and
+  `TV_ITERM_RELAX_*`, range 1-10.
+- Blackbox header `iterm_relax_cutoff` becomes `iterm_relax`.
+- `PG_PID_PROFILE` v15, `PG_THRUST_VECTOR_PROFILE` v5 (profiles reset).
+
+`iterm_relax_level` is unchanged. Pilot-facing tools show the score as I-Term
+Relax in the Flight Feel panel.
+
+## I-Term Relax Always On, Level in MSP (MSP API 22.8)
+
+I-term relax (bounce-back suppression) is always on for roll, pitch and yaw
+in both the main and thrust-vector loops. `iterm_relax_type` and
+`tv_iterm_relax_type` (OFF/RP/RPY) are removed: a fixed-wing always wants
+relax on every axis (`src/main/flight/pid.c`, `src/main/flight/tv_pid.c`).
+A CLI diff that sets `iterm_relax_type` now reports an unknown setting; drop
+that line.
+
+`iterm_relax_cutoff` (Hz, 1-100, default 10) is the per-axis tuning value:
+lower suppresses more bounce-back after a stick move, higher keeps more I
+through sustained high-rate turns. Out-of-range CLI or MSP values are
+clamped on profile load. `iterm_relax_level` is unchanged.
+
+MSP_PID_PROFILE now carries `iterm_relax_level` (three bytes where the type
+byte was), so the main-loop level is no longer CLI-only.
+MSP2_WING_TV_PID_CONFIG drops its type byte. The blackbox header replaces
+`iterm_relax_type` with `iterm_relax_level`.
+
+New per-axis adjustment functions for the cutoff:
+`ITERM_RELAX_CUTOFF_ROLL`/`_PITCH`/`_YAW` (120-122) and
+`TV_ITERM_RELAX_CUTOFF_ROLL`/`_PITCH`/`_YAW` (123-125).
+
+`PG_PID_PROFILE` v14 and `PG_THRUST_VECTOR_PROFILE` v4, so PID and TV
+profiles reset to defaults.
+
+## Per-Axis I-Term Decay Time (MSP API 22.7)
+
+`iterm_decay_time` and `tv_iterm_decay_time` are now set per axis (roll,
+pitch, yaw), in the same 0.01 s units and 1-100 range, default `60,60,60`
+(`src/main/pg/pid.h`, `src/main/flight/pid.c`, `src/main/flight/tv_pid.c`).
+Yaw is the axis a 3D pilot is most likely to want different, for example a
+longer memory for rudder lock in knife-edge and hover while roll stays free.
+`iterm_decay_limit` stays a single value.
+
+The CLI takes three values (`iterm_decay_time = 40,40,70`). Array settings
+are not range-checked by the CLI, so out-of-range values are clamped when the
+profile loads.
+
+MSP_PID_PROFILE and MSP2_WING_TV_PID_CONFIG carry three bytes where they
+carried one. `PG_PID_PROFILE` v13 and `PG_THRUST_VECTOR_PROFILE` v3, so PID
+and TV profiles reset to defaults again.
+
+The adjustment functions are per axis too, replacing 114/115 from API 22.6:
+`ITERM_DECAY_TIME_ROLL`/`_PITCH`/`_YAW` (114-116) and
+`TV_ITERM_DECAY_TIME_ROLL`/`_PITCH`/`_YAW` (117-119). A 22.6 adjustment range
+on 115 (TV decay) now tunes main-loop pitch decay.
+
+## Thrust Vector Gain Curves (MSP API 22.7)
+
+The thrust-vector loop's master gain can now be shaped by a gain curve per
+axis, like the main loop: `tv_gain_curve` (0 = none, 1-8 = a slot of the
+shared gain-curve pool) scales `tv_master_gain` by |stick deflection|
+(`src/main/pg/tv_pid.h`, `src/main/flight/tv_pid.c`). Both loops evaluate the
+curve through `pidGetGainCurveScale()` in `src/main/flight/pid.c`. As with
+`tv_master_gain`, the curve scales the TV loop's F term too.
+MSP2_WING_TV_PID_CONFIG appends three bytes for it.
+
+The main loop's `gain_curve` also gets a CLI entry (`gain_curve = 0,0,0`); it
+was MSP-only before, so it was missing from `diff`.
+
+## I-Term Decay Time in 0.01 s, Capped at 1 s (MSP API 22.6)
+
+`iterm_decay_time` and `tv_iterm_decay_time` are now in 0.01 s units with a
+range of 1-100 (0.01-1.00 s). The default stays 0.6 s, now stored as `60`
+(`src/main/pg/pid.h`, `src/main/flight/pid.c`, `src/main/flight/tv_pid.c`).
+This time constant sets how long the rate loop remembers a disturbance: longer
+feels more locked, shorter feels freer. 3D pilots typically want less than the
+default, so the finer steps are in the range they tune in. Above about 1 s the
+rate loop starts to feel like attitude hold, which is ATTHOLD's job, so the
+range stops there. `0` no longer means "decay off" (unlimited lock); MSP writes
+outside the range are clamped.
+
+The meaning of the stored byte changed, so the PID profile (`PG_PID_PROFILE`
+v12) and the thrust-vector profile (`PG_THRUST_VECTOR_PROFILE` v2) reset to
+defaults on upgrade. A CLI diff from older firmware that sets
+`iterm_decay_time` must be multiplied by 10 before it is restored (an old `4`
+is now `40`). Otherwise it is read as a tenth of the intended time.
+
+New adjustment functions `ITERM_DECAY_TIME` (114) and `TV_ITERM_DECAY_TIME`
+(115) tune the value in flight, in the same 0.01 s units.
+
 ## AUTOHOVER Yaw Authority
 
 While AUTOHOVER is holding, the stabilised-yaw mixer input (`mixer input SY`)
@@ -896,6 +2380,15 @@ and the value is always reported as available regardless of whether
 Support for the IBUS2 protocol for control link and basic telemetry using the ibus hub protocol.
 
 ## Bug Fixes
+
+### CLI commands with missing arguments or a negative index
+
+`aux`, `adjfunc`, `serial`, `led` and `color` read from a NULL pointer when the
+command ended before all of its arguments; they now handle it. `aux` and `color`
+refuse a negative index, which wrote in front of the configuration array.
+`flash_erase_sector <address>` works without the optional length and erases one
+sector; without an address it is refused. Ported from rotorflight-firmware#651,
+except for `flash_erase_sector`. No MSP or configuration changes.
 
 ### Continuous servo trim no longer changes the saved servo center
 

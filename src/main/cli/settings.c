@@ -98,9 +98,15 @@
 #include "pg/sbus_output.h"
 #include "pg/fbus_master.h"
 #include "pg/rx_input_backup.h"
+#include "pg/fbus_mux_fpga.h"
 #include "pg/sport_master.h"
 #include "pg/crsf_sensors.h"
+#ifdef USE_SRXL2_ESC
+#include "pg/srxl2_esc.h"
+#endif
 #include "pg/bus_servo.h"
+#include "pg/trim_capture.h"
+#include "pg/reverse_flight.h"
 
 #include "rx/a7105_flysky.h"
 #include "rx/cc2500_frsky_common.h"
@@ -130,14 +136,14 @@
 const char * const lookupTableAccHardware[] = {
     "AUTO", "NONE", "ADXL345", "MPU6050", "MMA8452", "BMA280", "LSM303DLHC",
     "MPU6000", "MPU6500", "MPU9250", "ICM20601", "ICM20602", "ICM20608G", "ICM20649", "ICM20689", "ICM42605", "ICM42688P",
-    "BMI160", "BMI270", "LSM6DSO", "BMI088", "BMI323", "FAKE"
+    "BMI160", "BMI270", "LSM6DSO", "BMI088", "BMI323", "FAKE", "LSM6DSK320X", "ICM40608", "IIM42652", "BMI423"
 };
 
 // sync with gyroHardware_e
 const char * const lookupTableGyroHardware[] = {
     "AUTO", "NONE", "MPU6050", "L3G4200D", "MPU3050", "L3GD20",
     "MPU6000", "MPU6500", "MPU9250", "ICM20601", "ICM20602", "ICM20608G", "ICM20649", "ICM20689", "ICM42605", "ICM42688P",
-    "BMI160", "BMI270", "LSM6SDO", "BMI088", "BMI323", "FAKE"
+    "BMI160", "BMI270", "LSM6SDO", "BMI088", "BMI323", "FAKE", "LSM6DSK320X", "ICM40608", "IIM42652", "BMI423"
 };
 
 #if defined(USE_SENSOR_NAMES) || defined(USE_BARO)
@@ -446,13 +452,9 @@ static const char * const lookupTableModelType[] = {
     "REGULAR_AIRPLANE", "FLYING_WING", "V_TAIL_AIRPLANE", "DELTA_WING", "RUDDER_ELEVATOR_TRAINER", "CUSTOM",
 };
 
-const char * const lookupTableErrorRelaxType[] = {
-    "OFF", "RP", "RPY",
-};
-
 #ifdef USE_ESC_SENSOR
 static const char * const lookupTableEscSensorProtocol[] = {
-    "OFF", "BLHELI32", "HOBBYWINGV4", "HOBBYWINGV5", "SCORPION", "KONTRONIK", "OMPHOBBY", "ZTW", "APD", "OPENYGE", "FLYROTOR", "GRAUPNER", "XDFLY", "FBUS", "SRXL2", "RECORD",
+    "OFF", "BLHELI32", "HOBBYWINGV4", "HOBBYWINGV5", "SCORPION", "KONTRONIK", "OMPHOBBY", "ZTW", "APD", "OPENYGE", "FLYROTOR", "GRAUPNER", "XDFLY", "FBUS", "SRXL2", "RECORD", "GOOSKY",
 };
 #endif
 
@@ -481,6 +483,20 @@ static const char * const lookupTableSmartFuelMode[] = {
 static const char * const lookupTableGovernorMode[] = {
     "OFF", "RPM", "THROTTLE", "RPM_RANGE",
 };
+
+static const char * const lookupTableThrottleMode[] = {
+    "NORMAL", "BIDIRECTIONAL",
+};
+
+static const char * const lookupTableReverseGyro[] = {
+    "MOTION", "THRUST", "NONE",
+};
+
+#ifdef USE_FBUS_MUX_FPGA
+static const char * const lookupTableFbusMuxMode[] = {
+    "PWM", "FBUS", "DSHOT",
+};
+#endif
 
 #define LOOKUP_TABLE_ENTRY(name) { name, ARRAYLEN(name) }
 
@@ -571,7 +587,6 @@ const lookupTableEntry_t lookupTables[] = {
 #endif
 
     LOOKUP_TABLE_ENTRY(lookupTableModelType),
-    LOOKUP_TABLE_ENTRY(lookupTableErrorRelaxType),
 
 #ifdef USE_ESC_SENSOR
     LOOKUP_TABLE_ENTRY(lookupTableEscSensorProtocol),
@@ -585,6 +600,11 @@ const lookupTableEntry_t lookupTables[] = {
     LOOKUP_TABLE_ENTRY(lookupTableSmartFuelMode),
 #endif
     LOOKUP_TABLE_ENTRY(lookupTableGovernorMode),
+    LOOKUP_TABLE_ENTRY(lookupTableThrottleMode),
+    LOOKUP_TABLE_ENTRY(lookupTableReverseGyro),
+#ifdef USE_FBUS_MUX_FPGA
+    LOOKUP_TABLE_ENTRY(lookupTableFbusMuxMode),
+#endif
 };
 
 #undef LOOKUP_TABLE_ENTRY
@@ -642,6 +662,8 @@ const clivalue_t valueTable[] = {
 
     // 4 elements are output for the ACC calibration - The 3 axis values and the 4th representing whether calibration has been performed
     { "acc_calibration",            VAR_INT16  | MASTER_VALUE | MODE_ARRAY, .config.array.length = 4, PG_ACCELEROMETER_CONFIG, offsetof(accelerometerConfig_t, accZero.raw) },
+    { "tv_gain_curve",              VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = PID_AXIS_COUNT, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, gain_curve) },
+    { "gain_curve",                 VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = PID_AXIS_COUNT, PG_PID_PROFILE, offsetof(pidProfile_t, gain_curve) },
 #endif
 
 // PG_COMPASS_CONFIG
@@ -757,6 +779,7 @@ const clivalue_t valueTable[] = {
     { "blackbox_log_battery",       VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_BATTERY, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
     { "blackbox_log_motors",        VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_MOTOR, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
     { "blackbox_log_servos",        VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_SERVO, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
+    { "blackbox_log_lock",          VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_LOCK, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
     { "blackbox_log_rpm",           VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_RPM, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
     { "blackbox_log_rssi",          VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_RSSI, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
     { "blackbox_log_vbec",          VAR_UINT32 | MASTER_VALUE | MODE_BITSET, .config.bitpos = FLIGHT_LOG_FIELD_SELECT_VBEC, PG_BLACKBOX_CONFIG, offsetof(blackboxConfig_t, fields) },
@@ -910,9 +933,6 @@ const clivalue_t valueTable[] = {
     { "roll_expo",                  VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_RC_EXPO_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, rcExpo[FD_ROLL]) },
     { "pitch_expo",                 VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_RC_EXPO_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, rcExpo[FD_PITCH]) },
     { "yaw_expo",                   VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_RC_EXPO_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, rcExpo[FD_YAW]) },
-    { "roll_srate",                 VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, sRates[FD_ROLL]) },
-    { "pitch_srate",                VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, sRates[FD_PITCH]) },
-    { "yaw_srate",                  VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, CONTROL_RATE_CONFIG_SUPER_RATE_MAX }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, sRates[FD_YAW]) },
 
     { "roll_accel_limit",           VAR_UINT16 | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, 50000 }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, accel_limit[FD_ROLL]) },
     { "pitch_accel_limit",          VAR_UINT16 | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, 50000 }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, accel_limit[FD_PITCH]) },
@@ -924,6 +944,11 @@ const clivalue_t valueTable[] = {
     { "roll_response",            VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, response_time[FD_ROLL]) },
     { "pitch_response",           VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, response_time[FD_PITCH]) },
     { "yaw_response",             VAR_UINT8  | PROFILE_RATE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, response_time[FD_YAW]) },
+
+    // Throws (roll, pitch, yaw): the stick path of DAMPED and MANUAL, percent of the PASSTHROUGH
+    // throw at full stick. Shaped by the axis expo above, shared with the rates curve. Arrays are
+    // clamped on use.
+    { "throw",                      VAR_UINT8  | PROFILE_RATE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THROW_CONFIG, offsetof(throwConfig_t, stick_throw) },
 
     { "setpoint_boost_gain",        VAR_UINT8  | PROFILE_RATE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, setpoint_boost_gain) },
     { "setpoint_boost_cutoff",      VAR_UINT8  | PROFILE_RATE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_CONTROL_RATE_PROFILES, offsetof(controlRateConfig_t, setpoint_boost_cutoff) },
@@ -1022,6 +1047,25 @@ const clivalue_t valueTable[] = {
     { "rc_deflection",              VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 250, 750 }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_deflection) },
     { "rc_min_throttle",            VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, PWM_PULSE_MAX }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_min_throttle) },
     { "rc_max_throttle",            VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, PWM_PULSE_MAX }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_max_throttle) },
+
+// PG_REVERSE_FLIGHT_CONFIG: bidirectional (4D) throttle and reverse flight, see flight/reverse_flight.c
+    { "throttle_mode",                  VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_THROTTLE_MODE }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, throttle_mode) },
+    { "throttle_deadband",              VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, THROTTLE_DEADBAND_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, throttle_deadband) },
+    { "throttle_reverse_hysteresis",    VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, THROTTLE_REVERSE_HYSTERESIS_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, throttle_reverse_hysteresis) },
+    { "throttle_reverse_limit",         VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { THROTTLE_REVERSE_LIMIT_MIN, 100 }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, throttle_reverse_limit) },
+    { "reverse_motor_time",             VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_MOTOR_TIME_MIN, REVERSE_MOTOR_TIME_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_motor_time) },
+    { "reverse_time_constant",          VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_TIME_CONSTANT_MIN, REVERSE_TIME_CONSTANT_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_time_constant) },
+    { "reverse_fade",                   VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_FADE_MIN, REVERSE_FADE_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_fade) },
+    { "reverse_motor_dwell",            VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_motor_dwell) },
+    { "reverse_roll_gyro",              VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[0]) },
+    { "reverse_pitch_gyro",             VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[1]) },
+    { "reverse_yaw_gyro",               VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_REVERSE_GYRO }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_gyro[2]) },
+    { "reverse_roll_stick",             VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[0]) },
+    { "reverse_pitch_stick",            VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[1]) },
+    { "reverse_yaw_stick",              VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_stick[2]) },
+    { "reverse_vario_crossover",        VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, REVERSE_VARIO_CROSSOVER_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_crossover) },
+    { "reverse_vario_fade",             VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { REVERSE_VARIO_FADE_MIN, REVERSE_VARIO_FADE_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, reverse_vario_fade) },
+    { "esc_neutral",                    VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, ESC_NEUTRAL_MAX }, PG_REVERSE_FLIGHT_CONFIG, offsetof(reverseFlightConfig_t, esc_neutral) },
     { "rc_smoothness",              VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_smoothness) },
     { "rc_threshold",               VAR_UINT8  | MASTER_VALUE | MODE_ARRAY, .config.array.length = 3, PG_RC_CONTROLS_CONFIG, offsetof(rcControlsConfig_t, rc_threshold) },
 
@@ -1044,22 +1088,28 @@ const clivalue_t valueTable[] = {
 
     { "fw_tpa_gain",                VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 25, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, fw_tpa_gain) },
     { "fw_tpa_curve",               VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, GAIN_CURVE_COUNT }, PG_PID_PROFILE, offsetof(pidProfile_t, fw_tpa_curve) },
+#ifdef USE_GPS
+    // GPS speed attenuation. fw_spa_curve = 0 turns it off.
+    { "fw_spa_gain",                VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 25, 200 }, PG_FW_SPA_CONFIG, offsetof(fwSpaConfig_t, gain) },
+    { "fw_spa_curve",               VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, GAIN_CURVE_COUNT }, PG_FW_SPA_CONFIG, offsetof(fwSpaConfig_t, curve) },
+    { "fw_spa_speed_max",           VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { FW_SPA_SPEED_MAX_MIN, FW_SPA_SPEED_MAX_MAX }, PG_FW_SPA_CONFIG, offsetof(fwSpaConfig_t, speed_max) },
+#endif
 
     { "pitch_p_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].P) },
     { "pitch_i_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].I) },
     { "pitch_d_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].D) },
-    { "pitch_f_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].F) },
+    { "pitch_f_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { PID_F_GAIN_MIN, PID_F_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].F) },
     { "pitch_b_gain",               VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].B) },
     { "roll_p_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].P) },
     { "roll_i_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].I) },
     { "roll_d_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].D) },
-    { "roll_f_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].F) },
+    { "roll_f_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { PID_F_GAIN_MIN, PID_F_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].F) },
     { "roll_b_gain",                VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].B) },
     { "yaw_p_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].P) },
     { "yaw_i_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].I) },
     { "yaw_d_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].D) },
     { "yaw_b_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].B) },
-    { "yaw_f_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PID_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].F) },
+    { "yaw_f_gain",                 VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { PID_F_GAIN_MIN, PID_F_GAIN_MAX }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].F) },
 
     { "pitch_d_cutoff",             VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, dterm_cutoff[PID_PITCH]) },
     { "pitch_b_cutoff",             VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, bterm_cutoff[PID_PITCH]) },
@@ -1075,25 +1125,55 @@ const clivalue_t valueTable[] = {
 
     { "error_limit",                VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_PROFILE, offsetof(pidProfile_t, error_limit) },
 
-    { "iterm_decay_time",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_decay_time) },
+    { "iterm_decay_time",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_decay_time) },
     { "iterm_decay_limit",         VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_decay_limit) },
 
-    { "iterm_relax_type",           VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_ITERM_RELAX_TYPE }, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_relax_type) },
     { "iterm_relax_level",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_relax_level) },
-    { "iterm_relax_cutoff",         VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_relax_cutoff) },
+    { "iterm_relax",                VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_PROFILE, offsetof(pidProfile_t, iterm_relax) },
 
     { "cross_axis_relax_strength",  VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, cross_axis_relax_strength) },
     { "cross_axis_relax_level",     VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, cross_axis_relax_level) },
     { "cross_axis_relax_cutoff",    VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 1, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, cross_axis_relax_cutoff) },
     { "cross_axis_relax_pitch_strength", VAR_UINT8 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, cross_axis_relax_pitch_strength) },
 
+    // Snap relax: a fast roll + pitch + yaw stick input (pop top, pinwheel, snap) stops
+    // roll/pitch/yaw feedback from fighting the rotation. snap_relax_strength = 0 turns it off.
+    { "snap_relax_strength",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_SNAP_RELAX_CONFIG, offsetof(snapRelaxConfig_t, strength) },
+    { "snap_relax_threshold",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { SNAP_RELAX_THRESHOLD_MIN, 100 }, PG_SNAP_RELAX_CONFIG, offsetof(snapRelaxConfig_t, threshold) },
+    { "snap_relax_window",          VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, SNAP_RELAX_TIME_MAX }, PG_SNAP_RELAX_CONFIG, offsetof(snapRelaxConfig_t, window) },
+    { "snap_relax_hold",            VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, SNAP_RELAX_TIME_MAX }, PG_SNAP_RELAX_CONFIG, offsetof(snapRelaxConfig_t, hold) },
+
+    // Prop-hang relax: nose up and not climbing or sinking, roll I is held back and bled off so
+    // the prop torque can roll the airframe. prop_hang_strength = 0 turns it off.
+    { "prop_hang_strength",         VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PROP_HANG_CONFIG, offsetof(propHangConfig_t, strength) },
+    { "prop_hang_angle",            VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { PROP_HANG_ANGLE_MIN, PROP_HANG_ANGLE_MAX }, PG_PROP_HANG_CONFIG, offsetof(propHangConfig_t, angle) },
+    { "prop_hang_fade",             VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, PROP_HANG_FADE_MAX }, PG_PROP_HANG_CONFIG, offsetof(propHangConfig_t, fade) },
+
+    // Per-axis stick feel (roll, pitch, yaw). iterm_stick_limit: stick deflection (percent)
+    // beyond which I stops building, 0 = off. gyro_authority: cap on P + D in DAMPED, percent of
+    // full travel, 100 = no cap. Arrays are clamped on load.
+    { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
+    { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
+    // OFF keeps the axis DAMPED while the RATE switch is on
+    { "roll_rate_mode",             VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_ROLL]) },
+    { "pitch_rate_mode",            VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_PITCH]) },
+    { "yaw_rate_mode",              VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_YAW]) },
+
+    // DAMPED lock (flight/damped_lock.c): damped_lock 0 = off, higher = more lock. The held
+    // attitude lets go over damped_lock_leak_time (0.1 s) so the radio trim keeps the steady
+    // state. Relax time (10 ms units) clears existing error faster under stick input.
+    { "damped_lock",                VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, DAMPED_LOCK_MAX }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, strength) },
+    { "damped_lock_leak_time",      VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { DAMPED_LOCK_LEAK_TIME_MIN, 250 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, leak_time) },
+    { "damped_lock_deadband",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, deadband) },
+    { "damped_lock_relax_time",     VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { DAMPED_LOCK_RELAX_TIME_MIN, 250 }, PG_DAMPED_LOCK_CONFIG, offsetof(dampedLockConfig_t, relax_time) },
+
+    // DAMPED: how fast the aircraft turns at full stick (roll, pitch, yaw), deg/s. The gyro leaves
+    // steady rotation with the stick alone up to this rate. 0 = off. Clamped on load.
+    { "damped_stick_rate",          VAR_UINT16 | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_STICK_RATE_CONFIG, offsetof(stickRateConfig_t, rate) },
+
     { "angle_level_strength",       VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_strength) },
     { "angle_level_limit",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 10, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, angle.level_limit) },
-
-    { "horizon_level_strength",     VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, horizon.level_strength) },
-    { "horizon_transition",         VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, horizon.transition) },
-    { "horizon_tilt_effect",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0,  250 }, PG_PID_PROFILE, offsetof(pidProfile_t, horizon.tilt_effect) },
-    { "horizon_tilt_expert_mode",   VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_PROFILE, offsetof(pidProfile_t, horizon.tilt_expert_mode) },
+    { "angle_level_damping",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, LEVEL_DAMPING_MAX }, PG_LEVEL_CONFIG, offsetof(levelConfig_t, damping) },
 
 #ifdef USE_ACRO_TRAINER
     // Zero axis overrides inherit angle_level_limit / acro_trainer_angle_limit.
@@ -1106,13 +1186,6 @@ const clivalue_t valueTable[] = {
     { "acro_trainer_gain",          VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 25, 255 }, PG_PID_PROFILE, offsetof(pidProfile_t, trainer.gain) },
 #endif // USE_ACRO_TRAINER
 
-    { "autohover_gain",             VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.gain) },
-    { "autohover_max_angle",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 90 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.max_angle) },
-    { "autohover_max_rate",         VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 1800 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.max_rate) },
-    { "autohover_roll_deadband",    VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.roll_deadband) },
-    { "autohover_throttle_assist_gain",        VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.throttle_assist_gain) },
-    { "autohover_throttle_assist_max",         VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 50 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.throttle_assist_max) },
-    { "autohover_throttle_assist_trigger_ms",  VAR_UINT16 | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 2000 }, PG_PID_PROFILE, offsetof(pidProfile_t, autohover.throttle_assist_trigger_ms) },
 
     { "atthold_gain",               VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_PID_PROFILE, offsetof(pidProfile_t, atthold.gain) },
     { "atthold_deadband",           VAR_UINT8  | PROFILE_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_PID_PROFILE, offsetof(pidProfile_t, atthold.deadband) },
@@ -1152,12 +1225,11 @@ const clivalue_t valueTable[] = {
 
     { "tv_error_limit",             VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, error_limit) },
 
-    { "tv_iterm_decay_time",        VAR_UINT8  | PROFILE_TV_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_decay_time) },
+    { "tv_iterm_decay_time",        VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_decay_time) },
     { "tv_iterm_decay_limit",       VAR_UINT8  | PROFILE_TV_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_decay_limit) },
 
-    { "tv_iterm_relax_type",        VAR_UINT8  | PROFILE_TV_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_ITERM_RELAX_TYPE }, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_relax_type) },
     { "tv_iterm_relax_level",       VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_relax_level) },
-    { "tv_iterm_relax_cutoff",      VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_relax_cutoff) },
+    { "tv_iterm_relax",             VAR_UINT8  | PROFILE_TV_VALUE | MODE_ARRAY, .config.array.length = 3, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, iterm_relax) },
 
     { "tv_hold_gain",               VAR_UINT8  | PROFILE_TV_VALUE, .config.minmaxUnsigned = { 0, 250 }, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, hold.gain) },
     { "tv_hold_deadband",           VAR_UINT8  | PROFILE_TV_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_THRUST_VECTOR_PROFILE, offsetof(tvPidProfile_t, hold.deadband) },
@@ -1258,6 +1330,10 @@ const clivalue_t valueTable[] = {
     { "esc_sensor_voltage_correction",      VAR_INT8    | MASTER_VALUE, .config.minmax = { -100, 125 }, PG_ESC_SENSOR_CONFIG, offsetof(escSensorConfig_t, voltage_correction) },
     { "esc_sensor_current_correction",      VAR_INT8    | MASTER_VALUE, .config.minmax = { -100, 125 }, PG_ESC_SENSOR_CONFIG, offsetof(escSensorConfig_t, current_correction) },
     { "esc_sensor_consumption_correction",  VAR_INT8    | MASTER_VALUE, .config.minmax = { -100, 125 }, PG_ESC_SENSOR_CONFIG, offsetof(escSensorConfig_t, consumption_correction) },
+#endif
+
+#ifdef USE_SRXL2_ESC
+    { "srxl2esc_motor2_channel",        VAR_UINT8   | MASTER_VALUE, .config.minmaxUnsigned = { 0, 32 }, PG_SRXL2_ESC_CONFIG, offsetof(srxl2esc_pgConfig_t, motor2_channel) },
 #endif
 
 #ifdef USE_RX_FRSKY_SPI
@@ -1417,6 +1493,8 @@ const clivalue_t valueTable[] = {
     { "position_gps_offset_lpf",   VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 1, 250 }, PG_POSITION, offsetof(positionConfig_t, gps_offset_lpf) },
     { "position_gps_min_sats",     VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, 50 }, PG_POSITION, offsetof(positionConfig_t, gps_min_sats) },
     { "position_vario_lpf",        VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 1, 250 }, PG_POSITION, offsetof(positionConfig_t, vario_lpf) },
+    { "position_fusion_baro_tc",   VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 5, 100 }, PG_POSITION, offsetof(positionConfig_t, fusion_baro_tc) },
+    { "position_fusion_gps_tc",    VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 5, 200 }, PG_POSITION, offsetof(positionConfig_t, fusion_gps_tc) },
 
 // PG_MODE_ACTIVATION_CONFIG
 #if defined(USE_CUSTOM_BOX_NAMES)
@@ -1424,6 +1502,13 @@ const clivalue_t valueTable[] = {
     { "box_user_2_name", VAR_UINT8 | MASTER_VALUE | MODE_STRING, .config.string = { 1, MAX_BOX_USER_NAME_LENGTH, STRING_FLAGS_NONE }, PG_MODE_ACTIVATION_CONFIG, offsetof(modeActivationConfig_t, box_user_2_name) },
     { "box_user_3_name", VAR_UINT8 | MASTER_VALUE | MODE_STRING, .config.string = { 1, MAX_BOX_USER_NAME_LENGTH, STRING_FLAGS_NONE }, PG_MODE_ACTIVATION_CONFIG, offsetof(modeActivationConfig_t, box_user_3_name) },
     { "box_user_4_name", VAR_UINT8 | MASTER_VALUE | MODE_STRING, .config.string = { 1, MAX_BOX_USER_NAME_LENGTH, STRING_FLAGS_NONE }, PG_MODE_ACTIVATION_CONFIG, offsetof(modeActivationConfig_t, box_user_4_name) },
+#endif
+
+#ifdef USE_SERVOS
+    { "servo_pwm_rate",             VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { SERVO_RATE_MIN, SERVO_RATE_MAX }, PG_SERVO_CONFIG, offsetof(servoConfig_t, pwmRate) },
+    { "trim_capture_roll",      VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_ROLL]) },
+    { "trim_capture_pitch",     VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_PITCH]) },
+    { "trim_capture_yaw",       VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_YAW]) },
 #endif
 
 #ifdef USE_SBUS_OUTPUT
@@ -1440,11 +1525,18 @@ const clivalue_t valueTable[] = {
     { "fbus_master_telemetry_rate",    VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = {FBUS_MASTER_TELEMETRY_RATE_MIN_HZ, FBUS_MASTER_TELEMETRY_RATE_MAX_HZ}, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, telemetryRate) },
     { "fbus_master_discovery_ms",      VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = {FBUS_MASTER_DISCOVERY_TIME_MIN_MS, FBUS_MASTER_DISCOVERY_TIME_MAX_MS}, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, sensorDiscoveryTimeMs) },
     { "fbus_master_forwarded_sensors", VAR_UINT8 | MASTER_VALUE | MODE_ARRAY, .config.array.length = FBUS_MASTER_MAX_FORWARDED_SENSORS, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, forwardedSensors) },
+    { "fbus_master_baud_fast",         VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, baudFast) },
     { "fbus_master_channels",          VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_BUS_OUT_CHANNELS }, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, channels) },
 #endif
 
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER) || defined(USE_BUS_SERVO)
-    { "bus_servo_clone_pwm",           VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_BUS_SERVO_CONFIG, offsetof(busServoConfig_t, cloneFromPwm) },
+#ifdef USE_FBUS_MUX_FPGA
+    { "fpga_spi_bus",                  VAR_UINT8 | HARDWARE_VALUE, .config.minmaxUnsigned = { 0, SPIDEV_COUNT }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, spiDevice) },
+    { "fpga_serial",                   VAR_UINT8 | HARDWARE_VALUE, .config.minmaxUnsigned = { 0, SERIAL_PORT_USART10 + 1 }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, serialPort) },
+    { "fbus_mux_ch1_mode",             VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FBUS_MUX_MODE }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, mode[0]) },
+    { "fbus_mux_ch2_mode",             VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FBUS_MUX_MODE }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, mode[1]) },
+    { "fbus_mux_ch3_mode",             VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FBUS_MUX_MODE }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, mode[2]) },
+    { "fbus_mux_ch4_mode",             VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FBUS_MUX_MODE }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, mode[3]) },
+    { "fbus_mux_ch5_mode",             VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FBUS_MUX_MODE }, PG_FBUS_MUX_FPGA_CONFIG, offsetof(fbusMuxFpgaConfig_t, mode[4]) },
 #endif
 
 #ifdef USE_SPORT_MASTER
@@ -1460,10 +1552,16 @@ const clivalue_t valueTable[] = {
 #endif
 
 #ifdef USE_RX_INPUT_BACKUP
-    { "rx_input_backup_provider",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_RX_INPUT_BACKUP_PROVIDER}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, provider) },
-    { "rx_input_backup_pinswap",       VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, pinSwap) },
-    { "rx_input_backup_inverted",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, inverted) },
-    { "rx_input_backup_halfduplex",    VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, halfDuplex) },
+    // Backup RX 1 (FUNCTION_RX_INPUT_BACKUP, port[0]) keeps the original names.
+    { "rx_input_backup_provider",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_RX_INPUT_BACKUP_PROVIDER}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].provider) },
+    { "rx_input_backup_pinswap",       VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].pinSwap) },
+    { "rx_input_backup_inverted",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].inverted) },
+    { "rx_input_backup_halfduplex",    VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[0].halfDuplex) },
+    // Backup RX 2 (FUNCTION_RX_INPUT_BACKUP2, port[1]).
+    { "rx_input_backup2_provider",     VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_RX_INPUT_BACKUP_PROVIDER}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[1].provider) },
+    { "rx_input_backup2_pinswap",      VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[1].pinSwap) },
+    { "rx_input_backup2_inverted",     VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[1].inverted) },
+    { "rx_input_backup2_halfduplex",   VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_RX_INPUT_BACKUP_CONFIG, offsetof(rxInputBackupConfig_t, port[1].halfDuplex) },
 #endif
 
 };

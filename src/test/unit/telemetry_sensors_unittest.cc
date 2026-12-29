@@ -73,6 +73,8 @@ void crsfRxTransmitTelemetryData(const void *data, int len)
     crsfFrames.emplace_back(bytes, bytes + len);
 }
 bool featureIsEnabled(uint32_t) { return false; }
+bool telemetryOverrideActive(void) { return false; } // telemetry/status.c
+bool gpsIsEnabled(void) { return false; }            // io/gps.c
 bool isArmingDisabled(void) { return false; }
 armingDisableFlags_e getArmingDisableFlags(void) { return armingDisableFlags_e(0); }
 uint16_t getLegacyBatteryVoltage(void) { return 120; }

@@ -1,3 +1,219 @@
+# 0.0.47
+
+Changes how the model flies and how it is trimmed. Before you update, read https://doc.wingflight.org/getting-started/upgrading-to-damped/ and save a backup; change your radio's trim setup before you fly.
+Use the 0.0.47 Configurator and Lua suites with this firmware (MSP API 22.17); older ones do not work with it. Updating resets the rate profiles, throws and GPS navigation (nav_*) settings to defaults and drops saved servo trims. Restore your backup with the 0.0.47 Configurator, which translates it; do not paste an old one into the CLI.
+Change the default flight mode to DAMPED: the stick moves the surfaces through a set throw and the gyro only damps, so trims and flaps are plain surface offsets. Rate mode is now the RATE switch, per axis if wanted (roll_rate_mode, pitch_rate_mode, yaw_rate_mode). TRADITIONAL is removed and its switch is cleared.
+Add throws (throw, per rate profile; default 41, 33, 30%): the full-stick surface travel in DAMPED and MANUAL, no longer dependent on gains or rates. Set them again if you had your own rates or F gain.
+Change the rates to Rate % (100% = 500 deg/s) and one Expo per axis shared with the throws; Shape is removed, and its adjustments are cleared.
+Change the F gain to a feedforward match of 0 to 200% used in RATE. Stored values are read as percent and those above 200 are limited to 200.
+Remove the servo trims, the Servo Trim adjustments and AUTO TRIM: the radio's own trims move the surfaces in DAMPED and MANUAL. TRIM CAPTURE takes AUTO TRIM's switch and stores the radio trim so RATE does not read it as a turn command. In flight it lasts until a restart; done disarmed, or over MSP, it is saved. A refused capture is reported with the reason.
+Add DAMPED lock (damped_lock, per PID profile, default 0 = off): a light hold on bank and nose angle that resists gusts and lets go of steady offsets. Its strength can be set in flight with adjustment 126.
+Add bidirectional (4D) throttle and reverse flight (throttle_mode = BIDIRECTIONAL, default NORMAL) for reversible motors: zero thrust at mid stick, and the gyro correction reverses with the direction of flight. It needs an ARM switch, and GPS navigation is not available with it.
+Change zero thrust for a bidirectional motor on PWM or OneShot to the middle of min_throttle and max_throttle, or esc_neutral when set, instead of min_command, in any throttle mode. DShot is not affected.
+Add gyro_authority (default 40%), the most surface travel the gyro may use in DAMPED, and iterm_stick_limit (default off), which holds the I-term while the stick is held out.
+Change the default loiter radius to 50 m (was 100 m), and fly a wider circle when the bank limit cannot hold the set one at the current speed.
+Raise the master gain limit to 300%.
+Add Bosch BMI423 gyro and accelerometer support (gyro_hardware and acc_hardware BMI423), except on F411.
+Fix ATT HOLD snapping the surfaces from one side to the other in a rotation it cannot stop; past 90 degrees it lets go and holds again once the model stops turning.
+Fix the snap and prop-hang relax overshooting when a profile switch or a settings change came during their fade, and smooth the climb rate used to detect a prop hang.
+
+# 0.0.46
+
+Use with the 0.0.46 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 to 0.0.45 ones work too. Updating resets nothing.
+Fix the Tune Advisor losing a flight that ended on another PID or rate profile: it keeps one set of statistics per PID and rate profile pair, reports the one with more data from the last flight with the gains it was measured on, and says which profiles those were (MSP2_WING_TUNE_ADVISOR axis 3).
+Change the Tune Advisor to start a fresh data set when gyro_cutoff changes, as it does for the gains and rates.
+Fix a mode range or adjustment saved with the channel on AUTO reading past the end of the RC channels; it is now ignored.
+
+# 0.0.45
+
+Use with the 0.0.45 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.43 and 0.0.44 ones work too. Updating resets the motor settings to defaults, so note the Motors tab before updating and set it up again afterwards.
+Change the Motor Off (min_command) default to 980us: some ESCs do not take 1000us as throttle off.
+Add LSM6DSK320X, ICM-40608 and IIM-42652 gyro and accelerometer support (gyro_hardware and acc_hardware LSM6DSK320X, ICM40608 and IIM42652, numbered as in Rotorflight).
+Fix the ICM-42605 running its gyro at 8 kHz, which overloaded F4 and F7 boards; it now uses the ICM-42688P rates.
+Add Goosky to the ESC telemetry protocols (esc_sensor_protocol = GOOSKY), handled as BLHeli32 since Goosky ESCs run AM32.
+Add MSP_FREQ_SENSOR_STATUS: edge counts and pin levels of the RPM sensor inputs, so their wiring can be checked by turning the prop by hand.
+Make the setup wizards' gyro check move the surfaces further (full travel at 20 degrees of tilt) and move the rudder when the nose swings.
+Fix a disarmed board under failsafe being able to enter the airborne state.
+Fix stepped adjustments being dropped after a profile switch or an MSP or CLI write, a FrSky GPS on an S.Port master port never feeding GPS data, two Blackbox logs on USB storage getting the same short name, the OpenYGE parameter cache writing past its buffer, and short MSP_SET_ESC_PARAMETERS requests being read past their end.
+Add FBUS and CRSF sniffers over MSP for developers (build options USE_FBUS_SNIFFER and USE_CRSF_SNIFFER, not in release builds).
+Run the unit tests and SITL in CI on Linux and Windows, with the 3D plane model flown closed loop and emulated ESCs.
+
+# 0.0.44
+
+Use with the 0.0.43 or 0.0.44 Configurator and Lua suites (MSP API 22.16, unchanged). Updating resets nothing.
+Make the setup wizards' gyro check easy to see: while a setup wizard (Configurator or Ethos suite) holds ANGLE on, tilting the model 30 degrees moves the roll and pitch surfaces at least half their travel, and proportionally less below that, whatever the level strength, rates, F and throttle or speed attenuation are set to. Before, the flight response was used, quartered on the ground, and the surfaces often barely moved. ANGLE from a switch is unchanged, armed or not.
+
+# 0.0.43
+
+Use with the 0.0.43 Configurator and Lua suites (MSP API 22.16, unchanged); the 0.0.42 ones work too, without servo names and F.Bus wiring detection.
+Add servo names: a short label (up to 8 characters) per servo, for reference only, set with `servo name` in the CLI or over MSP (MSP2_WING_SERVO_NAMES, MSP2_WING_SET_SERVO_NAME). They are kept in their own settings, so updating resets nothing.
+Add F.Bus wiring detection (MSP2_WING_FBUS_MASTER_TRIAL): the flight controller tries each pin swap and inversion on the F.Bus port until a device answers, and leaves the wiring found in use for the client to save.
+Add the F.Bus pin swap and inversion to MSP2_WING_FBUS_MASTER_CONFIG (payload version 2), so the Configurator and Lua suites can put F.Bus on an RX pin such as the SBUS connector. A change over MSP applies at once where the port can be reopened.
+Fix the thrust vector loop letting its I-term decay in ANGLE, failsafe, LOITER and RTH, where the main loop holds it.
+Fix a stop after a rejected ESC telemetry or receiver wiring trial putting back wiring that was never saved over the settings in use.
+Fix MSP_SET_MIXER_RULE reading a payload shorter than 15 bytes, and refresh the mixer map after a CLI mixer reset.
+Remove the unused multirotor GPS rescue controller and a GPS heading reset that had no effect. RTH and the GPS rescue failsafe still fly home through GPS navigation, and the gps_rescue_* settings are kept.
+Make SITL build on Linux, accept Rotorflight's FDM packet tail, keep its clock and loop rate steady on slow or bunching hosts, and survive a save interrupted by a kill.
+
+# 0.0.42
+
+Use the 0.0.42 Configurator and Lua suites with this firmware (MSP API 22.16); older ones do not work with it. Updating resets the servo settings, the mixer rules and the SRXL2 ESC settings to defaults, so save a backup first and set them up again afterwards. A backup made before 0.0.42 restores without its per-servo update rate, and mixer rules for servo 9 and above need recreating.
+Rework the servos into 24 servos that are each sent on PWM output N where the board has one and on channel N of a bus output (SBUS, F.Bus) when one is set up. The separate bus servo slots (S9 to S32) and bus_servo_clone_pwm are gone. Mixer outputs are S1 to S24 (1 to 24) and the motors stay at 27 to 30.
+Change the servo limits to be the same on a PWM output and on a bus: center 1000 to 2000us, signal 880 to 2159us, and Min/Max default to -600/600. Narrow-pulse (760us) servos are no longer supported.
+Change bus outputs to use the whole channel range (880 to 2159us) instead of 1000 to 2000us, so a bus servo can travel as far as a PWM servo.
+Replace the per-servo update rate with one setting, servo_pwm_rate (25 to 333Hz, default 50), for every PWM servo output. The rate is gone from the servo CLI line and the servo MSP messages; a servo line from an older dump is still accepted without it.
+Change the SRXL2 motor 2 channel to count from 1: motor 1 is channel 1 and srxl2esc_motor2_channel takes 0 (off) or 2 to 32.
+Restrict GPS navigation (LOITER, RTH and the GPS rescue failsafe) to a u-blox GPS; NMEA, FBUS and CRSF GPS no longer navigate. u-blox runs at 10Hz at 38400 baud or faster and 5Hz below, and does not navigate at 9600 baud. The RTH and LOITER switches do nothing on a GPS that can't navigate, and a new telemetry flag reports that setup on the bench.
+Fix the ready-to-arm wiggle not showing while MANUAL or PASSTHROUGH is selected.
+Fix the Tune Advisor mixing two tunes into one set of statistics when a profile switch, an adjustment or a save changes the tune during a flight.
+Fix a refused mixer config request over MSP changing part of the configuration before it was refused.
+
+# 0.0.41
+
+Use the 0.0.41 Configurator and Lua suites with this firmware (MSP API 22.15). Updating keeps your settings except the SRXL2 ESC settings (throttle rate and telemetry interval), which reset to defaults.
+Add dual-motor SRXL2 Smart ESC support: set srxl2esc_motor2_channel (SRXL2 Motor 2 Channel in the Configurator; 0 = off, 1 to 31) to the SRXL2 channel carrying motor 2, and mixer output M2 goes out on that channel. Takes effect after a reboot. New MSP messages carry the SRXL2 ESC settings for the Configurator and Lua suites.
+Ignore MOTOR pins for an SRXL2 ESC: the throttle goes over the serial port, so a setup without a MOTOR 1 pin boots and arms, and assigned motor pins stay free for other uses.
+Make an SRXL2 throttle rate set over MSP take effect: it now sets the motor PWM rate, which the ESC driver follows.
+Fix the FBUS master relay: a request the radio repeats is not sent to the device twice, a write for an App ID shared by several devices is not forwarded, a sensor silent for a second is no longer reported as current, a device with many App IDs stays reachable, and a forwarded slot set to the FC's own IDs cannot take over its telemetry or MSP replies.
+Fix ledstrip_flicker_rate = 100 dividing by zero, vary the telemetry interval jitter between boards and boots, and keep the CRSF and IBUS telemetry handlers speed-optimised.
+
+# 0.0.40
+
+Use the 0.0.40 Configurator and Lua suites with this firmware (MSP API 22.15). Updating keeps your settings.
+Measure the FBUS debug mode's poll intervals from when each frame arrives, and skip the first poll, so queued frames and the time since boot no longer skew them.
+
+# 0.0.39
+
+Use the 0.0.39 Configurator and Lua suites with this firmware (MSP API 22.15). Updating keeps your settings except motor, backup receiver and logic condition settings, which reset to defaults: check the motor protocol and throttle range, and set the backup receiver protocol again.
+Add a second backup receiver: assign a port the RX_BACKUP2 function (Receiver: Backup 2 in the Configurator) and set its protocol with rx_input_backup2_provider. Failover runs primary, then backup 1, then backup 2, and both backups may use the same protocol. Every configured backup must link before the first arm, and the radio's backup-lost alert fires when either is down. The backup status, config and wiring-detect MSP messages gain a second port (payload versions 4 and 2, and a port index).
+Default motor PWM to 50 Hz instead of 250 Hz.
+Hold the I-term at zero until the aircraft is airborne, so a plane armed nose-up on the ground no longer takes off with the elevator wound in.
+Scale roll D like pitch and yaw: a non-zero roll_d_gain or tv_roll_d_gain now gives ten times the damping it did, so divide it by 10 to keep the old feel. The default of 0 is unchanged.
+Block arming while the governor switch is on (GOVERNOR arming flag), and ease the governor down to the stick at handover instead of stepping.
+Report which way to trim roll, pitch and rudder in System Config telemetry, read from the I-term in hands-off level rate flight, for the radio's trim callouts.
+Pack the Tune Advisor reply into one CRSF frame (payload version 2); the 0.0.39 Lua suites read it.
+Add a compact MSP-over-telemetry framing (version 3) for the FrSky Lua suites, one frame fewer on most requests; older scripts keep working. Answer MSP reply chunks on FBUS data polls as well, and add debug_mode FBUS.
+Pass radio device settings (Ethos Device config, XACT and RB scripts) through to devices on the FBUS master port, forward each sensor value in its own slot so an RB's battery value reaches the radio, and repeat a slow value so Ethos does not report the sensor lost.
+Fix FBUS GPS: no fix on a 0/0 position and at least 4 satellites, ground speed ten times too low, position precision, a GPS mistaken for an RPM sensor, and stale coordinates after a timeout.
+Disengage ATTHOLD and TV hold while PASSTHROUGH or MANUAL bypasses the mixer, and hold the thrust-vector I-term in PASSTHROUGH, so leaving them no longer jumps toward a stale attitude.
+Keep the airborne state and failsafe mode through a failsafe disarm so the glide stays levelled, and keep the post-flight config write from faking a link recovery or running while armed.
+GPS navigation: take home from the first fix after arming when none was set and keep it across a quick re-arm, restart RTH and LOITER after a failsafe recovery, scale longitude for a LOITER engaged before home, dead-reckon through a GPS gap instead of freezing, and accept baro altitude from -1000 m to +10000 m so a climb past 150 m no longer pins the altitude.
+Grant the re-arm grace window only when the flight was still in progress at disarm.
+Make logic conditions match flight modes by their permanent ID and report voltage, current and GPS speed in 0.1 V, 0.1 A and 0.1 m/s as documented.
+Rebuild the mixer anti-windup map after a live rule write, and reject out-of-range mixer rules, gain curve points, fw_tpa_curve values and short payloads over MSP.
+Apply servo balance curves to SBUS and FBUS bus servos, count only PWM servos so a ninth servo pin no longer breaks blackbox logs, and log the ESC BEC temperature.
+Run the stabilized PID loop for any pid_mode other than 0, floor the attitude hold max rate at 10 deg/s, and move the arming wiggle to the elevator.
+Fix battery capacity counting above 215 A on FBUS and the ESC current offset after 71 minutes, the SBUS2 Kontronik slot's capacity and currents, and mount trim and other decidegree conversions truncating to whole degrees.
+Fix CRSF telemetry stopping with a zero link rate or ratio, MSP_MULTIPLE_MSP replies over 255 bytes, oversized MSPv2 frames, a corrupt Kontronik frame reading past memory, and servos freezing for 2 s after 71 minutes of flight.
+Reduce flash use on the 512 KB targets and keep the failsafe code out of ITCM.
+
+# 0.0.38
+
+The MSP API moves to 22.15 for the GPS feature removal. Updating keeps your settings. Use the 0.0.38 Configurator and Lua suites with this firmware.
+Add the FrSky Aegis Lite (STM32H730 firmware). A Wingflight loader replaces FrSky's ArduPilot boot loader and runs the firmware from the external flash; flash it from the Configurator. Erase chip wipes the whole external flash, config and blackbox included, so nothing of ArduPilot is left.
+Run the Aegis Lite from its crystal (its PWM outputs were 0.35% off), and read its external flash faster, lowering the CPU load from about 15% to 11%.
+Remove the GPS feature: GPS runs whenever the GPS source matches its port (NMEA or UBLOX on a GPS port, FBUS on an FBUS or S.Port master port, CRSF on a CRSF sensors port, or MSP). "feature GPS" is gone from the CLI.
+Find u-blox GPS modules set to 230400 or 460800 baud, as ArduPilot leaves them.
+Fix the board locking up when a port on UART9, USART10 or LPUART1 is used, such as the Aegis Lite's GPS on USART10.
+Add the serialdebug CLI command: every port with its pins, functions, open state and baud, details per port, a raw byte monitor and a baud scan for GPS and receivers. The Configurator reads the same data over MSP (MSP2_WING_SERIAL_STATUS).
+Report decoded FBUS/S.Port sensor readings (GPS, current, cells, ESC/RPM, XACT servos) over MSP for the Configurator's FBUS Sensors tab.
+Add fbus_master_baud_fast (CLI, default on): off runs the F.Bus master port at 115200 instead of 460800, with the frame rate capped at 150 Hz.
+
+# 0.0.37
+
+The MSP API stays at 22.14. Updating keeps your settings, except the Thrust Vector profiles, which reset to the new defaults. Use the 0.0.37 Configurator and Lua suites with this firmware.
+Make Thrust Vector always available: the THRUST_VECTOR feature is gone, and the THRUST VECTOR mode alone turns the nozzle mix on. Blackbox logs the Thrust Vector terms when a mixer rule uses a Thrust Vector input.
+Raise the default TV Hold gain (tv_hold_gain) from 25 to 45, so the hold keeps the nose up in a hang while the model torque-rolls.
+Detect FBUS or F.Port2 speed on the RX port and on the backup RX, whichever of the two is set.
+Fix motor RPM from FBUS/S.Port ESC sensors reading 100 times too low, seen with AM32 ESCs.
+Fix long MSP replies overwriting memory when a radio read adjustment ranges, mixer rules or servo setups over telemetry. Every reply the radio suites read now fits, and a reply that still doesn't is answered with an error.
+Build the RF007 V3 FBUS mux bitstream for the 26 MHz oscillator every board carries (it was built for 25 MHz).
+
+# 0.0.36
+
+The MSP API stays at 22.14. Updating keeps your settings, except the Thrust Vector profiles, which reset to the new defaults. Use the 0.0.36 Configurator and Lua suites with this firmware.
+Retune the Thrust Vector defaults for a nozzle: P 150 on every axis, I 15, F 30, error limit 25, I-term decay 0.30 s with no linear cap, and hold gain 25.
+Leave a Thrust Vector axis with no mixer rule free: it outputs nothing and builds no I, and TV Hold does not hold it. With roll free, TV Hold keeps only where the thrust points, so torque roll in a hang no longer turns the pitch/yaw correction.
+Fix Thrust Vector saves from the Configurator and the Ethos suite being rejected.
+Report the Thrust Vector loop's live gains over MSP (MSP2_WING_TV_EFFECTIVE_PID_GAINS), and log master gain, the gain curves and the Thrust Vector tune in the Blackbox header.
+Keep each servo's Rate as set when servos share a hardware timer. They still run at the lowest rate among them, but changing one no longer overwrites the others after a reboot. MSP2_WING_SERVO_TIMING reports the rate each servo runs at and which servos share a timer.
+
+# 0.0.35
+
+The MSP API stays at 22.14. Updating keeps your settings. Use the 0.0.35 Configurator and Lua suites with this firmware.
+Add the STM32F7X2M firmware for boards with an FPGA FBUS mux, such as the FrSky Vantac RF007 V3: S1, S2, S3, TAIL and ESC can each carry PWM, the FBUS master line or a bidirectional DShot bridge. The Configurator picks this build from the target config. STM32F7X2 is unchanged.
+Block arming while the FBUS mux is not ready, including when its send pin is claimed by another resource. The block holds until the next boot. An FBUS output with nothing connected no longer corrupts the replies of the other devices on the bus.
+Add the FBUS mux to MSP: MSP2_WING_FBUS_MUX_CONFIG reads the channel modes and mux state, MSP2_WING_SET_FBUS_MUX_CONFIG sets the modes, and MSP2_WING_SET_FBUS_MUX_OVERRIDE switches them at once without saving, for programming XACT servos one output at a time. Like the other setup overrides it lapses unless refreshed and blocks arming (SETUP) while held.
+Reject malformed fpga CLI subcommands instead of reading a missing word as 0.
+Default the battery and current meters to ESC on a new or reset config. Existing configs keep their meter settings.
+Keep the Blackbox logging bit in SYSTEM_STATUS set through the grace period after disarm, while the log is still being written.
+
+# 0.0.34
+
+The MSP API stays at 22.14. Updating keeps your settings; the new saved servo trims start at 0. Use the 0.0.34 Configurator and Lua suites with this firmware.
+Keep servo trims apart from the servo center. Stepped Servo Trim adjustments and AUTO TRIM now write a saved per-servo trim, added at the output, instead of rewriting the center, so the center and the min/max end stops set on the bench stay put. Saved and pot trim together are limited to 20% of the servo's scale, and the output stays inside min/max. Trims that older firmware wrote into a center stay there.
+Make a stepped servo trim give exactly one step per press of its switch. Holding the switch repeats after half a second, and only the first step of a press beeps. The stepped value no longer re-baselines on every save.
+Trim bus (SBUS/F.Bus) servos too. A bus channel cloned from its PWM servo carries that servo's trim.
+Add the saved servo trims to MSP and the CLI: MSP_SERVO_TRIM appends them after the live trims, MSP2_WING_SET_SERVO_TRIM sets one, and `servo trim` lists them (`servo trim <servo> <us>` sets one). diff and dump include them.
+
+# 0.0.33
+
+Change the MSP API to 22.14. Updating keeps your settings. Use the 0.0.33 Configurator and Lua suites with this firmware.
+Add timed bench overrides for setup tools: forced flight modes, a servo probe for finding end stops without widening the stored limits, and timeouts on servo and mixer overrides. They live in RAM only and lapse when the setup tool stops refreshing them, so a dropped link, a later save or an accelerometer calibration can no longer store temporary setup state. While one is active, arming is blocked and telemetry shows SETUP.
+Name the raw-stick mode PASSTHROUGH again and GYRO OFF MANUAL, in mode names and CRSF flight-mode text. Switch assignments are unchanged. The OVERRIDE arming-disabled reason is now named SETUP.
+Fix PASSTHROUGH and MANUAL overriding the bench mixer overrides: while disarmed, an axis held by a setup tool now keeps its override, so the Configurator wizard's direction check moves the surfaces with either switch on. Armed behaviour is unchanged.
+
+# 0.0.32
+
+The MSP API stays at 22.13. Updating resets every PID profile, thrust-vector profile and rate profile to defaults (their defaults changed), so note your tune and rates before flashing and re-enter them afterwards. Use the 0.0.32 Configurator and Lua suites with this firmware.
+Lower the default gains on every axis, in the PID and thrust-vector profiles: roll and pitch P 105, I 45; yaw P 190, I 45; F 65 (was 75). The 0.0.31 defaults were flown at about 80% master gain, and with F 75 the aircraft outran the stick and the surfaces ran to their ends before full stick.
+Lower the default pitch rate from 250 to 200 deg/s and yaw from 350 to 150 deg/s, rates the airframe can actually reach. Roll stays at 250 deg/s.
+Add Tune Advisor statistics: in plain rate flight the FC measures how the model follows the sticks on each axis (feed-forward match, full-stick saturation, bounce-back after a stick release), so the Lua suites' Tune Advisor page can suggest changes. Statistics build up across flights and clear when the tune changes.
+
+# 0.0.31
+
+The MSP API stays at 22.13. Updating resets every PID profile and thrust-vector profile, the snap relax settings and the GPS nav settings to defaults (their defaults changed), so note your tune before flashing and re-enter it afterwards. Use the 0.0.31 Configurator and Lua suites with this firmware.
+Raise the default P and I gains on every axis, in the PID and thrust-vector profiles: roll and pitch P 150, I 75; yaw P 310, I 75. Blackbox logs showed the old defaults (P 50, I 16) barely moved the surfaces.
+Scale yaw P and I the same as roll and pitch. Per unit they were 10x (P) and 2.5x (I) stronger before.
+Limit master gain to 0-200% (was 25-1000%), in the profiles and the adjustment functions. At 0% the stabilizer stops correcting on that axis but the sticks still move the surfaces, so a gain pot can turn it off. Saved values above 200% are pulled to 200%.
+Let a gain or trim pot reach the ends of its adjustment range: a continuous adjustment now follows the channel up to 25 us past its range, so a radio's full travel (about 988-2012 us) reaches both ends instead of stopping short.
+Add Prop-Hang Relax: in a prop hang (nose near vertical with little vertical speed, for 0.5 s) roll I is held back so the prop torque can roll the airframe. On by default; set per profile with prop_hang_strength (0 = off), prop_hang_angle and prop_hang_fade. MSP_PID_PROFILE carries the settings at its end; blackbox logs a prop_hang header and a PROP_HANG debug mode.
+Relax opposing yaw feedback in a snap too, not only roll and pitch.
+Raise the default snap relax hold from 150 to 350 ms, so stability comes back more gently at the end of a pop top or pinwheel.
+Soften GPS nav turns onto track: default nav_bearing_kp 120 (was 200), and nav_throttle 65% (was 60%).
+Fix XACT servo writes using a stale or incomplete parameter cache after a rescan.
+
+# 0.0.30
+
+Change the MSP API to 22.13. Updating resets every PID profile and thrust-vector profile to defaults (the default F and B changed), so note your tune before flashing and re-enter it afterwards. Use the 0.0.30 Configurator and Lua suites with this firmware.
+Add Snap Relax: when roll, pitch and yaw are slammed in together (a pop top, pinwheel or snap), roll and pitch feedback stops fighting the rotation, then fades back in as the sticks come out. Set per profile with snap_relax_strength (default 100, 0 = off), snap_relax_threshold, snap_relax_window and snap_relax_hold. Blackbox logs a snap_relax header and a SNAP_RELAX debug mode.
+Change the default F to 75 and B to 35 on every axis, in the PID and thrust-vector profiles, to cut bounce-back at the end of rolls and loops.
+Rename MANUAL to GYRO OFF and PASSTHROUGH to SETUP. Set surface throws in SETUP, where full stick gives full configured travel. Mode IDs and switch assignments are unchanged.
+Give GYRO OFF at least 30% surface travel at full stick whatever the rates, and stop the I-term building up while GYRO OFF or SETUP drives the surfaces, which bumped the aircraft on switching back.
+Ramp ANGLE in from the current attitude instead of stepping the rate command when it engages far from level, and cap its rate at the rate profile's full-stick rate. Add angle_level_damping (default 25%) so leveling settles with less overshoot.
+Scale F and B with throttle (TPA) and GPS speed (SPA) attenuation as well as P and D, and floor the combined attenuation at 25%. GYRO OFF is not attenuated.
+Remove the AUTO HOVER, HORIZON, PARALYZE, STICK COMMANDS DISABLE, ALTHOLD and CALIB modes and their settings. Their IDs stay reserved, so no other mode moves.
+Keep servo min/max as set and limit the travel against the center only at the output, so moving the center back gives the travel back. The CLI servo command warns when the center limits it.
+Fix MSP over telemetry losing every reply after a request arrived while a long reply was still being sent.
+
+# 0.0.29
+
+Change the MSP API to 22.10. Updating resets every PID profile and thrust-vector profile to defaults (the stored I-term decay and relax values changed meaning), so note your tune before flashing and re-enter it afterwards. Use the 0.0.29 Configurator and Lua suites with this firmware.
+Add GPS speed attenuation (SPA) beside TPA: P and D scale with GPS speed, multiplied with the throttle-based TPA, so a tune that is right at cruise does not oscillate in a fast dive with the throttle closed. Set per profile with fw_spa_gain, fw_spa_curve (a slot of the shared gain-curve pool) and fw_spa_speed_max, on GPS builds. After a fix loss it holds the last scale for 3 s, then eases back to 100%. Blackbox logs an fw_spa header and a GAIN_ATTEN debug mode.
+Change I-term decay time (iterm_decay_time, tv_iterm_decay_time) to 0.01 s steps from 0.01 to 1.00 s (default 0.60 s), set per axis (roll, pitch, yaw). 0 no longer turns decay off. Adjustment functions 114-116 (main) and 117-119 (thrust vector).
+Make I-term relax always on for roll, pitch and yaw in both loops, and replace the relax cutoff in Hz with a per-axis 1-10 score, iterm_relax / tv_iterm_relax (default 5, higher = less bounce-back). iterm_relax_type and tv_iterm_relax_type are removed, and iterm_relax_level is now sent over MSP. Adjustment functions 120-122 (main) and 123-125 (thrust vector).
+Blackbox headers follow: iterm_decay is roll,pitch,yaw,limit, iterm_relax_level replaces iterm_relax_type, and iterm_relax replaces iterm_relax_cutoff.
+Add per-axis gain curves to the thrust-vector loop (tv_gain_curve), and give the main loop's gain_curve a CLI entry.
+Set a minimum F gain of 50 on roll, pitch and yaw, since MANUAL moves the surfaces by the F-term alone and F = 0 left no surface movement. Saved profiles below 50 are raised on load.
+Stop the yaw mixer rate capping rudder travel while AUTOHOVER is holding, so the hover yaw correction can use full rudder travel. Other modes are unchanged.
+Keep LOITER and RTH flying through GPS fix dropouts of up to 5 s by dead-reckoning from the last good fix, then ease the bank back to level. One satellite under nav_min_sats is accepted while the estimate is fresh, engaging during a dropout no longer needs the switch cycled, and RTH with no recorded home no longer steers toward 0,0. Nav holds level pitch instead of full nose-up when there is no altitude estimate.
+Fuse the accelerometer into altitude and vario, so vario tracks without lag and altitude coasts through short measurement dropouts (position_fusion_baro_tc, position_fusion_gps_tc). Boards without a baro now use GPS altitude; before, they had none.
+Change the nav_min_sats default from 8 to 6 and position_gps_min_sats from 12 to 6 for new and reset configs. Saved configs keep their values.
+Fix MSP_COPY_PROFILE not reloading the active rate profile after copying onto it, or switching it when the target index matched the active PID profile.
+Block XACT servo scans and parameter writes while armed, and fix XACT saves of about 6 or more changed fields losing their flash save.
+Stop a GPS port with no module answering from reinitialising the UART endlessly (retry every 30 s after 10 failed cycles), and harden the F7/H7/G4 UART reconfigure path against the in-flight freezes seen in Betaflight.
+Rename 21 debug modes that no longer log anything to UNUSED_<slot>, without renumbering.
+
 # 0.0.28
 
 Add two packed status telemetry sensors over CRSF and S.Port/FPort/FPort2: SYSTEM_STATUS (120) with armed/airborne state, main and backup RX link, failsafe phase, GPS fix and health, LOITER/RTH blocked, battery state, control saturation, gyro overflow, autotrim and Blackbox state; and SYSTEM_CONFIG (121) with the PID/rates/battery/TV profile numbers, unsaved settings, reboot required and sensors present. The 0.0.28 Lua suites read their FC status from them. This is a hard cut: the arming flags (90), PID/rates/battery/LED profile (95-98), TV profile (118) and GPS fix type (119) sensors are removed, and FLIGHT_MODE (89) no longer carries the GPS-unavailable bit 15 (now NAV_BLOCKED in SYSTEM_STATUS). Jeti EX Bus is unchanged. Use the 0.0.28 Configurator and Lua suites with this firmware.

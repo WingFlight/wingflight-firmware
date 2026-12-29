@@ -51,6 +51,7 @@
 #include "drivers/rx_input_backup.h"
 #include "drivers/sbus_output.h"
 #include "drivers/fbus_master.h"
+#include "drivers/fbus_mux_fpga.h"
 
 #include "fc/rc_rates.h"
 #include "fc/rc.h"
@@ -59,6 +60,7 @@
 #include "fc/runtime_config.h"
 #include "fc/stats.h"
 
+#include "flight/airborne.h"
 #include "flight/failsafe.h"
 #include "flight/gps_rescue.h"
 #include "flight/gps_nav.h"
@@ -69,18 +71,21 @@
 #endif
 
 #include "flight/pid.h"
+#include "flight/reverse_flight.h"
 #include "flight/tv_hold.h"
 #include "flight/tv_pid.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/motors.h"
 #include "flight/pid.h"
 #include "flight/trainer.h"
-#include "flight/autohover.h"
 #include "flight/atthold.h"
-#include "flight/autotrim.h"
+#include "flight/damped_lock.h"
+#include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
+#include "flight/tune_advisor.h"
 
 #include "io/beeper.h"
 #include "io/gps.h"
@@ -199,16 +204,24 @@ static bool airborneRearmGraceActive(timeUs_t currentTimeUs)
     return true;
 }
 
+bool isRearmGraceActive(void)
+{
+    return airborneRearmGraceActive(micros());
+}
+
 static void updateAirborneRearmEligibility(timeUs_t currentTimeUs, bool inFlightLatched)
 {
     if (!ARMING_FLAG(ARMED)) {
         return;
     }
 
+    // Track the in-flight latch rather than set-once: when the governor-off heuristic
+    // below declares the flight over, the grace must not be granted at the following
+    // disarm, or the throttle, attitude and governor-switch arming checks are skipped
+    // for a re-arm on the ground.
     const timeDelta_t armedTimeUs = cmpTimeUs(currentTimeUs, armStartedAtUs);
-    if (inFlightLatched && armedTimeUs >= (timeDelta_t)armingConfig()->rearm_min_armed_seconds * 1000000) {
-        airborneRearmEligible = true;
-    }
+    airborneRearmEligible = inFlightLatched &&
+        armedTimeUs >= (timeDelta_t)armingConfig()->rearm_min_armed_seconds * 1000000;
 }
 
 static void updateAirborneRearmOnArm(timeUs_t currentTimeUs)
@@ -248,10 +261,8 @@ static bool accNeedsCalibration(void)
 
         // Check for any configured modes that use the ACC
         if (isModeActivationConditionPresent(BOXANGLE) ||
-            isModeActivationConditionPresent(BOXHORIZON) ||
             isModeActivationConditionPresent(BOXTRAINER) ||
-            isModeActivationConditionPresent(BOXGPSRESCUE) ||
-            isModeActivationConditionPresent(BOXCALIB)) {
+            isModeActivationConditionPresent(BOXGPSRESCUE)) {
             return true;
         }
 
@@ -321,6 +332,18 @@ void updateArmingStatus(void)
             unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
         }
 
+        // An engaged governor switch takes the motor to idle (or the RPM_RANGE
+        // minimum) the moment the model arms, whatever the stick says. Its
+        // switch is the motor interlock, so require it off to arm, like the
+        // throttle check above.
+        if (governorConfig()->governor_mode != GOVERNOR_MODE_OFF &&
+            isModeActivationConditionPresent(BOXGOVERNOR) &&
+            IS_RC_MODE_ACTIVE(BOXGOVERNOR) && !allowAirborneRearm) {
+            setArmingDisabled(ARMING_DISABLED_GOVERNOR);
+        } else {
+            unsetArmingDisabled(ARMING_DISABLED_GOVERNOR);
+        }
+
         if (!isAttitudeEstimateReady() && !allowAirborneRearm) {
             setArmingDisabled(ARMING_DISABLED_ANGLE);
         } else {
@@ -376,19 +399,21 @@ void updateArmingStatus(void)
 #endif
 
 #ifdef USE_RX_INPUT_BACKUP
-        // A configured backup RX must prove itself linked before the first arm of this
-        // power cycle - same "don't trust it until it's shown you a signal" reasoning as
-        // the GPS-rescue fix check above, and the same exception once WAS_EVER_ARMED: a
-        // backup that blips stale between flights (satellite hiccup, momentary
-        // interference) must not lock out rearming for the rest of the session, only the
-        // very first arm while the backup's health is still completely unknown. Held off
+        // Every configured backup RX must prove itself linked before the first arm of
+        // this power cycle - same "don't trust it until it's shown you a signal"
+        // reasoning as the GPS-rescue fix check above, and the same exception once
+        // WAS_EVER_ARMED: a backup that blips stale between flights (satellite hiccup,
+        // momentary interference) must not lock out rearming for the rest of the
+        // session, only the very first arm while the backup's health is still
+        // completely unknown. With two backups both have to link: a dead second
+        // backup is just as much a wiring fault as a dead first one. Held off
         // until the shared boot arming-grace window (armingConfig()->power_on_arming_grace_time,
         // handled above) has elapsed, so slow-binding backup protocols (SRXL2/EXBUS-style
         // handshakes) get the same settle time real receivers need - see
         // the settleMs discussion at https://doc.wingflight.org/contributing/tech/rx-wiring-autodetect/ for typical link-up
         // timing per protocol.
         if (rxInputBackupIsEnabled() && !(getArmingDisableFlags() & ARMING_DISABLED_BOOT_GRACE_TIME)) {
-            if (rxInputBackupIsActive() || ARMING_FLAG(WAS_EVER_ARMED)) {
+            if (rxInputBackupAllLinked() || ARMING_FLAG(WAS_EVER_ARMED)) {
                 unsetArmingDisabled(ARMING_DISABLED_RX_INPUT_BACKUP);
             } else {
                 setArmingDisabled(ARMING_DISABLED_RX_INPUT_BACKUP);
@@ -406,10 +431,6 @@ void updateArmingStatus(void)
         }
 #endif
 
-        if (IS_RC_MODE_ACTIVE(BOXPARALYZE)) {
-            setArmingDisabled(ARMING_DISABLED_PARALYZE);
-        }
-
 #ifdef USE_ACC
         if (accNeedsCalibration()) {
             setArmingDisabled(ARMING_DISABLED_ACC_CALIBRATION);
@@ -422,7 +443,43 @@ void updateArmingStatus(void)
             setArmingDisabled(ARMING_DISABLED_MOTOR_PROTOCOL);
         }
 
-        if (isServoOverrideActive() || isMixerOverrideActive()) {
+        // Bidirectional (4D) throttle can't be armed with the sticks (fc/rc_controls.c), so
+        // it needs an ARM switch, whether or not stick arming is enabled: without one there
+        // is no way to arm and nothing else would say why. Arming itself still requires the
+        // throttle in the deadband at mid stick (isThrottleOff(), ARMING_DISABLED_THROTTLE).
+        if (isThrottleBidirectional() && !isModeActivationConditionPresent(BOXARM)) {
+            setArmingDisabled(ARMING_DISABLED_NO_ARM_SWITCH);
+        } else {
+            unsetArmingDisabled(ARMING_DISABLED_NO_ARM_SWITCH);
+        }
+
+        // Bidirectional (4D) throttle sends reverse as negative motor commands, which a motor
+        // in unidirectional mode turns into a stopped motor. Refuse to arm until every motor
+        // is set to bidirectional. Sticky like the other MOTOR_PROTOCOL causes: the Motors tab
+        // reboots after saving anyway.
+        if (isThrottleBidirectional()) {
+            for (int i = 0; i < getMotorCount(); i++) {
+                if (motorConfig()->dev.motorControlMode[i] != MOTOR_CONTROL_BIDIR) {
+                    setArmingDisabled(ARMING_DISABLED_MOTOR_PROTOCOL);
+                }
+            }
+        }
+
+#ifdef USE_FBUS_MUX_FPGA
+        // Polled first: ending a lapsed override sends the saved modes, which the
+        // readiness check below must see
+        const bool muxOverrideActive = fbusMuxFpgaIsOverrideActive();
+        // Outputs behind the FPGA are unusable or not in the configured mode
+        if (fbusMuxFpgaIsEnabled() && !fbusMuxFpgaIsReady()) {
+            setArmingDisabled(ARMING_DISABLED_MOTOR_PROTOCOL);
+        }
+#endif
+
+        bool overrideActive = isServoOverrideActive() || isMixerOverrideActive() || isModeOverrideActive();
+#ifdef USE_FBUS_MUX_FPGA
+        overrideActive |= muxOverrideActive;
+#endif
+        if (overrideActive) {
             setArmingDisabled(ARMING_DISABLED_OVERRIDE);
         } else {
             unsetArmingDisabled(ARMING_DISABLED_OVERRIDE);
@@ -574,6 +631,8 @@ void tryArm(void)
 #endif
 
         ENABLE_ARMING_FLAG(ARMED);
+        // Read before updateAirborneRearmOnArm() clears the window.
+        const bool inFlightRearm = airborneRearmGraceActive(currentTimeUs);
         updateAirborneRearmOnArm(currentTimeUs);
 
         armingDelayed = ARMING_NOT_DELAYED;
@@ -595,10 +654,14 @@ void tryArm(void)
         lastArmingDisabledReason = 0;
 
 #ifdef USE_GPS
-        GPS_reset_home_position();
+        // An in-flight re-arm inside rearm_grace_seconds keeps the home it took off from;
+        // re-capturing here would move home to wherever the aircraft is now.
+        if (!(inFlightRearm && STATE(GPS_FIX_HOME))) {
+            GPS_reset_home_position();
+        }
 
         //beep to indicate arming
-        if (featureIsEnabled(FEATURE_GPS)) {
+        if (gpsIsEnabled()) {
             if (STATE(GPS_FIX) && gpsSol.numSat >= 5) {
                 beeper(BEEPER_ARMING_GPS_FIX);
             } else {
@@ -656,7 +719,10 @@ void processRxModes(timeUs_t currentTimeUs)
 #ifdef USE_TELEMETRY
     static bool sharedPortTelemetryEnabled = false;
 #endif
-    const bool throttleOff = isThrottleOff();
+    // With bidirectional (4D) throttle the stick passes through the deadband on every
+    // reversal, and the motor rests there in flight. Once airborne that is flying, not idling:
+    // no auto-disarm and no armed beeps.
+    const bool throttleOff = isThrottleOff() && !(isThrottleBidirectional() && isAirborne());
 
     // When armed and motors aren't spinning, do beeps and then disarm
     // board after delay so users without buzzer won't lose fingers.
@@ -671,7 +737,7 @@ void processRxModes(timeUs_t currentTimeUs)
     ) {
         if (isUsingSticksForArming()) {
             if (throttleOff) {
-                if ((autoDisarmDelayUs > 0) && (currentTimeUs > disarmAt)) {
+                if ((autoDisarmDelayUs > 0) && (cmpTimeUs(currentTimeUs, disarmAt) > 0)) {
                     // auto-disarm configured and delay is over
                     disarm(DISARM_REASON_THROTTLE_TIMEOUT);
                     armedBeeperOn = false;
@@ -703,9 +769,7 @@ void processRxModes(timeUs_t currentTimeUs)
         disarmAt = currentTimeUs + autoDisarmDelayUs;  // extend auto-disarm timer
     }
 
-    if (!(IS_RC_MODE_ACTIVE(BOXPARALYZE) && !ARMING_FLAG(ARMED))) {
-        processRcStickPositions();
-    }
+    processRcStickPositions();
 
     updateActivatedModes();
 
@@ -721,39 +785,29 @@ void processRxModes(timeUs_t currentTimeUs)
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
 
-    if (IS_RC_MODE_ACTIVE(BOXTRADITIONAL)) {
-        ENABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    } else {
-        DISABLE_FLIGHT_MODE(TRADITIONAL_MODE);
-    }
+    // DAMPED or RATE (baseModeUpdate()) is decided in RX_STATE_UPDATE, after updateRcCommands()
+    // (fc/tasks.c)
 
 #ifdef USE_SERVOS
-    if (IS_RC_MODE_ACTIVE(BOXAUTOTRIM)) {
-        ENABLE_FLIGHT_MODE(AUTOTRIM_MODE);
+    if (IS_RC_MODE_ACTIVE(BOXTRIMCAPTURE)) {
+        ENABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
     } else {
-        DISABLE_FLIGHT_MODE(AUTOTRIM_MODE);
+        DISABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
     }
 #endif // USE_SERVOS
 
-    if (!cliMode &&
-        !(IS_RC_MODE_ACTIVE(BOXPARALYZE) && !ARMING_FLAG(ARMED)))
-    {
+    if (!cliMode) {
         processRcAdjustments();
     }
 
     if (sensors(SENSOR_ACC)) {
 #ifdef USE_GPS_RESCUE
-        // GPS_RESCUE_MODE / gps_rescue.c is a multirotor/heli hover-throttle-learning descent
-        // algorithm: it learns a "hover throttle" from tilt vs. throttle and manages a vertical
-        // descent velocity, neither of which is meaningful -- or safe -- on a fixed-wing
-        // airframe. Nothing wires GPS_RESCUE_MODE on any more: BOXRTH drives the fixed-wing-native
-        // RTH_MODE / navRthStart() path (below, USE_GPS_NAV block), and a failsafe_procedure of
-        // FAILSAFE_PROCEDURE_GPS_RESCUE is handled entirely inside failsafe.c via that same
-        // RTH_MODE path. BOXGPSRESCUE, formerly a redundant switch alias for BOXRTH, has been
-        // retired (fc/rc_modes.h). Keep GPS_RESCUE_MODE explicitly, unconditionally cleared here
-        // (rather than just deleting this block) so updateGPSRescueState() -- still compiled in,
-        // still called every GPS fix -- stays a guaranteed no-op even if something else ever sets
-        // the flag by mistake.
+        // GPS_RESCUE_MODE is never used on a wing: BOXRTH drives the fixed-wing RTH_MODE /
+        // navRthStart() path (below, USE_GPS_NAV block), and a failsafe_procedure of
+        // FAILSAFE_PROCEDURE_GPS_RESCUE is handled inside failsafe.c via that same RTH_MODE path.
+        // The multirotor rescue controller it used to drive has been removed. The flag (and its
+        // bit) stays for telemetry and Blackbox compatibility, so keep it cleared here in case
+        // anything ever sets it by mistake.
         DISABLE_FLIGHT_MODE(GPS_RESCUE_MODE);
 #endif
 
@@ -762,8 +816,19 @@ void processRxModes(timeUs_t currentTimeUs)
             static bool wasRthActive = false;
             static bool wasLoiterActive = false;
 
-            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXRTH)) {
-                if (!wasRthActive) {
+            // Start nav on the switch's off->on edge, and also whenever the mode is
+            // on but nav is not running: failsafe recovery calls navStop() while the
+            // switch is still held, and nothing else would restart it.
+            //
+            // Not on a GPS that can't navigate (gpsProviderSupportsNav()): nav would never get
+            // a position, but the mode flag alone makes the mixer fly nav_throttle, so the
+            // switch would take the throttle away and steer nowhere. The pilot keeps control.
+            // Nor with bidirectional (4D) throttle: an indoor airframe, and nav_throttle has
+            // no meaning for a motor that reverses.
+            const bool navAllowed = gpsProviderSupportsNav() && !isThrottleBidirectional();
+
+            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXRTH) && navAllowed) {
+                if (!wasRthActive || !navIsActive()) {
                     navRthStart();
                 }
                 ENABLE_FLIGHT_MODE(RTH_MODE);
@@ -787,8 +852,8 @@ void processRxModes(timeUs_t currentTimeUs)
                 wasRthActive = false;
             }
 
-            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXLOITER) && !FLIGHT_MODE(RTH_MODE)) {
-                if (!wasLoiterActive) {
+            if (ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXLOITER) && !FLIGHT_MODE(RTH_MODE) && navAllowed) {
+                if (!wasLoiterActive || !navIsActive()) {
                     navLoiterStart();
                 }
                 ENABLE_FLIGHT_MODE(LOITER_MODE);
@@ -804,48 +869,26 @@ void processRxModes(timeUs_t currentTimeUs)
         }
 #endif
 
-        if (IS_RC_MODE_ACTIVE(BOXAUTOHOVER)) {
+        if (IS_RC_MODE_ACTIVE(BOXATTHOLD)) {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
-            DISABLE_FLIGHT_MODE(HORIZON_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
-            ENABLE_FLIGHT_MODE(AUTOHOVER_MODE);
-        }
-        else if (IS_RC_MODE_ACTIVE(BOXATTHOLD)) {
-            DISABLE_FLIGHT_MODE(ANGLE_MODE);
-            DISABLE_FLIGHT_MODE(HORIZON_MODE);
-            DISABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(AUTOHOVER_MODE);
             ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
         }
         else if (IS_RC_MODE_ACTIVE(BOXANGLE)) {
             ENABLE_FLIGHT_MODE(ANGLE_MODE);
-            DISABLE_FLIGHT_MODE(HORIZON_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(AUTOHOVER_MODE);
-            DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
-        }
-        else if (IS_RC_MODE_ACTIVE(BOXHORIZON)) {
-            DISABLE_FLIGHT_MODE(ANGLE_MODE);
-            ENABLE_FLIGHT_MODE(HORIZON_MODE);
-            DISABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(AUTOHOVER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         }
 #ifdef USE_ACRO_TRAINER
         else if (IS_RC_MODE_ACTIVE(BOXTRAINER)) {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
-            DISABLE_FLIGHT_MODE(HORIZON_MODE);
             ENABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(AUTOHOVER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         }
 #endif
         else {
             DISABLE_FLIGHT_MODE(ANGLE_MODE);
-            DISABLE_FLIGHT_MODE(HORIZON_MODE);
             DISABLE_FLIGHT_MODE(TRAINER_MODE);
-            DISABLE_FLIGHT_MODE(AUTOHOVER_MODE);
             DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         }
     }
@@ -884,7 +927,7 @@ void processRxModes(timeUs_t currentTimeUs)
                 if (governorActive || getThrottle() > 0.35f || altitudeGain) {
                     inFlightLatched = true;
                 }
-            } else if (governorUsedThisFlight && !governorActive &&
+            } else if (governorUsedThisFlight && !governorActive && !isModeSwitchMissing(BOXGOVERNOR) &&
                        getThrottle() < (governorConfig()->governor_handover / 100.0f)) {
                 // The governor switch was relied on this flight and has just been switched off
                 // with throttle back at idle -- read as the pilot signalling "landed and done", not
@@ -909,22 +952,22 @@ void processRxModes(timeUs_t currentTimeUs)
     acroTrainerSetState(FLIGHT_MODE(TRAINER_MODE));
 #endif // USE_ACRO_TRAINER
 #ifdef USE_ACC
-    // GPS rescue/failsafe/RTH/loiter take priority over AUTOHOVER/ATTHOLD for the actual setpoint
-    // (see pidApplySetpoint's angleModeApply branch in pid.c), but AUTOHOVER_MODE/ATTHOLD_MODE's
+    // GPS rescue/failsafe/RTH/loiter take priority over ATTHOLD for the actual setpoint
+    // (see pidApplySetpoint's angleModeApply branch in pid.c), but ATTHOLD_MODE's
     // flightModeFlags bit stays set the whole time it's preempted -- the box-selection chain above
     // only clears it when a different BOX switch position is chosen, not when a safety mode merely
-    // takes priority. Left unguarded, autoHoverSetState/attHoldSetState would see the mode as
+    // takes priority. Left unguarded, attHoldSetState would see the mode as
     // continuously active and never re-capture a fresh target, so once the safety mode clears and
-    // priority falls back to the hold, it resumes whatever heading/roll/attitude target (and, for
-    // AUTOHOVER, throttle assist ramp -- see autoHoverThrottleBoost) was captured before the
+    // priority falls back to the hold, it resumes whatever attitude target was captured before the
     // preemption instead of the aircraft's current attitude. Mirrors pid.c's own priority mask.
+    // PASSTHROUGH and MANUAL bypass the hold's output the same way: the surfaces follow the
+    // sticks, the attitude drifts, and the frozen target goes stale. Disengage while bypassed so
+    // the release re-captures the current attitude instead of slewing back at max_rate.
     const bool safetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
-    autoHoverSetState(FLIGHT_MODE(AUTOHOVER_MODE) && !safetyLevelingActive);
-    attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive);
+    attHoldSetState(FLIGHT_MODE(ATTHOLD_MODE) && !safetyLevelingActive && !mixerStabilizationBypassed());
+    // Mode changes fade the lock in pid.c. A bypass clears it immediately.
+    dampedLockSetState(!mixerStabilizationBypassed());
 #endif // USE_ACC
-#ifdef USE_SERVOS
-    autoTrimUpdate();
-#endif // USE_SERVOS
 
     if (!IS_RC_MODE_ACTIVE(BOXPREARM) && ARMING_FLAG(WAS_ARMED_WITH_PREARM)) {
         DISABLE_ARMING_FLAG(WAS_ARMED_WITH_PREARM);
@@ -955,10 +998,6 @@ void processRxModes(timeUs_t currentTimeUs)
 void subTaskTelemetryPollSensors(timeUs_t currentTimeUs)
 {
     static timeUs_t lastGyroTempTimeUs = 0;
-
-#if defined(USE_SPORT_MASTER) && !defined(USE_FBUS_MASTER)
-    fbusSensorUpdate(currentTimeUs);
-#endif
 
     if (cmpTimeUs(currentTimeUs, lastGyroTempTimeUs) >= GYRO_TEMP_READ_DELAY_US) {
         // Read out gyro temperature if used for telemmetry
@@ -995,33 +1034,44 @@ static void subTaskPidController(timeUs_t currentTimeUs)
         previousUpdateTime = startTime;
     }
 
+    // Reverse flight (4D): motor direction, thrust and speed estimates and the factors both
+    // PID loops and MANUAL apply this cycle. Zero thrust in failsafe. A no-op with normal throttle.
+    reverseFlightSetMotion(rMat[2][0], getVario(), hasEstimatedAltitude());
+    reverseFlightUpdate(failsafeIsActive() ? 0.0f : getThrottleSigned(),
+                        ARMING_FLAG(ARMED), isAirborne(), pidGetDT());
+
     pidController(currentPidProfile, currentTimeUs);
 
     // Independent Thrust Vector loop -- must run after pidController() above so
     // it can reuse this tick's final main-loop setpoint via pidGetSetpoint().
-    // BOXTHRUSTVECTOR gates the mix live in flight, on top of the feature
-    // being enabled at all; reset (rather than just skip) while switched off
-    // so I-term doesn't silently wind up unseen and bump the output on
+    // BOXTHRUSTVECTOR gates the mix live in flight; reset (rather than just skip)
+    // while switched off so I-term doesn't silently wind up unseen and bump the output on
     // re-engage -- it ramps back up from zero instead. Also reset on gyro
     // overflow, mirroring pidController()'s own pidReset() above -- the TV
     // loop reads gyro.gyroADCf directly and must not keep integrating on
     // corrupted samples while the main axes have already zeroed out.
-    if (featureIsEnabled(FEATURE_THRUST_VECTOR)) {
-        if (IS_RC_MODE_ACTIVE(BOXTHRUSTVECTOR) && !gyroOverflowDetected()) {
-            // BOXTVHOLD: independent attitude/heading hold for this loop only, decoupled
-            // from the main loop's ANGLE/AUTOHOVER/ATTHOLD chain -- see flight/tv_hold.c.
-            // Not engaged while a safety mode has priority (tvPidApplyAxis skips the hold
-            // then -- same mask as attHoldSetState's below/above): leaving it "engaged" but
-            // unapplied would let the target go stale, and the nozzle would head back to the
-            // pre-safety-mode attitude once the safety mode cleared instead of re-capturing.
-            const bool tvSafetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
-            tvHoldSetState(IS_RC_MODE_ACTIVE(BOXTVHOLD) && !tvSafetyLevelingActive);
-            tvPidController(currentTimeUs);
-        } else {
-            tvHoldSetState(false);
-            tvPidReset();
-        }
+    if (IS_RC_MODE_ACTIVE(BOXTHRUSTVECTOR) && !gyroOverflowDetected()) {
+        // BOXTVHOLD: independent attitude/heading hold for this loop only, decoupled
+        // from the main loop's ANGLE/ATTHOLD chain -- see flight/tv_hold.c.
+        // Not engaged while a safety mode has priority (tvPidApplyAxis skips the hold
+        // then -- same mask as attHoldSetState's below/above): leaving it "engaged" but
+        // unapplied would let the target go stale, and the nozzle would head back to the
+        // pre-safety-mode attitude once the safety mode cleared instead of re-capturing.
+        // PASSTHROUGH zeroes the TV mixer inputs, and with bidirectional (4D) throttle MANUAL
+        // drives them from the sticks (same condition as tv_pid.c's I hold), so the nozzle is
+        // not following the hold: disengage so the release re-captures.
+        const bool tvSafetyLevelingActive = FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE);
+        const bool tvBypassed = mixerVectorBypassed();
+        tvHoldSetState(IS_RC_MODE_ACTIVE(BOXTVHOLD) && !tvSafetyLevelingActive && !tvBypassed);
+        tvPidController(currentTimeUs);
+    } else {
+        tvHoldSetState(false);
+        tvPidReset();
     }
+
+#ifdef USE_TUNE_ADVISOR
+    tuneAdvisorUpdate(pidGetDT());
+#endif
 }
 
 static void subTaskMixerUpdate(timeUs_t currentTimeUs)
@@ -1031,9 +1081,16 @@ static void subTaskMixerUpdate(timeUs_t currentTimeUs)
 
 static void subTaskMotorsServosUpdate(timeUs_t currentTimeUs)
 {
-    UNUSED(currentTimeUs);
+    // Latch once the boot grace has passed. timeUs_t is 32 bits, so a plain
+    // currentTimeUs > MOTORS_GRACE_TIME_US goes false again for 2 s every time
+    // micros() wraps (71.6 min), freezing servos and starving the motors in flight.
+    static bool motorsGraceOver = false;
 
-    if (currentTimeUs > MOTORS_GRACE_TIME_US) {
+    if (!motorsGraceOver && cmpTimeUs(currentTimeUs, MOTORS_GRACE_TIME_US) > 0) {
+        motorsGraceOver = true;
+    }
+
+    if (motorsGraceOver) {
 #ifdef USE_SERVOS
         servoUpdate();
 #endif
@@ -1045,6 +1102,8 @@ static void subTaskMotorsServosUpdate(timeUs_t currentTimeUs)
 
 static void subTaskFilterUpdate(timeUs_t currentTimeUs)
 {
+    UNUSED(currentTimeUs);   // only used with USE_DYN_LPF
+
 #ifdef USE_FREQ_SENSOR
     freqUpdate();
 #endif

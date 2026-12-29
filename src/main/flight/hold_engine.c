@@ -34,32 +34,29 @@
 #include "hold_engine.h"
 
 // Quaternion-based hold of *whatever attitude the aircraft was in* -- any orientation, not just
-// level or vertical. Generalizes autohover.c's quaternion approach (needed here too, for the same
-// reason: this must work right through inverted/knife-edge/harrier attitudes where Euler roll/pitch
-// error terms couple and leveling.c's Euler math would misbehave) but replaces autohover's
-// always-on bounded-stick-offset model with a deadband-gated track/freeze model, so a hold gives
+// level or vertical. Quaternion-based because this must work right through inverted/knife-edge/
+// harrier attitudes where Euler roll/pitch error terms couple and leveling.c's Euler math would
+// misbehave. It uses a deadband-gated track/freeze model, so a hold gives
 // full, zero-lag stick authority while the pilot is actively flying and locks onto an attitude
 // once a stick returns to center and that axis has stopped rotating (see HOLD_SETTLE_RATE
 // below -- capturing mid-rotation would snap the aircraft back). That behavioral model
 // (continuously recapture the hold target while a stick is deflected so a future freeze is
 // seamless; freeze and correct only inside a deadband) is carried over from an older Euler-angle-
-// based attitude hold (removed in commit e10a57cd4) -- this file reimplements that behavior on
-// autohover's quaternion math instead, since the old Euler implementation could not survive
-// attitudes away from level.
+// based attitude hold (removed in commit e10a57cd4) -- this file reimplements that behavior in
+// quaternion math instead, since the old Euler implementation could not survive attitudes away
+// from level.
 //
-// Unlike autohover (which deliberately frees the roll axis, since roll coincides with the world
-// vertical axis exactly at hover and is the pilot's pirouette control there), the engine can hold
-// any subset of the three axes at once -- each axis tracks or freezes independently based on its
+// The engine can hold any subset of the three axes at once -- each axis tracks or freezes independently based on its
 // own stick, e.g. holding pitch/yaw attitude while aileron alone is worked (a clean axial roll or
 // rifle roll), or holding roll/yaw while riding the elevator through a high-alpha attitude. There
-// is no fixed reference attitude to decompose into independent per-axis offsets the way autohover
-// does for roll (that always-vertical target IS the reference), so per-axis freezing is done
+// is no fixed reference attitude to decompose into independent per-axis offsets, so per-axis
+// freezing is done
 // directly in quaternion space instead (see the qKeep construction below), never by extracting or
 // composing Euler angles -- that's what keeps this safe through inverted/knife-edge attitudes
 // where an Euler decomposition would couple axes or hit gimbal lock.
 //
 // Known limitation (documented, not fixed here):
-// - Like autohover, does not subtract accelerometerConfig()->accelerometerTrims, so a pilot with
+// - Does not subtract accelerometerConfig()->accelerometerTrims, so a pilot with
 //   board-mount trim dialled in will hold systematically off from where they released the sticks.
 
 // After an axis's stick returns to center, its target keeps free-tracking until the aircraft has
@@ -90,6 +87,21 @@
 // axis bleeds at the normal full rate instead, which clears a saturated I in about 2-3 s.
 #define HOLD_STALL_BLEED_S   3.0f
 
+// A frozen target more than HOLD_LOST_ERROR_DEG away has been lost: the aircraft keeps turning
+// away and the correction can't stop it, e.g. torque roll in a reverse-thrust hang, where the
+// surfaces get no airflow. Holding on is worse than useless. The error would grow to 180 degrees,
+// where the shortest way back flips to the other side and the correction jumps from full one way
+// to full the other way in a single loop: a full-throw surface snap once per turn. So the hold
+// gives up first: the frozen axes go back to tracking (rate mode) and stay there until the
+// aircraft has actually stopped turning (no HOLD_SETTLE_MAX_S cap, which would re-freeze mid-turn
+// and lose it again a moment later). The correction it was commanding fades out over
+// HOLD_LOST_FADE_S instead of dropping in one step, or at once when the pilot takes that axis.
+#define HOLD_LOST_ERROR_DEG  90.0f
+#define HOLD_LOST_FADE_S     0.3f
+
+// Lowest max_rate (deg/s) the hold runs with.
+#define HOLD_MIN_MAX_RATE    10.0f
+
 void quatHoldInit(quatHold_t *hold, float gain, float deadband, float maxRate)
 {
     hold->Gain = gain;
@@ -99,7 +111,9 @@ void quatHoldInit(quatHold_t *hold, float gain, float deadband, float maxRate)
     // normal [-1, 1] stick input, so the hold would keep correcting instead of passing through
     // even at full stick.
     hold->Deadband = constrainf(deadband, 0.0f, 1.0f);
-    hold->MaxRate = maxRate;
+    // max_rate accepts 0, which scaled every correction to nothing and quietly turned
+    // the hold into plain rate mode. Keep a small floor so the limit stays a limit.
+    hold->MaxRate = MAX(maxRate, HOLD_MIN_MAX_RATE);
 }
 
 void quatHoldSetGain(quatHold_t *hold, float gain)
@@ -107,8 +121,40 @@ void quatHoldSetGain(quatHold_t *hold, float gain)
     hold->Gain = gain;
 }
 
+void quatHoldSetFree(quatHold_t *hold, int axis, bool free)
+{
+    hold->Free[axis] = free;
+}
+
+// Swing part of q about body axis k: q = swing (x) twist, where twist is the rotation about axis k
+// and swing has no component along it. swing moves body axis k exactly where q does, so re-basing
+// the target on swing alone keeps where that axis points and drops any rotation about it. Left
+// unchanged when the twist is undefined (q is a 180 degree swing).
+static void quatHoldSwing(quaternion *q, int k)
+{
+    const float qk = (k == FD_ROLL) ? q->x : (k == FD_PITCH) ? q->y : q->z;
+    const float norm = sqrtf(sq(q->w) + sq(qk));
+
+    if (norm < 1e-6f) {
+        return;
+    }
+
+    quaternion twistConj = { .w = q->w / norm };
+    if (k == FD_ROLL) {
+        twistConj.x = -qk / norm;
+    } else if (k == FD_PITCH) {
+        twistConj.y = -qk / norm;
+    } else {
+        twistConj.z = -qk / norm;
+    }
+
+    quaternion swing;
+    imuQuaternionMultiplication(q, &twistConj, &swing);
+    *q = swing;
+}
+
 // Called once on the rising edge of the mode so a stale target from a previous engagement can
-// never linger -- mirrors autoHoverSetState's rising-edge capture.
+// never linger.
 void quatHoldSetState(quatHold_t *hold, bool state)
 {
     if (state && !hold->Active) {
@@ -120,6 +166,10 @@ void quatHoldSetState(quatHold_t *hold, bool state)
             hold->StallTime[i] = 0.0f;
             hold->BleedTime[i] = 0.0f;
             hold->ErrorDeg[i] = 0.0f;
+            hold->Lost[i] = false;
+            hold->FadeTime[i] = 0.0f;
+            hold->FadeRate[i] = 0.0f;
+            hold->FadeCapture[i] = false;
         }
         hold->RecaptureCount = 0;
         hold->LastRecaptureAxis = -1;
@@ -149,7 +199,8 @@ void quatHoldGetDebug(const quatHold_t *hold, int axis, int16_t out[QUATHOLD_DEB
     out[2] = lrintf(hold->BleedTime[axis] * 1000.0f);
     out[3] = hold->RecaptureCount;
     out[4] = hold->LastRecaptureAxis;
-    out[5] = (hold->Tracking[FD_ROLL] ? 1 : 0) | (hold->Tracking[FD_PITCH] ? 2 : 0) | (hold->Tracking[FD_YAW] ? 4 : 0);
+    out[5] = (hold->Tracking[FD_ROLL] ? 1 : 0) | (hold->Tracking[FD_PITCH] ? 2 : 0) | (hold->Tracking[FD_YAW] ? 4 : 0)
+           | (hold->Lost[axis] ? 8 : 0);
 }
 
 float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
@@ -160,13 +211,13 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
 
     // The per-axis activity gate and the shared quaternion-error work only need computing once
     // per PID loop iteration, not once per axis call -- do that work on the first axis touched
-    // each iteration and cache it, same pattern autoHoverApply uses for its pitch/yaw correction.
+    // each iteration and cache it.
     if (axis == FD_ROLL) {
         // Deliberately not gated on isAirborne() -- see the pre-airborne attenuation below
         // instead. Forcing tracking (pure passthrough) whenever grounded, as this used to, meant
         // a hold gave zero correction authority on the bench no matter how long you sat there,
-        // unlike angleModeApply/horizonModeApply/autoHoverApply's pitch+yaw, which all still
-        // correct pre-airborne, just at reduced strength.
+        // unlike angleModeApply, which still
+        // corrects pre-airborne, just at reduced strength.
         const pidAxisData_t *pidData = pidGetAxisData();
         const float dT = pidGetDT();
 
@@ -174,15 +225,27 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             if (hold->BleedTime[i] > 0.0f) {
                 hold->BleedTime[i] = fmaxf(0.0f, hold->BleedTime[i] - dT);
             }
+            if (hold->FadeTime[i] > 0.0f) {
+                hold->FadeTime[i] = fmaxf(0.0f, hold->FadeTime[i] - dT);
+            }
 
-            if (fabsf(getDeflection(i)) > hold->Deadband) {
+            const bool stickOut = fabsf(getDeflection(i)) > hold->Deadband;
+            if (hold->Free[i] || stickOut) {
                 hold->Tracking[i] = true;
                 hold->SettleTime[i] = 0.0f;
+                hold->Lost[i] = false;
+                // The pilot has this axis: a lost target's fading correction would oppose them
+                if (stickOut) {
+                    hold->FadeTime[i] = 0.0f;
+                }
             } else if (hold->Tracking[i]) {
                 hold->SettleTime[i] += dT;
 
-                if (fabsf(pidData[i].gyroRate) < HOLD_SETTLE_RATE || hold->SettleTime[i] >= HOLD_SETTLE_MAX_S) {
+                // A lost axis waits for the rotation to really stop (see HOLD_LOST_ERROR_DEG)
+                const bool settled = fabsf(pidData[i].gyroRate) < HOLD_SETTLE_RATE;
+                if (settled || (!hold->Lost[i] && hold->SettleTime[i] >= HOLD_SETTLE_MAX_S)) {
                     hold->Tracking[i] = false;
+                    hold->Lost[i] = false;
                 }
             }
         }
@@ -197,7 +260,7 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
 
         // Shortest-path sign correction -- q and -q represent the same physical rotation, but
         // without this the error can decompose onto the "long way around" axis instead of the
-        // direct one (see autoHoverApply for the same fix).
+        // direct one.
         if (qError.w < 0.0f) {
             qError.w = -qError.w;
             qError.x = -qError.x;
@@ -205,10 +268,64 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             qError.z = -qError.z;
         }
 
+        // One free axis: hold only where it points (see quatHoldSetFree). Without this, rotation
+        // about the free axis -- e.g. torque roll in a thrust-vector hang -- leaves the held
+        // offset on the other two axes expressed in a turning body frame, so the held direction
+        // drifts with the roll. Zeroing the free axis's component (the qKeep step below) alone
+        // does not remove the twist exactly.
+        int freeAxis = -1;
+        int freeCount = 0;
+        for (int i = 0; i < 3; i++) {
+            if (hold->Free[i]) {
+                freeAxis = i;
+                freeCount++;
+            }
+        }
+        if (freeCount == 1) {
+            quatHoldSwing(&qError, freeAxis);
+        }
+
+        // Target lost (see HOLD_LOST_ERROR_DEG): the error is a single rotation of
+        // 2 * asin(|vector part|), so this is error > HOLD_LOST_ERROR_DEG. Caught long before
+        // 180 degrees, since the aircraft turns far less than that in one loop. Frozen axes only:
+        // an axis the pilot has just taken still has its old error in qTarget this loop (it is
+        // closed below), and that must not count against the axes still holding.
+        float frozenErrorSq = 0.0f;
+        const float qErrorAxis[3] = { qError.x, qError.y, qError.z };
+        for (int i = 0; i < 3; i++) {
+            if (!hold->Tracking[i]) {
+                frozenErrorSq += sq(qErrorAxis[i]);
+            }
+        }
+        if (frozenErrorSq > sq(sin_approx(DEGREES_TO_RADIANS(HOLD_LOST_ERROR_DEG / 2.0f)))) {
+            int lostAxis = -1;
+            for (int i = 0; i < 3; i++) {
+                if (!hold->Tracking[i]) {
+                    hold->Tracking[i] = true;
+                    hold->Lost[i] = true;
+                    hold->SettleTime[i] = 0.0f;
+                    hold->StallTime[i] = 0.0f;
+                    hold->BleedTime[i] = HOLD_STALL_BLEED_S;
+                    // What this axis was commanding last loop, including what is left of an
+                    // earlier fade. Made relative to the incoming setpoint in the axis's own call
+                    // below (FadeCapture), where that setpoint is known.
+                    hold->FadeRate[i] = hold->Rate[i] + hold->FadeRate[i] * (hold->FadeTime[i] / HOLD_LOST_FADE_S);
+                    hold->FadeTime[i] = HOLD_LOST_FADE_S;
+                    hold->FadeCapture[i] = true;
+                    if (lostAxis < 0 || fabsf(hold->ErrorDeg[i]) > fabsf(hold->ErrorDeg[lostAxis])) {
+                        lostAxis = i;
+                    }
+                }
+            }
+            if (lostAxis >= 0) {
+                hold->RecaptureCount = (hold->RecaptureCount + 1) & 0x7FFF;
+                hold->LastRecaptureAxis = lostAxis;
+            }
+        }
+
         // Standard geometric attitude-control error term (2 * vector part), singularity-free
-        // across the full 0-180 degree range -- see autoHoverApply for why this is preferred
-        // over an axis-angle/acos decomposition. All three axes feed this vector here (unlike
-        // autohover, which leaves roll/index 0 unused).
+        // across the full 0-180 degree range, unlike an axis-angle/acos decomposition. All three
+        // axes feed this vector.
         float errorDeg[3] = {
             (2.0f * qError.x) / M_RADf,
             (2.0f * qError.y) / M_RADf,
@@ -241,12 +358,11 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             }
         }
 
-        // Same pre-airborne attenuation angleModeApply/horizonModeApply/autoHoverApply's pitch+yaw
+        // Same pre-airborne attenuation angleModeApply
         // use, so the mode can be armed/tested on the ground without snapping at full strength --
         // reduced authority, not the zero authority a hard isAirborne() gate on tracking used to
-        // give (see above). Applied to all three axes uniformly, unlike autohover.c, since here
-        // there's no single "always-on" axis to treat differently -- all three go through the same
-        // track/freeze machinery.
+        // give (see above). Applied to all three axes uniformly, since all three go through the
+        // same track/freeze machinery.
         if (!isAirborne()) {
             errorDeg[0] *= 0.25f;
             errorDeg[1] *= 0.25f;
@@ -263,6 +379,8 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
             if (!hold->Tracking[i]) {
                 hold->Rate[i] = errorDeg[i] * hold->Gain;
                 magnitude += sq(hold->Rate[i]);
+            } else {
+                hold->Rate[i] = 0.0f;
             }
         }
         magnitude = sqrtf(magnitude);
@@ -284,10 +402,9 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         // qCurrent along each body axis. Zeroing a tracking axis's component before recomposing
         // says "close that gap"; leaving a frozen axis's component untouched says "keep exactly
         // the offset already held on that axis". Re-deriving qTarget = qCurrent (x) qKeep this
-        // way (rather than integrating a running per-axis offset, which is how autohover.c
-        // tracks its one live axis) avoids ever constructing an intermediate Euler triple, which
-        // is what would reintroduce gimbal lock/coupling here since -- unlike autohover's fixed
-        // vertical reference -- any of this mode's 3 axes can legitimately end up frozen near a
+        // way (rather than integrating a running per-axis offset) avoids ever constructing an
+        // intermediate Euler triple, which is what would reintroduce gimbal lock/coupling here
+        // since any of this mode's 3 axes can legitimately end up frozen near a
         // 90 degree offset from the other two.
         if (hold->Tracking[FD_ROLL] || hold->Tracking[FD_PITCH] || hold->Tracking[FD_YAW]) {
             quaternion qKeep = {
@@ -313,11 +430,22 @@ float quatHoldApply(quatHold_t *hold, int axis, float pidSetpoint)
         // can't accumulate floating-point drift loop after loop.
     }
 
+    // A lost target's command fades into the incoming setpoint (see HOLD_LOST_ERROR_DEG): a blend
+    // from what the hold was commanding, not an addition, so a hold fed a setpoint that already
+    // carries another hold's fade (TV HOLD after ATT HOLD, tv_pid.c) does not add a second one
+    if (hold->FadeCapture[axis]) {
+        hold->FadeRate[axis] -= pidSetpoint;
+        hold->FadeCapture[axis] = false;
+    }
+    const float fade = hold->FadeRate[axis] * (hold->FadeTime[axis] / HOLD_LOST_FADE_S);
+
     if (hold->Tracking[axis]) {
-        return pidSetpoint;
+        return pidSetpoint + fade;
     }
 
-    return hold->Rate[axis];
+    // Frozen again before the fade ended (the rotation stopped quickly): the new target's
+    // correction, with the rest of the fade still on top, so the old command doesn't drop out
+    return hold->Rate[axis] + fade;
 }
 
 #endif

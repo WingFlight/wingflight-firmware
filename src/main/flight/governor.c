@@ -71,6 +71,7 @@ float governorApply(float throttle)
     static pt1Filter_t rpmErrorFilter;
     static pt1Filter_t rpmLimitErrorFilter;
     static bool rangeFaultLatched = false;
+    static bool handoverBlend = false;    // easing from idle hold back down to the stick
 
     const governorConfig_t *cfg = governorConfig();
 
@@ -89,9 +90,18 @@ float governorApply(float throttle)
     // starts the phase machine. rxIsReceivingSignal() is driven straight from that same per-cycle
     // channel validity check, so it's checked first here to close that ~100ms gap. failsafeIsActive()
     // is kept as a second, belt-and-suspenders trigger once the phase machine has actually engaged.
-    const bool failsafeActive = !rxIsReceivingSignal() || failsafeIsActive();
+    //
+    // A backup RX that is flying the model is a working link, so the governor keeps running on it.
+    // The exception is a backup that doesn't carry the governor switch: it reads as stick center,
+    // which could cut the motor or force it to idle in flight, so the stick has the throttle then.
+#ifdef USE_RX_INPUT_BACKUP
+    const bool linkUp = rxIsReceivingSignal() || rxIsBackupInControl();
+#else
+    const bool linkUp = rxIsReceivingSignal();
+#endif
+    const bool bypass = !linkUp || isModeSwitchMissing(BOXGOVERNOR) || failsafeIsActive();
 
-    if (!IS_RC_MODE_ACTIVE(BOXGOVERNOR) || failsafeActive) {
+    if (!IS_RC_MODE_ACTIVE(BOXGOVERNOR) || bypass) {
         rangeFaultLatched = false;
     }
 
@@ -113,9 +123,10 @@ float governorApply(float throttle)
     //
     // Failsafe is left alone here: it computes its own (already safe) throttle and must pass through
     // unaltered, same as the bypass below.
-    if (!failsafeActive && cfg->governor_mode != GOVERNOR_MODE_OFF &&
+    if (!bypass && cfg->governor_mode != GOVERNOR_MODE_OFF &&
         isModeActivationConditionPresent(BOXGOVERNOR) && !IS_RC_MODE_ACTIVE(BOXGOVERNOR)) {
         governorOutput = 0.0f;
+        handoverBlend = false;
         rpmErrorFilter.y1 = 0.0f;
         rpmLimitErrorFilter.y1 = 0.0f;
         integrator = 0.0f;
@@ -123,7 +134,7 @@ float governorApply(float throttle)
         return 0.0f;
     }
 
-    const bool belowHandover = !failsafeActive && ARMING_FLAG(ARMED) &&
+    const bool belowHandover = !bypass && ARMING_FLAG(ARMED) &&
         IS_RC_MODE_ACTIVE(BOXGOVERNOR) &&
         throttle < (cfg->governor_handover / 100.0f);
 
@@ -132,7 +143,7 @@ float governorApply(float throttle)
     bool rpmLimit = false;
     float target = throttle;
 
-    switch (failsafeActive ? GOVERNOR_MODE_OFF : cfg->governor_mode) {
+    switch (bypass ? GOVERNOR_MODE_OFF : cfg->governor_mode) {
     case GOVERNOR_MODE_RPM:
         active = belowHandover && cfg->governor_rpm > 0 && isMotorRpmSourceActive(0);
         if (active) {
@@ -226,13 +237,27 @@ float governorApply(float throttle)
     }
 
     if (!active) {
-        governorOutput = throttle;
         rpmErrorFilter.y1 = 0.0f;
         rpmLimitErrorFilter.y1 = 0.0f;
         integrator = 0.0f;
         limitIntegrator = 0.0f;
-        return throttle;
+
+        // Leaving idle hold with the stick above governor_handover but below the
+        // held idle (governor_throttle defaults above governor_handover) would step
+        // the motor down. Ease down to the stick instead. Only while still armed,
+        // engaged and out of failsafe, so a disarm or failsafe still cuts at once,
+        // and never upward, so a punch-out is not delayed.
+        if (handoverBlend && ARMING_FLAG(ARMED) && !bypass &&
+            IS_RC_MODE_ACTIVE(BOXGOVERNOR) && throttle < governorOutput) {
+            governorOutput = slewLimit(governorOutput, throttle, GOVERNOR_SLEW_RATE * pidGetDT());
+        } else {
+            handoverBlend = false;
+            governorOutput = throttle;
+        }
+        return governorOutput;
     }
+
+    handoverBlend = !fullRange && !rpmLimit;
 
     const float slewRate = rpmLimit ? GOVERNOR_RPM_LIMIT_SLEW_RATE :
         (fullRange ? GOVERNOR_RPM_RANGE_SLEW_RATE : GOVERNOR_SLEW_RATE);

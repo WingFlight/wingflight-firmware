@@ -186,7 +186,16 @@ void rxProcessPending(bool state);
 bool rxUpdateCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs);
 void rxFrameCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs);
 bool rxIsReceivingSignal(void);
+bool rxHasChannelBeenValid(uint8_t channel);
 bool rxAreFlightChannelsValid(void);
+#ifdef USE_RX_INPUT_BACKUP
+// The main RX is down and a live backup RX is flying the model
+bool rxIsBackupInControl(void);
+// The channels in use were copied from a backup RX, even if the link has changed since
+bool rxAreChannelsFromBackup(void);
+// As above, and that backup RX carries this channel
+bool rxIsChannelFromBackup(uint8_t channel);
+#endif
 
 #ifdef USE_SERIAL_RX
 // RX serial wiring auto-detect ("trial mode") - for the already-selected

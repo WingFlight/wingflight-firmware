@@ -47,14 +47,20 @@
 #define USE_ACC_SPI_ICM20689
 #define USE_GYRO_SPI_ICM20689
 #undef USE_ACCGYRO_LSM6DSO
+#define USE_ACCGYRO_LSM6DSK320X
 #undef USE_ACCGYRO_BMI160
 #define USE_ACCGYRO_BMI270
 #define USE_ACCGYRO_SPI_BMI323
+#define USE_ACCGYRO_BMI423
 #define USE_ACCGYRO_SPI_BMI088
 #define USE_GYRO_SPI_ICM42605
 #define USE_GYRO_SPI_ICM42688P
+#define USE_GYRO_SPI_ICM40608
+#define USE_GYRO_SPI_IIM42652
 #define USE_ACC_SPI_ICM42605
 #define USE_ACC_SPI_ICM42688P
+#define USE_ACC_SPI_ICM40608
+#define USE_ACC_SPI_IIM42652
 
 #define USE_MAG
 #define USE_MAG_DATA_READY_SIGNAL
@@ -233,6 +239,8 @@
 
 // Remove drivers that are not supported by any existinting F411 boards
 #undef USE_ACCGYRO_SPI_BMI323
+#undef USE_ACCGYRO_LSM6DSK320X
+#undef USE_ACCGYRO_BMI423
 #undef USE_ACCGYRO_SPI_BMI088
 
 #undef USE_BARO_BMP085
@@ -262,11 +270,20 @@
  * STM32F7x2
  */
 
-#elif defined(STM32F7X2)
+#elif defined(STM32F7X2) || defined(STM32F7X2M)
 
+#if defined(STM32F7X2M)
+// F7x2 with the iCE40 FBUS/PWM output mux (board designs ending in M, e.g. F7B5M)
+#define TARGET_BOARD_IDENTIFIER "S7XM"
+
+#define USBD_PRODUCT_STRING     "Wingflight STM32F7x2 Mux"
+
+#define USE_FBUS_MUX_FPGA
+#else
 #define TARGET_BOARD_IDENTIFIER "S7X2"
 
 #define USBD_PRODUCT_STRING     "Wingflight STM32F7x2"
+#endif
 
 #define USE_I2C_DEVICE_1
 #define USE_I2C_DEVICE_2
@@ -427,6 +444,75 @@
 #define SERIAL_PORT_COUNT       (UNIFIED_SERIAL_PORT_COUNT + 9)
 
 #define USE_SDCARD_SDIO
+
+#define USE_SPI_DEVICE_1
+#define USE_SPI_DEVICE_2
+#define USE_SPI_DEVICE_3
+#define USE_SPI_DEVICE_4
+#define USE_SPI_DEVICE_5
+#define USE_SPI_DEVICE_6
+
+#define TARGET_IO_PORTA 0xffff
+#define TARGET_IO_PORTB 0xffff
+#define TARGET_IO_PORTC 0xffff
+#define TARGET_IO_PORTD 0xffff
+#define TARGET_IO_PORTE 0xffff
+#define TARGET_IO_PORTF 0xffff
+#define TARGET_IO_PORTG 0xffff
+
+#define VOLTAGE_TASK_FREQ_HZ     250
+#define CURRENT_TASK_FREQ_HZ     250
+#define ESC_SENSOR_TASK_FREQ_HZ  250
+
+#define USE_LEDSTRIP_CACHE_MGMT
+
+#define DEFAULT_FEATURES         (FEATURE_DYN_NOTCH)
+
+
+/*
+ * STM32H730
+ */
+
+#elif defined(STM32H730)
+
+#define TARGET_BOARD_IDENTIFIER "SH73"
+
+#define USBD_PRODUCT_STRING     "Wingflight STM32H730"
+
+// The loader in the internal flash (src/loader) takes firmware updates over DFU:
+// bl and the Configurator's reboot request go there, bl rom to the ROM DFU.
+#define USE_FLASH_BOOT_LOADER
+
+// The internal flash only holds the loader, the config is kept on the SPI flash.
+// It has to be accessible before the config is loaded, so its bus and pins are defaults of this target.
+// These are the ones of the FrSky Aegis Lite.
+#define CONFIG_IN_EXTERNAL_FLASH
+#define EEPROM_SIZE             16384
+
+#define FLASH_SPI_INSTANCE      SPI6
+#define FLASH_CS_PIN            PA4
+#define SPI6_SCK_PIN            PC12
+#define SPI6_MISO_PIN           PB4
+#define SPI6_MOSI_PIN           PA7
+
+#define USE_I2C_DEVICE_1
+#define USE_I2C_DEVICE_2
+#define USE_I2C_DEVICE_3
+#define USE_I2C_DEVICE_4
+
+#define USE_UART1
+#define USE_UART2
+#define USE_UART3
+#define USE_UART4
+#define USE_UART5
+#define USE_UART6
+#define USE_UART7
+#define USE_UART8
+#define USE_UART9
+#define USE_UART10
+#define USE_LPUART1
+
+#define SERIAL_PORT_COUNT       (UNIFIED_SERIAL_PORT_COUNT + 11)
 
 #define USE_SPI_DEVICE_1
 #define USE_SPI_DEVICE_2

@@ -64,6 +64,7 @@
 
 #include "scheduler/scheduler.h"
 
+#include "telemetry/status.h"
 #include "telemetry/telemetry.h"
 #include "telemetry/msp_shared.h"
 
@@ -463,12 +464,16 @@ static void crsfFlightModeInfo(char *buf)
 {
     const char *flightMode = "-";
 
-    // Modes that are only relevant when disarmed
-    if (!ARMING_FLAG(ARMED) && isArmingDisabled()) {
+    // Modes that are only relevant when disarmed. A setup tool holding the model (forced
+    // mode, servo probe, servo/mixer/motor override) shows as SETUP rather than the mode
+    // it forced.
+    if (!ARMING_FLAG(ARMED) && telemetryOverrideActive()) {
+        flightMode = "SETUP";
+    } else if (!ARMING_FLAG(ARMED) && isArmingDisabled()) {
         flightMode = "DISABLED";
     } else
 #if defined(USE_GPS)
-    if (!ARMING_FLAG(ARMED) && featureIsEnabled(FEATURE_GPS) && (!STATE(GPS_FIX) || !STATE(GPS_FIX_HOME))) {
+    if (!ARMING_FLAG(ARMED) && gpsIsEnabled() && (!STATE(GPS_FIX) || !STATE(GPS_FIX_HOME))) {
         flightMode = "GPS-WAIT";
     } else
 #endif
@@ -485,22 +490,18 @@ static void crsfFlightModeInfo(char *buf)
         flightMode = "PASSTHROUGH";
     } else if (FLIGHT_MODE(MANUAL_MODE)) {
         flightMode = "MANUAL";
-    } else if (FLIGHT_MODE(AUTOHOVER_MODE)) {
-        flightMode = "AUTOHOVER";
     } else if (FLIGHT_MODE(ATTHOLD_MODE)) {
         flightMode = "ATT HOLD";
-    } else if (FLIGHT_MODE(AUTOTRIM_MODE)) {
-        flightMode = "AUTOTRIM";
-    } else if (FLIGHT_MODE(HORIZON_MODE)) {
-        flightMode = "HORIZON";
+    } else if (FLIGHT_MODE(TRIM_CAPTURE_MODE)) {
+        flightMode = "TRIM CAPTURE";
     } else if (FLIGHT_MODE(ANGLE_MODE)) {
         flightMode = "ANGLE";
     } else if (FLIGHT_MODE(TRAINER_MODE)) {
         flightMode = "TRAINER";
-    } else if (FLIGHT_MODE(ALTHOLD_MODE)) {
-        flightMode = "ALTHOLD";
+    } else if (FLIGHT_MODE(RATE_MODE)) {
+        flightMode = "RATE";
     } else {
-        flightMode = "NORMAL";
+        flightMode = "DAMPED";
     }
 
     const char armChar = ARMING_FLAG(ARMED) ? '*' : ' ';
@@ -919,10 +920,10 @@ void crsfProcessCommand(uint8_t *frameStart)
 static int crsfTransmitSbufBuf(sbuf_t *dst, uint8_t *frame)
 {
     // frame size including CRC
-    const size_t frameSize = crsfSbufLen(dst) + 2;
+    const size_t frameSize = crsfSbufLen(dst) + 1;
 
-    // Set frame length into the placeholder
-    crsfFrame[1] = frameSize - 3;
+    // Set frame length (without device address and frame length) into the placeholder
+    crsfFrame[1] = frameSize - 2;
 
     // frame CRC
     crc8_dvb_s2_sbuf_append(dst, &crsfFrame[2]); // start at byte 2, since CRC does not include device address and frame length
@@ -1208,7 +1209,7 @@ static void INIT_CODE crsfInitSensors(const crsfSensorDefinition_t *definitions,
                             sensor->slow_interval = sensor->fast_interval;
                     }
                     if (!native && sensor->slow_interval > 1000)
-                        sensor->slow_interval += rand() % 100;
+                        sensor->slow_interval += randomU32() % 100;
                     telemetryScheduleAdd(sensor);
                 }
             }
@@ -1226,8 +1227,11 @@ void INIT_CODE initCrsfTelemetry(void)
 
     if (crsfTelemetryState)
     {
-        const float rate = telemetryConfig()->crsf_telemetry_link_rate;
-        const float ratio = telemetryConfig()->crsf_telemetry_link_ratio;
+        // Both accept 0 at the CLI. A zero ratio made the quanta infinite and the bucket
+        // NaN, and a zero rate never refilled it: either stopped all CRSF telemetry and
+        // MSP-over-CRSF. Treat them as at least 1.
+        const float rate = MAX(telemetryConfig()->crsf_telemetry_link_rate, 1);
+        const float ratio = MAX(telemetryConfig()->crsf_telemetry_link_ratio, 1);
 
         crsfTelemetryRateQuanta = rate / (ratio * 1000000);
         crsfTelemetryRateBucket = 0;

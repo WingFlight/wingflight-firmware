@@ -26,6 +26,7 @@
 
 #include "common/bitarray.h"
 #include "common/maths.h"
+#include "common/utils.h"
 
 #include "drivers/time.h"
 
@@ -33,6 +34,7 @@
 #include "config/feature.h"
 
 #include "fc/rc_controls.h"
+#include "fc/runtime_config.h"
 
 #include "io/piniobox.h"
 
@@ -43,15 +45,26 @@
 
 #include "rc_modes.h"
 
-#define STICKY_MODE_BOOT_DELAY_US 5e6
-
 boxBitmask_t rcModeActivationMask; // one bit per mode defined in boxId_e
-static boxBitmask_t stickyModesEverDisabled;
+
+#ifdef USE_RX_INPUT_BACKUP
+static boxBitmask_t modeSwitchMissingMask;
+#endif
 
 static int activeMacCount = 0;
 static uint8_t activeMacArray[MAX_MODE_ACTIVATION_CONDITION_COUNT];
 static int activeLinkedMacCount = 0;
 static uint8_t activeLinkedMacArray[MAX_MODE_ACTIVATION_CONDITION_COUNT];
+
+// Setup state and modes forced on over MSP (MSP2_WING_SET_MODE_OVERRIDE) for bench setup,
+// e.g. by the Configurator's setup wizard for as long as it is open. The override may force
+// no mode at all and only hold the setup state. RAM only and not part of any parameter
+// group, so an EEPROM write cannot save it. The override always has a timeout (see OVERRIDE_TIMEOUT_MIN_MS
+// in fc/runtime_config.h), so a client that disconnects or crashes cannot leave a mode
+// stuck on. While active it blocks arming (ARMING_DISABLED_OVERRIDE, fc/core.c).
+static boxBitmask_t modeOverrideMask;
+static bool modeOverrideSet;
+static timeMs_t modeOverrideExpiryMs;
 
 bool IS_RC_MODE_ACTIVE(boxId_e boxId)
 {
@@ -62,6 +75,53 @@ void rcModeUpdate(boxBitmask_t *newState)
 {
     rcModeActivationMask = *newState;
 }
+
+bool isModeSwitchMissing(boxId_e boxId)
+{
+#ifdef USE_RX_INPUT_BACKUP
+    return bitArrayGet(&modeSwitchMissingMask, boxId);
+#else
+    UNUSED(boxId);
+    return false;
+#endif
+}
+
+#ifdef USE_RX_INPUT_BACKUP
+// Updated together with the modes, so it always describes the values they were read from.
+// Between a link change and the next mode update, the modes are still the old ones.
+static void updateModeSwitchMissing(void)
+{
+    const bool fromBackup = rxAreChannelsFromBackup();
+
+    if (!fromBackup && !rxIsReceivingSignal()) {
+        // No link: the channels hold what the last receiver left in them
+        return;
+    }
+
+    memset(&modeSwitchMissingMask, 0, sizeof(modeSwitchMissingMask));
+
+    if (!fromBackup) {
+        return;
+    }
+
+    for (int i = 0; i < activeMacCount; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(activeMacArray[i]);
+
+        if (mac->modeId < CHECKBOX_ITEM_COUNT && isAuxChannelValid(mac->auxChannelIndex) && isRangeUsable(&mac->range) &&
+            !rxIsChannelFromBackup(mac->auxChannelIndex + CONTROL_CHANNEL_COUNT)) {
+            bitArraySet(&modeSwitchMissingMask, mac->modeId);
+        }
+    }
+
+    for (int i = 0; i < activeLinkedMacCount; i++) {
+        const modeActivationCondition_t *mac = modeActivationConditions(activeLinkedMacArray[i]);
+
+        if (bitArrayGet(&modeSwitchMissingMask, mac->linkedTo)) {
+            bitArraySet(&modeSwitchMissingMask, mac->modeId);
+        }
+    }
+}
+#endif
 
 /*
  *  updateMasksForMac:
@@ -93,39 +153,17 @@ void updateMasksForMac(const modeActivationCondition_t *mac, boxBitmask_t *andMa
     }
 }
 
-void updateMasksForStickyModes(const modeActivationCondition_t *mac, boxBitmask_t *andMask, boxBitmask_t *newMask)
-{
-    if (IS_RC_MODE_ACTIVE(mac->modeId)) {
-        bitArrayClr(andMask, mac->modeId);
-        bitArraySet(newMask, mac->modeId);
-    } else {
-        bool bActive = isRangeActive(mac->auxChannelIndex, &mac->range);
-
-        if (bitArrayGet(&stickyModesEverDisabled, mac->modeId)) {
-            updateMasksForMac(mac, andMask, newMask, bActive);
-        } else {
-            if (micros() >= STICKY_MODE_BOOT_DELAY_US && !bActive) {
-                bitArraySet(&stickyModesEverDisabled, mac->modeId);
-            }
-        }
-    }
-}
-
 void updateActivatedModes(void)
 {
-    boxBitmask_t newMask, andMask, stickyModes;
+    boxBitmask_t newMask, andMask;
     memset(&andMask, 0, sizeof(andMask));
     memset(&newMask, 0, sizeof(newMask));
-    memset(&stickyModes, 0, sizeof(stickyModes));
-    bitArraySet(&stickyModes, BOXPARALYZE);
 
     // determine which conditions set/clear the mode
     for (int i = 0; i < activeMacCount; i++) {
         const modeActivationCondition_t *mac = modeActivationConditions(activeMacArray[i]);
 
-        if (bitArrayGet(&stickyModes, mac->modeId)) {
-            updateMasksForStickyModes(mac, &andMask, &newMask);
-        } else if (mac->modeId < CHECKBOX_ITEM_COUNT) {
+        if (mac->modeId < CHECKBOX_ITEM_COUNT) {
             bool bActive = isRangeActive(mac->auxChannelIndex, &mac->range);
             updateMasksForMac(mac, &andMask, &newMask, bActive);
         }
@@ -141,7 +179,84 @@ void updateActivatedModes(void)
 
     bitArrayXor(&newMask, sizeof(newMask), &newMask, &andMask);
 
+    if (ARMING_FLAG(ARMED)) {
+        clearModeOverride();
+    }
+    else if (isModeOverrideActive()) {
+        for (unsigned i = 0; i < ARRAYLEN(newMask.bits); i++) {
+            newMask.bits[i] |= modeOverrideMask.bits[i];
+        }
+    }
+
     rcModeUpdate(&newMask);
+
+#ifdef USE_RX_INPUT_BACKUP
+    updateModeSwitchMissing();
+#endif
+}
+
+// Only modes that are useful on the bench and harmless to force. ARM, FAILSAFE and the
+// switch actions (blackbox erase, beepers, camera) can never be forced.
+bool isModeOverrideAllowed(boxId_e boxId)
+{
+    switch (boxId) {
+        case BOXANGLE:
+        case BOXATTHOLD:
+        case BOXPASSTHROUGH:
+        case BOXMANUAL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool setModeOverride(const boxBitmask_t *mask, uint16_t timeoutMs)
+{
+    if (ARMING_FLAG(ARMED)) {
+        return false;
+    }
+    for (int i = 0; i < CHECKBOX_ITEM_COUNT; i++) {
+        if (bitArrayGet(mask, i) && !isModeOverrideAllowed(i)) {
+            return false;
+        }
+    }
+
+    modeOverrideMask = *mask;
+    modeOverrideSet = true;
+    modeOverrideExpiryMs = OVERRIDE_EXPIRY_MS(millis(), timeoutMs);
+    return true;
+}
+
+void clearModeOverride(void)
+{
+    memset(&modeOverrideMask, 0, sizeof(modeOverrideMask));
+    modeOverrideSet = false;
+}
+
+bool isModeOverrideActive(void)
+{
+    if (modeOverrideSet && OVERRIDE_EXPIRED(millis(), modeOverrideExpiryMs)) {
+        clearModeOverride();
+    }
+    return modeOverrideSet;
+}
+
+// True while the override is forcing this mode on (and has not lapsed). Only possible on the
+// bench: the override is refused and cleared while armed.
+bool isModeOverrideForcing(boxId_e boxId)
+{
+    return isModeOverrideActive() && bitArrayGet(&modeOverrideMask, boxId);
+}
+
+// Returns the forced modes and the time left before they lapse (0 when none are forced).
+uint16_t getModeOverride(boxBitmask_t *mask)
+{
+    if (!isModeOverrideActive()) {
+        memset(mask, 0, sizeof(*mask));
+        return 0;
+    }
+    *mask = modeOverrideMask;
+    return modeOverrideExpiryMs - millis();
 }
 
 bool isModeActivationConditionPresent(boxId_e modeId)
