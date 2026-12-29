@@ -33,7 +33,8 @@
  * One PIO block (PIO_UART_INDEX, pio1 by default - see
  * RP2350_UNIFIED/target.h) hosts up to 2 ports x (1 TX + 1 RX) = 4 state
  * machines, sharing one TX program and one RX program (both from
- * pico-examples' uart_tx.pio/uart_rx.pio, 8 cycles per bit). 8N1 only.
+ * pico-examples' uart_tx.pio/uart_rx.pio, 8 cycles per bit): 8 data bits,
+ * optional even parity, 1 or 2 stop bits.
  *
  * Interrupt model mirrors a hardware UART driver: the PIO block's IRQ0
  * fires on RX-FIFO-not-empty (always, per active RX SM) and on
@@ -73,6 +74,7 @@
 #include "drivers/nvic.h"
 #include "drivers/serial.h"
 #include "drivers/serial_softserial.h"
+#include "drivers/softserial_pico_program.h"
 
 #include "pg/serial_pinconfig.h"
 
@@ -95,8 +97,6 @@
 // openSoftSerialOnPin() and drivers/serial_escserial_pico.c.
 #define SOFTSERIAL_PIN_PORTS 2
 #define SOFTSERIAL_SLOT_COUNT (MAX_SOFTSERIAL_PORTS + SOFTSERIAL_PIN_PORTS)
-
-#define SOFTSERIAL_PIO_CYCLES_PER_BIT 8
 
 typedef struct picoSoftSerial_s {
     serialPort_t port; // must be first
@@ -153,6 +153,12 @@ static bool softSerialClaimGpioBase(ioTag_t tagTx, ioTag_t tagRx)
     }
 
     if (softSerialGpioBase < 0) {
+        // Leave room for the other soft serial pins if ours fit either window
+        for (int i = RESOURCE_SOFT_OFFSET; !need0 && i < RESOURCE_SOFT_OFFSET + MAX_SOFTSERIAL_PORTS; i++) {
+            const ioTag_t txTag = serialPinConfig()->ioTagTx[i];
+            const ioTag_t rxTag = serialPinConfig()->ioTagRx[i];
+            need16 |= (txTag && DEFIO_TAG_PIN(txTag) >= 32) || (rxTag && DEFIO_TAG_PIN(rxTag) >= 32);
+        }
         softSerialGpioBase = need16 ? 16 : 0;
         pio_set_gpio_base(softSerialPio, softSerialGpioBase);
     }
@@ -165,27 +171,7 @@ static bool softSerialClaimGpioBase(ioTag_t tagTx, ioTag_t tagRx)
     return true;
 }
 
-// --- PIO programs (pico-examples uart_tx.pio / uart_rx.pio, pioasm output) ---
-
-// The stop bit is an instruction of its own rather than the side-set/delay of
-// the `pull` (as in pico-examples), so that "PC back at the pull" means the
-// frame is really over: the last `jmp x--` of bit 7 falls through to the next
-// address while its own delay cycles are still running, so with the stop bit
-// folded into the pull the PC already read 0 for most of bit 7. The BIDIR
-// turnaround releases the wire on that PC test - it let go during bit 7, and
-// a 0 in bit 7 (wire high on an inverted line) was left floating high with no
-// stop bit, corrupting the frame's last byte (seen on FBUS checksums).
-// Still exactly 10 bit times per character back to back: 7 cycles of stop
-// bit here plus the 1-cycle pull, which keeps driving the stop level.
-static const uint16_t uart_tx_program_instructions[] = {
-            //     .wrap_target
-    0x98a0, //  0: pull   block           side 1       ; idle (stop level) wait / last 1/8 of stop bit
-    0xf727, //  1: set    x, 7            side 0 [7]   ; start bit
-    0x6001, //  2: out    pins, 1                      ; data bits, LSB first
-    0x0642, //  3: jmp    x--, 2                 [6]
-    0xbe42, //  4: nop                    side 1 [6]   ; stop bit
-            //     .wrap
-};
+// --- PIO programs, see softserial_pico_program.h ---
 
 static const struct pio_program uart_tx_program = {
     .instructions = uart_tx_program_instructions,
@@ -193,20 +179,6 @@ static const struct pio_program uart_tx_program = {
     .origin = -1,
     .pio_version = 0,
     .used_gpio_ranges = 0x0,
-};
-
-static const uint16_t uart_rx_program_instructions[] = {
-            //     .wrap_target
-    0x2020, //  0: wait   0 pin, 0                     ; start bit falling edge
-    0xea27, //  1: set    x, 7                   [10]  ; centre of first data bit
-    0x4001, //  2: in     pins, 1                      ; sample 8 bits...
-    0x0642, //  3: jmp    x--, 2                 [6]   ; ...8 cycles apart
-    0x00c8, //  4: jmp    pin, 8                       ; good stop bit?
-    0xc014, //  5: irq    nowait 4 rel                 ; no: flag framing error...
-    0x20a0, //  6: wait   1 pin, 0                     ; ...and wait for line idle
-    0x0000, //  7: jmp    0
-    0x8020, //  8: push   block                        ; byte (in ISR bits 31:24)
-            //     .wrap
 };
 
 static const struct pio_program uart_rx_program = {
@@ -222,8 +194,10 @@ static float softSerialClkdiv(uint32_t baud)
     return (float)clock_get_hz(clk_sys) / (SOFTSERIAL_PIO_CYCLES_PER_BIT * (float)baud);
 }
 
-static bool softSerialTxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, bool inverted)
+static bool softSerialTxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, portOptions_e options)
 {
+    const bool inverted = options & SERIAL_INVERTED;
+
     // Order matters on an inverted line. pio_gpio_init() rewrites the whole
     // pad CTRL register and so clears the output inverter; on a BIDIR
     // turnaround the pin is already PIO's, so doing that after enabling the
@@ -253,12 +227,15 @@ static bool softSerialTxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, b
     if (pio_sm_init(pio, sm, txProgramOffset, &c) != PICO_OK) {
         return false;
     }
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, softSerialTxBits(options) - 1));
     pio_sm_set_enabled(pio, sm, true);
     return true;
 }
 
-static bool softSerialRxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, bool inverted)
+static bool softSerialRxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, portOptions_e options)
 {
+    const bool inverted = options & SERIAL_INVERTED;
+
     pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, false);
     pio_gpio_init(pio, pin);
     // Bias the line to its idle level: physically high normally, physically
@@ -281,6 +258,7 @@ static bool softSerialRxProgramInit(PIO pio, uint sm, uint pin, uint32_t baud, b
     if (pio_sm_init(pio, sm, rxProgramOffset, &c) != PICO_OK) {
         return false;
     }
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, softSerialRxBits(options) - 1));
     pio_sm_set_enabled(pio, sm, true);
     return true;
 }
@@ -295,7 +273,7 @@ static bool softSerialBidirSwitchToTx(picoSoftSerial_t *s)
     pio_sm_set_enabled(softSerialPio, s->rxSm, false);
 
     const uint pin = IO_Pin(s->txIO);
-    if (!softSerialTxProgramInit(softSerialPio, s->txSm, pin, s->port.baudRate, (s->port.options & SERIAL_INVERTED) != 0)) {
+    if (!softSerialTxProgramInit(softSerialPio, s->txSm, pin, s->port.baudRate, s->port.options)) {
         return false;
     }
     s->bidirTxActive = true;
@@ -311,7 +289,7 @@ static void softSerialBidirSwitchToRx(picoSoftSerial_t *s)
     pio_sm_set_enabled(softSerialPio, s->txSm, false);
 
     const uint pin = IO_Pin(s->rxIO);
-    softSerialRxProgramInit(softSerialPio, s->rxSm, pin, s->port.baudRate, (s->port.options & SERIAL_INVERTED) != 0);
+    softSerialRxProgramInit(softSerialPio, s->rxSm, pin, s->port.baudRate, s->port.options);
     s->bidirTxActive = false;
 }
 
@@ -353,7 +331,7 @@ static uint32_t txBytesUsed(const picoSoftSerial_t *s)
 // SmartAudio - dozens of PID cycles lost to one VTX command.
 //
 // Same cure as the hardware UART (serial_uart_pico.c): the TX program shifts
-// continuously while its FIFO has data, exactly ten bit times per character,
+// continuously while its FIFO has data, always as many bit times per character,
 // so a burst ends (characters queued x character time) after it began. Mask
 // the source, take one timer interrupt at that instant, and let the idle test
 // stay the authority - an early wake-up just looks again a fraction of a
@@ -363,9 +341,8 @@ static uint32_t txBytesUsed(const picoSoftSerial_t *s)
 
 static int softSerialDrainAlarm = -1;
 
-// Time count characters occupy on the wire. 8N1 only (the PIO programs):
-// start + 8 data + stop. charTimeUsQ8 is that character time in microseconds
-// at 24.8 fixed point, cached per baud rate: whole microseconds would hand a
+// Time count characters occupy on the wire. charTimeUsQ8 is that character time in microseconds
+// at 24.8 fixed point, cached per baud rate and format: whole microseconds would hand a
 // 39-byte FBUS frame back 12us late, and working from nanoseconds costs a
 // 64-bit division in the interrupt handler for every byte-at-a-time write.
 static uint32_t softSerialCharsTimeUs(const picoSoftSerial_t *s, uint32_t count)
@@ -376,7 +353,8 @@ static uint32_t softSerialCharsTimeUs(const picoSoftSerial_t *s, uint32_t count)
 static void softSerialUpdateCharTime(picoSoftSerial_t *s)
 {
     const uint32_t baud = s->port.baudRate ? s->port.baudRate : 9600;
-    s->charTimeUsQ8 = (uint32_t)(2560000000ULL / baud);
+    const unsigned bits = softSerialTxBits(s->port.options) + 2; // start and stop
+    s->charTimeUsQ8 = (uint32_t)(bits * 256000000ULL / baud);
 }
 
 static void softSerialServiceDrains(void)
@@ -454,8 +432,10 @@ static void softSerialPioIrqHandler(void)
 
         if (s->rxSm >= 0) {
             while (!pio_sm_is_rx_fifo_empty(softSerialPio, s->rxSm)) {
-                // RX program shifts right without autopush: byte is in bits 31:24.
-                const uint8_t byte = (uint8_t)(pio_sm_get(softSerialPio, s->rxSm) >> 24);
+                uint8_t byte;
+                if (!softSerialRxByte(pio_sm_get(softSerialPio, s->rxSm), s->port.options, &byte)) {
+                    continue;
+                }
                 if (s->port.rxCallback) {
                     s->port.rxCallback(byte, s->port.rxCallbackData);
                 } else {
@@ -480,7 +460,7 @@ static void softSerialPioIrqHandler(void)
             }
 
             while (txBytesUsed(s) && !pio_sm_is_tx_fifo_full(softSerialPio, s->txSm)) {
-                pio_sm_put(softSerialPio, s->txSm, s->port.txBuffer[s->port.txBufferTail]);
+                pio_sm_put(softSerialPio, s->txSm, softSerialTxWord(s->port.txBuffer[s->port.txBufferTail], s->port.options));
                 s->port.txBufferTail = (s->port.txBufferTail + 1) & (SOFTSERIAL_BUFFER_SIZE - 1);
                 s->txBytesQueued++;
             }
@@ -518,8 +498,13 @@ static void softSerialPioIrqHandler(void)
 // False if a BIDIR port could not take the wire.
 static bool softSerialKickTx(picoSoftSerial_t *s)
 {
+    // All or nothing: were the wire handed back to RX in between, the TX source
+    // unmasked below would interrupt forever with nobody to serve it.
+    const uint32_t irqState = save_and_disable_interrupts();
+
     if ((s->port.options & SERIAL_BIDIR) && !s->bidirTxActive) {
         if (!softSerialBidirSwitchToTx(s)) {
+            restore_interrupts(irqState);
             return false;
         }
     }
@@ -527,6 +512,7 @@ static bool softSerialKickTx(picoSoftSerial_t *s)
     // Unmasking TX-FIFO-not-full immediately takes the IRQ (FIFO has room),
     // which moves ring bytes into the FIFO.
     pio_set_irqn_source_enabled(softSerialPio, 0, pio_get_tx_fifo_not_full_interrupt_source(s->txSm), true);
+    restore_interrupts(irqState);
     return true;
 }
 
@@ -671,7 +657,7 @@ bool isSoftSerialTransmitBufferEmpty(const serialPort_t *instance)
         return true;
     }
     // The FIFO empties as soon as the SM has PULLed the last word - the
-    // frame still needs ~10 bit times to shift out. The SM is only truly
+    // frame still needs a character time to shift out. The SM is only truly
     // idle when it is back parked on the blocking `pull` at the program's
     // first instruction (callers use this as a "safe to reconfigure /
     // release the line" gate, so reporting early truncates the last byte).
@@ -689,9 +675,8 @@ static serialPort_t *softSerialOpenSlot(picoSoftSerial_t *s, ioTag_t tagTx, ioTa
 {
     const bool bidir = (options & SERIAL_BIDIR) != 0;
 
-    if (s->active) {
-        return NULL;
-    }
+    // closeSerialPort() does not tell the driver; opening again starts afresh
+    closeSoftSerial(&s->port);
 
     if (bidir) {
         // Single-wire half duplex: only the TX pin is used (matches the
@@ -756,9 +741,9 @@ static serialPort_t *softSerialOpenSlot(picoSoftSerial_t *s, ioTag_t tagTx, ioTa
 
     s->port.vTable = &picoSoftSerialVTable;
     s->port.baudRate = baud;
-    softSerialUpdateCharTime(s);
     s->port.mode = mode;
     s->port.options = options;
+    softSerialUpdateCharTime(s);
     s->port.rxCallback = rxCallback;
     s->port.rxCallbackData = rxCallbackData;
     s->port.rxBuffer = s->rxBuffer;
@@ -791,7 +776,7 @@ static serialPort_t *softSerialOpenSlot(picoSoftSerial_t *s, ioTag_t tagTx, ioTa
 
         if (!bidir) {
             const uint txPin = IO_Pin(s->txIO);
-            if (!softSerialTxProgramInit(softSerialPio, sm, txPin, baud, (options & SERIAL_INVERTED) != 0)) {
+            if (!softSerialTxProgramInit(softSerialPio, sm, txPin, baud, options)) {
                 pio_sm_unclaim(softSerialPio, sm);
                 s->txSm = -1;
                 IORelease(s->txIO); // don't leave the pin marked owned on a failed open
@@ -814,7 +799,7 @@ static serialPort_t *softSerialOpenSlot(picoSoftSerial_t *s, ioTag_t tagTx, ioTa
             }
 
             const uint rxPin = IO_Pin(s->rxIO);
-            rxOk = softSerialRxProgramInit(softSerialPio, sm, rxPin, baud, (options & SERIAL_INVERTED) != 0);
+            rxOk = softSerialRxProgramInit(softSerialPio, sm, rxPin, baud, options);
         }
         if (!rxOk) {
             if (sm >= 0) {

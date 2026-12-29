@@ -241,6 +241,12 @@ static bool isUartTransmitBufferEmpty(const serialPort_t *instance)
     } else
 #endif
     {
+#ifdef PICO
+        // The last characters wait in a 32 byte FIFO that a reset would clear
+        if (uartTxHardwareBusy(uartPort)) {
+            return false;
+        }
+#endif
         return uartPort->port.txBufferTail == uartPort->port.txBufferHead;
     }
 }

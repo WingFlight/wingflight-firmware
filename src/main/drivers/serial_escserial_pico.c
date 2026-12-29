@@ -196,8 +196,10 @@ bool escEnablePassthrough(serialPort_t *escPassthroughPort, const motorDevConfig
 
     if (mode == PROTOCOL_KISSALL) {
         for (int i = 0; i < MAX_SUPPORTED_MOTORS; i++) {
-            if (motorConfig->ioTags[i] != IO_TAG_NONE) {
-                openEscPort(motorConfig->ioTags[i], escBaudrate, mode);
+            if (motorConfig->ioTags[i] != IO_TAG_NONE && !openEscPort(motorConfig->ioTags[i], escBaudrate, mode)) {
+                // More motors than state machines: refuse rather than flash only some ESCs
+                closeEscPorts();
+                break;
             }
         }
     } else {

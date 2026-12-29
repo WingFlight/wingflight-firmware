@@ -48,6 +48,7 @@
  * shifting out (see uartBidirSwitchToTx()/uartBidirSwitchToRx()).
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -253,6 +254,9 @@ static void uartBidirReleasePin(uint32_t pin)
 // never arm one closer than this - settle those on the spot instead.
 #define UART_BIDIR_DRAIN_MIN_LEAD_US 3
 
+// Bytes in the RX FIFO that raise RXIM, as set by uart_set_irqs_enabled()
+#define UART_RX_IRQ_LEVEL 4
+
 static int uartBidirDrainAlarm = -1;
 
 // Instant the turnaround timer is currently set to fire at, 0 when it is not
@@ -314,6 +318,7 @@ static void uartBidirServiceDrains(void)
             uartBidirAlarmTargetUs = earliest;
             return; // armed; the callback will finish the turnaround
         }
+        uartBidirAlarmTargetUs = 0; // missed: nothing is armed any more
         // Lost the race against the deadline - go round again, which now
         // takes the "due now" path above and settles it directly.
     }
@@ -430,6 +435,19 @@ static void uartBidirSwitchToRx(int device)
     }
 
     b->txActive = false;
+
+    // STM32 hears its own transmission and the line going idle after it; here
+    // the receiver was off, so report the end of the burst.
+    serialPort_t *port = &uartDevmap[device]->port.port;
+    if (port->idleCallback) {
+        port->idleCallback();
+    }
+}
+
+// Characters still in the TX FIFO or on the wire
+bool uartTxHardwareBusy(const uartPort_t *s)
+{
+    return uart_get_hw(UART_INST(s->USARTx))->fr & UART_UARTFR_BUSY_BITS;
 }
 
 static void sendBufferToUART(uartPort_t *s, int device)
@@ -472,7 +490,14 @@ static void uartIrqHandler_pico(UARTDevice_e device)
 
     if ((misr & (UART_UARTIMSC_RXIM_BITS | UART_UARTIMSC_RTIM_BITS)) != 0 &&
         (uartHw->imsc & (UART_UARTIMSC_RXIM_BITS | UART_UARTIMSC_RTIM_BITS)) != 0) {
-        while (uart_is_readable(uartInstance)) {
+        const bool idle = misr & UART_UARTIMSC_RTIM_BITS;
+
+        // The receive timeout, our idle detection, only comes while the FIFO
+        // holds something: without it, leave a byte of the (at least)
+        // UART_RX_IRQ_LEVEL behind. If more has arrived, we are back here at once.
+        unsigned limit = (s->port.idleCallback && !idle) ? UART_RX_IRQ_LEVEL - 1 : UINT_MAX;
+
+        while (limit-- && uart_is_readable(uartInstance)) {
             const uint8_t ch = uartHw->dr;
             if (s->port.rxCallback) {
                 s->port.rxCallback(ch, s->port.rxCallbackData);
@@ -480,6 +505,10 @@ static void uartIrqHandler_pico(UARTDevice_e device)
                 s->port.rxBuffer[s->port.rxBufferHead] = ch;
                 s->port.rxBufferHead = (s->port.rxBufferHead + 1) % s->port.rxBufferSize;
             }
+        }
+
+        if (idle && s->port.idleCallback) {
+            s->port.idleCallback();
         }
     }
 

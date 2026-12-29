@@ -224,6 +224,10 @@ void uartSelectPins(UARTDevice_e device, portOptions_e options);
 
 void uartReconfigure(uartPort_t *uartPort);
 
+#ifdef PICO
+bool uartTxHardwareBusy(const uartPort_t *s);
+#endif
+
 void uartConfigureDma(uartDevice_t *uartdev);
 
 void uartDmaIrqHandler(dmaChannelDescriptor_t* descriptor);
