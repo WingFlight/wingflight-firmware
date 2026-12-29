@@ -102,6 +102,10 @@ arming_prevention_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c
 
+asyncfatfs_format_unittest_SRC := \
+		$(USER_DIR)/io/asyncfatfs/asyncfatfs.c \
+		$(USER_DIR)/io/asyncfatfs/fat_standard.c
+
 atomic_unittest_SRC := \
 		$(USER_DIR)/build/atomic.c \
 		$(TEST_DIR)/atomic_unittest_c.c
@@ -160,6 +164,9 @@ blackbox_encoding_unittest_SRC :=  \
 		$(USER_DIR)/common/encoding.c \
 		$(USER_DIR)/common/printf.c \
 		$(USER_DIR)/common/typeconversion.c
+
+bus_i2c_utils_unittest_SRC := \
+		$(USER_DIR)/drivers/bus_i2c_utils.c
 
 cli_unittest_SRC := \
 		$(USER_DIR)/cli/cli.c \
@@ -437,6 +444,13 @@ rcdevice_unittest_SRC := \
 
 rcdevice_unittest_DEFINES := \
 		USE_RCDEVICE=
+
+multicore_ringbuffer_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
+pwm_slice_pico_unittest_SRC := \
+		$(USER_DIR)/drivers/pwm_slice_pico.c \
+		$(USER_DIR)/common/maths.c
 
 pid_unittest_SRC :=  \
 		$(USER_DIR)/common/filter.c \

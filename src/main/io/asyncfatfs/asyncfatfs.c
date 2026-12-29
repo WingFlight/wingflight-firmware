@@ -112,7 +112,7 @@
 // When allocating a freefile, leave this many clusters un-allocated for regular files to use
 #define AFATFS_FREEFILE_LEAVE_CLUSTERS 100
 
-// Give a card that has never been formatted (no boot signature in sector 0) an MBR and a FAT32 volume
+// Give a card that has never been formatted (sector 0 is blank) an MBR and a FAT32 volume
 #define AFATFS_FORMAT_BLANK_CARD
 
 #ifdef AFATFS_FORMAT_BLANK_CARD
@@ -1131,12 +1131,23 @@ static bool afatfs_parseVolumeID(const uint8_t *sector)
 #ifdef AFATFS_FORMAT_BLANK_CARD
 
 /**
- * A card counts as never formatted when sector 0 carries no boot signature at all. Anything else (an MBR with
- * partitions we don't support, a partitionless "superfloppy" volume) might hold the user's data, so is left alone.
+ * A card counts as never formatted when sector 0 is blank: all 0x00 or all 0xFF, as an erased card reads. Anything
+ * else might hold the user's data, so is left alone: partitions we don't support, a partitionless "superfloppy", an
+ * encrypted volume without a boot signature, or an MBR that was corrupted on the way from the card.
  */
 static bool afatfs_sectorIsUnformatted(const uint8_t *sector)
 {
-    return sector[AFATFS_SECTOR_SIZE - 2] != FAT_VOLUME_ID_SIGNATURE_1 || sector[AFATFS_SECTOR_SIZE - 1] != FAT_VOLUME_ID_SIGNATURE_2;
+    if (sector[0] != 0x00 && sector[0] != 0xFF) {
+        return false;
+    }
+
+    for (int i = 1; i < AFATFS_SECTOR_SIZE; i++) {
+        if (sector[i] != sector[0]) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -1147,7 +1158,7 @@ static bool afatfs_formatPlan(void)
     const sdcardMetadata_t *metadata = sdcard_getMetadata();
     afatfsFormat_t *format = &afatfs.format;
 
-    if (metadata->numBlocks <= AFATFS_FORMAT_PARTITION_START_SECTOR) {
+    if (metadata->numBlocks <= AFATFS_FORMAT_PARTITION_START_SECTOR + AFATFS_FORMAT_RESERVED_SECTORS) {
         return false;
     }
 
@@ -1159,6 +1170,11 @@ static bool afatfs_formatPlan(void)
         const uint32_t sectorsAfterReserved = format->partitionSectors - AFATFS_FORMAT_RESERVED_SECTORS;
         const uint32_t divisor = (256 * sectorsPerCluster + AFATFS_NUM_FATS) / 2;
         const uint32_t fatSectors = (sectorsAfterReserved + divisor - 1) / divisor;
+
+        if (sectorsAfterReserved <= AFATFS_NUM_FATS * fatSectors) {
+            continue;
+        }
+
         const uint32_t numClusters = (sectorsAfterReserved - AFATFS_NUM_FATS * fatSectors) / sectorsPerCluster;
 
         if (numClusters > FAT16_MAX_CLUSTERS) {
