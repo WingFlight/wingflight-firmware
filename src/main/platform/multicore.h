@@ -42,8 +42,7 @@ void multicoreStop(void);
 void multicoreExecute(core1_func_t *func);
 void multicoreExecuteBlocking(core1_func_t *func);
 
-// Core-1 task consumer registration (docs/RP2350-Porting-Plan.md's "Core-1
-// task consumer design"). A consumer is a non-blocking, bounded drain
+// Core-1 task consumer registration. A consumer is a non-blocking, bounded drain
 // function core 1's main loop calls once per pass, round-robin with every
 // other registered consumer and the RPC command queue above - so no single
 // consumer can hog core 1 and starve the others. ctx is passed back

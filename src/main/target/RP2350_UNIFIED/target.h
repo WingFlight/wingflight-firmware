@@ -81,7 +81,7 @@
 // exposes that gate pin as a CLI resource (`resource SERIAL_BIDIR_EN <n>
 // <pin>`, n=1/2); boards without the switch simply leave it unset (NONE)
 // and fall back to a bare wire-tie, matching the pre-existing behavior. See
-// drivers/serial_uart_pico.c and docs/RP235XB-Reference-Pinout.md.
+// drivers/serial_uart_pico.c.
 #define USE_SERIAL_BIDIR_SWITCH
 // "Soft serial" on PICO = extra UARTs bit-banged by PIO state machines
 // (drivers/serial_softserial_pico.c) on the PIO_UART_INDEX block - not
@@ -100,8 +100,8 @@
 
 // QMI/QuadSPI driver (drivers/bus_quadspi_pico.c) is compiled but dormant:
 // USE_QUADSPI (+ USE_QUADSPI_DEVICE_1, see fc/init.c) is deliberately not
-// defined - blackbox storage uses external SPI flash / SD-SPI per
-// docs/RP2350-Porting-Plan.md, not the QMI window. QUADSPIDEV_COUNT comes
+// defined - blackbox storage uses external SPI flash / SD-SPI,
+// not the QMI window. QUADSPIDEV_COUNT comes
 // from drivers/bus_quadspi.h once USE_QUADSPI is enabled.
 
 #define USE_I2C
@@ -170,9 +170,9 @@
 #define USE_BARO_BMP581
 #define USE_BARO_SPI_BMP581
 
-// Blackbox storage, decided 2026-08-26 (docs/RP2350-Porting-Plan.md): a
-// dedicated external SPI flash chip and/or an SD card over SPI - not the
-// on-die/QSPI firmware flash (see the porting plan for why). SDIO is
+// Blackbox storage: a dedicated external SPI flash chip and/or an SD card
+// over SPI, not the on-die/QSPI flash the firmware runs from. Erasing that
+// stalls code fetches on both cores, and RP2354 has only 2MB of it. SDIO is
 // STM32-hardware-specific and not applicable to PICO, so SPI-only for the
 // SD card, matching the `SDCARD_SPI`/`ONBOARDFLASH` FEATURES in
 // RP2350_UNIFIED/target.mk (not `SDCARD_SDIO`).
@@ -329,8 +329,7 @@
 // telemetry (rx/fbus.c) is built entirely on it - without it the FBUS driver
 // compiles out its downlink handling and never answers the receiver's polls.
 // USE_BLACKBOX stays enabled (common_pre.h default) now that a real storage
-// backend is in scope - see the SDCARD/FLASH block above and
-// docs/RP2350-Porting-Plan.md's blackbox storage decision.
+// backend is in scope - see the SDCARD/FLASH block above.
 
 // ESC 4-way / AM32/BLHeli forward-programming stays enabled (common_pre.h
 // defaults + common_post.h's USE_SERIAL_4WAY_BLHELI_INTERFACE derivation):

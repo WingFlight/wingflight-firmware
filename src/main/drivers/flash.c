@@ -239,19 +239,9 @@ bool flashDeviceInit(const flashConfig_t *flashConfig)
     return false;
 }
 
-// True once a flash device has actually been detected and its vTable installed.
-//
-// Every accessor below must check this before dereferencing flashDevice.vTable.
-// Boards whose target enables ONBOARDFLASH but have no dataflash chip fitted -
-// e.g. a bare RP2350 board built from the unified target - leave vTable NULL, and
-// a NULL read does NOT fault on RP2350 (address 0 is the readable bootrom). The
-// garbage read back is then called as a function pointer, so the failure mode is
-// a wild jump rather than a clean fault. Guarding at the call sites is not
-// sufficient: CLI, MSP (MSP_DATAFLASH_READ), blackbox and MSC all reach here.
-//
-// Note flashIsReady()/flashWaitForReady() must report *true* when absent. Callers
-// such as cli.c's `while (!flashfsIsReady())` would otherwise spin forever, which
-// would trade a crash for a hang.
+// False on a board without a flash chip, where vTable stays NULL. Reading through it does not fault
+// on RP2350 (address 0 is the boot ROM) but calls a garbage pointer, so every accessor checks this.
+// flashIsReady() and flashWaitForReady() then report true, as callers loop until they do.
 static bool flashDeviceIsPresent(void)
 {
     return flashDevice.vTable != NULL;

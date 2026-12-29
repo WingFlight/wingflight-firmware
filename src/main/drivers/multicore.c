@@ -192,10 +192,8 @@ static void core1_main(void)
     multicoreApplyCore1Irqs();
 
     // This loop is run on the second core. For now the RPC consumer below IS
-    // core 1's task loop; dedicated lock-free ring-buffer consumers for
-    // latency-tolerant work (USB-MSC block I/O, blackbox flush, CLI/MSP
-    // parsing) are designed in docs/RP2350-Porting-Plan.md's "Core-1 task
-    // consumer design" and get added here as those producers materialise.
+    // core 1's task loop; consumers fed by a lock-free ring buffer register
+    // with multicoreRegisterConsumer().
     while (true) {
         // Set by anything that did work this pass; while it stays false there
         // is nothing to come back for, and core 1 sleeps at the bottom of the

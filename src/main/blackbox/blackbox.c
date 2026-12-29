@@ -2486,11 +2486,7 @@ void blackboxInit(void)
 
 #else // !USE_BLACKBOX
 
-// sensors/esc_sensor.c's recordSensorProcess() calls this unconditionally
-// (reachable via a live function-pointer table regardless of whether
-// blackbox logging is actually enabled on this build), so it must still
-// link when USE_BLACKBOX is undefined - true for RP2350_UNIFIED today, and
-// latent (if never previously hit) on any other USE_BLACKBOX-less target.
+// Called by sensors/esc_sensor.c with or without the blackbox
 void blackboxLogCustomData(const uint8_t *ptr, size_t length)
 {
     UNUSED(ptr);

@@ -52,8 +52,7 @@ static vcpPort_t vcpPort = { 0 };
 //
 // So core 0 only ever copies into the ring below and returns; core 1 drains it
 // into the USB stack from its round-robin loop (see multicoreRegisterConsumer()
-// in platform/multicore.h). This is the "work buffers" transport from
-// docs/RP2350-Porting-Plan.md, and the VCP is its first producer.
+// in platform/multicore.h).
 //
 // Without USE_MULTICORE - or if core 1 is not running - registration fails and
 // every path below falls back to writing inline, exactly as before.

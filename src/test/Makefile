@@ -599,6 +599,15 @@ rx_spi_expresslrs_telemetry_unittest_DEFINES := \
 emfat_unittest_SRC := \
 		$(USER_DIR)/msc/emfat.c
 
+flash_no_device_unittest_SRC := \
+		$(USER_DIR)/drivers/flash.c
+
+flash_no_device_unittest_DEFINES := \
+		USE_FLASH_CHIP= \
+		USE_FLASHFS= \
+		USE_SPI= \
+		SPI_IO_CS_CFG=0
+
 flashfs_unittest_SRC := \
 		$(USER_DIR)/io/flashfs.c \
 		$(USER_DIR)/pg/blackbox.c \

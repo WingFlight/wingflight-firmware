@@ -17,8 +17,7 @@
  */
 
 // Generic lock-free single-producer/single-consumer byte ring buffer, for
-// the "work buffers" transport in docs/RP2350-Porting-Plan.md's "Core-1
-// task consumer design" (one per producer/consumer pair - e.g. a future
+// the "work buffers" transport between the cores (one per producer/consumer pair - e.g. a future
 // USB-MSC block-I/O queue or blackbox flush-chunk queue - as distinct from
 // the occasional-one-shot RPC queue_t pair in platform/multicore.h).
 //
