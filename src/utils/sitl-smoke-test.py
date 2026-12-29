@@ -323,12 +323,12 @@ def check_surfaces(msp, outputs, feed, lock):
 
     # The level attitude feed stays fixed throughout. Only the gyro reports
     # the roll, so an estimate-driven lock would miss it. On the ground
-    # the lock has a 25% scale and releases quickly.
+    # the lock has a 25% scale and releases quickly: it leaves 2-3 us, and without it 0.
     s1, s2, _, _ = surfaces(outputs, msp, seconds=0.08, throttle=1000, aux1=1900)
     if lock:
-        if s1 * roll_sign > -7 or s2 * roll_sign < 7:
+        if s1 * roll_sign > -1 or s2 * roll_sign < 1:
             raise Failure("no lock correction after roll: S1 %+.0f S2 %+.0f us" % (s1, s2))
-    elif max(abs(s1), abs(s2)) > 5:
+    elif max(abs(s1), abs(s2)) >= 1:
         raise Failure("residual correction with lock off: S1 %+.0f S2 %+.0f us" % (s1, s2))
     log("PASS after roll stops: S1 %+.0f S2 %+.0f us" % (s1, s2))
 
