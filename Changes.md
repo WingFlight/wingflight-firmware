@@ -2381,6 +2381,13 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### Endless restart after a firmware update with default settings
+
+When the stored version of a parameter group had changed and the board still had
+its untouched defaults, the new defaults were not written and every start reset
+the board again. They are now written once. Ported from
+rotorflight-firmware#662. No MSP or configuration changes.
+
 ### CLI commands with missing arguments or a negative index
 
 `aux`, `adjfunc`, `serial`, `led` and `color` read from a NULL pointer when the
