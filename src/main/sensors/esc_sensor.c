@@ -3962,7 +3962,6 @@ static void xdfly_sensor_process(timeUs_t current_time_us)
         dataUpdateUs = current_time_us;
         totalFrameCount++;
     }
-    checkFrameTimeout(current_time_us, 500000);
 }
 
 static void xdfly_build_req(uint8_t cmd, uint8_t param_idx, uint16_t frame_period, uint16_t frame_timeout)
@@ -4429,8 +4428,10 @@ void escSensorProcess(timeUs_t currentTimeUs)
                 break;
             case ESC_SENSOR_PROTO_XDFLY:
             case ESC_SENSOR_PROTO_ZTW:
-            case ESC_SENSOR_PROTO_OMPHOBBY:            
+            case ESC_SENSOR_PROTO_OMPHOBBY:
                 rrfsmSensorProcess(currentTimeUs);
+                // rrfsmFrameTimeout is 0 after the handshake, and always without one
+                checkFrameTimeout(currentTimeUs, 500000);
                 break;
             case ESC_SENSOR_PROTO_FBUS:
                 break;

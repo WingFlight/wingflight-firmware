@@ -2381,6 +2381,12 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### XDFLY, OMPHOBBY and ZTW ESC telemetry times out
+
+When the ESC stopped sending, the last voltage and current were kept forever. The
+data now becomes invalid after about 5 seconds, as with the other ESC protocols.
+Ported from rotorflight-firmware#661. No MSP or configuration changes.
+
 ### MSP_SET_PASSTHROUGH is refused while armed
 
 Serial passthrough and the ESC 4way interface could be started on an armed board,
