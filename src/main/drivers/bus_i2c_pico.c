@@ -38,9 +38,11 @@
 
 #include "drivers/bus_i2c.h"
 #include "drivers/bus_i2c_impl.h"
+#include "drivers/bus_i2c_utils.h"
 #include "drivers/io.h"
 #include "drivers/io_impl.h"
 #include "drivers/nvic.h"
+#include "drivers/time.h"
 
 // Ensure Pico-specific types are defined
 #include "platform/platform.h"
@@ -51,6 +53,14 @@
                       I2C_IC_INTR_STAT_R_RX_OVER_BITS)
 
 #define I2C_FIFO_BUFFER_DEPTH 16
+
+// Most read commands queued at a time. The register address takes one FIFO
+// entry, and RX_FULL fires at this many bytes received, so a longer batch would
+// leave a byte in flight that the next one does not account for.
+#define I2C_READ_BATCH (I2C_FIFO_BUFFER_DEPTH - 1)
+
+// Longest one byte can take, at 100kHz with the acknowledge
+#define I2C_BYTE_TIME_US 100
 
 static volatile uint16_t i2cErrorCount = 0;
 
@@ -85,10 +95,40 @@ typedef volatile struct {
     uint8_t *data;
     uint8_t len;
     uint8_t bytes_transfered;
-    uint8_t remaining_batches;
+    timeUs_t start_us;
+    uint32_t timeout_us;
 } i2c_context_t;
 
 i2c_context_t i2c_contexts[I2CDEV_COUNT];
+
+static void i2cStart(i2c_context_t *context, uint8_t addr, bool read, uint8_t *data, uint8_t len)
+{
+    i2c_hw_t *hw = context->i2c->hw;
+
+    context->read = read;
+    context->data = data;
+    context->len = len;
+    context->bytes_transfered = 0;
+    context->intr_error_stat = 0;
+    context->timeout_us = I2C_TIMEOUT_US + (len + 2) * I2C_BYTE_TIME_US;
+    context->start_us = microsISR();
+
+    hw->intr_mask = 0;
+    hw->enable = 0;
+    hw->tar = addr;
+    hw->enable = 1;
+    (void)hw->clr_intr; // e.g. the STOP that ended an aborted transfer
+}
+
+// Wait for the transfer to end; i2cBusy() bounds the wait
+static bool i2cWait(I2CDevice device)
+{
+    bool error = false;
+    while (i2cBusy(device, &error)) {
+        // Wait until transfer is complete
+    }
+    return !error;
+}
 
 void i2cPinConfigure(const i2cConfig_t *i2cConfig)
 {
@@ -142,12 +182,7 @@ bool i2cWrite(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t data)
         return false;
     }
 
-    // Wait for completion
-    while (i2cBusy(device, NULL)) {
-        // Wait until transfer is complete
-    }
-
-    return true;
+    return i2cWait(device);
 }
 
 bool i2cWriteBuffer(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, uint8_t *data)
@@ -157,31 +192,15 @@ bool i2cWriteBuffer(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, ui
         return false;
     }
 
-    i2c_inst_t *port = I2C_INST(i2cHardware[device].reg);
-
-    if (!port) {
-        return false;
-    }
-
-    // Check if I2C is busy
-    if (i2cBusy(device, NULL)) {
-        return false;
-    }
-
     i2c_context_t *context = &i2c_contexts[device];
-    i2c_hw_t *hw = port->hw;
+    if (!context->i2c || i2cBusy(device, NULL)) {
+        return false; // no pins assigned, or still at work
+    }
 
-    // Set up transfer parameters
-    context->read = false;
-    context->data = data;
-    context->len = len;
-    context->bytes_transfered = 0;
+    i2c_hw_t *hw = context->i2c->hw;
+
+    i2cStart(context, addr, false, data, len);
     context->state = I2C_STATE_ACTIVE;
-
-    // Set up I2C for transfer
-    hw->enable = 0;
-    hw->tar = addr;
-    hw->enable = 1;
 
     // Preload TX FIFO with all commands for write sequence
     // 1. Register address (normal write, no restart needed)
@@ -210,12 +229,7 @@ bool i2cRead(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, uint8_t* 
         return false;
     }
 
-    // Wait for completion
-    while (i2cBusy(device, NULL)) {
-        // Wait until transfer is complete
-    }
-
-    return true;
+    return i2cWait(device);
 }
 
 static void i2c_load_read_commands(i2c_hw_t *hw, uint8_t len, bool final_batch)
@@ -237,36 +251,20 @@ bool i2cReadBuffer(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, uin
         return false;
     }
 
-    i2c_inst_t *port = I2C_INST(i2cHardware[device].reg);
-
-    if (!port) {
-        return false;
-    }
-
-    // Check if I2C is busy
-    if (i2cBusy(device, NULL)) {
-        return false;
-    }
-
     i2c_context_t *context = &i2c_contexts[device];
-    i2c_hw_t *hw = port->hw;
+    if (!context->i2c || i2cBusy(device, NULL)) {
+        return false; // no pins assigned, or still at work
+    }
 
-    // Set up transfer parameters
-    context->read = true;
-    context->data = buf;
-    context->len = len;
-    context->bytes_transfered = 0;
+    i2c_hw_t *hw = context->i2c->hw;
 
-    // Set up I2C for transfer
-    hw->enable = 0;
-    hw->tar = addr;
-    hw->enable = 1;
+    i2cStart(context, addr, true, buf, len);
 
     // Preload TX FIFO with commands for read sequence
     // 1. Register address (normal write)
     hw->data_cmd = reg;
 
-    if (len <= I2C_FIFO_BUFFER_DEPTH - 1) {
+    if (len <= I2C_READ_BATCH) {
         // Single batch - load all read commands
         context->state = I2C_STATE_ACTIVE;
 
@@ -290,7 +288,7 @@ bool i2cReadBuffer(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, uin
         context->state = I2C_STATE_READ_DATA;
 
         // Load first batch of read commands with restart
-        for (uint8_t i = 0; i < I2C_FIFO_BUFFER_DEPTH - 1; i++) {
+        for (uint8_t i = 0; i < I2C_READ_BATCH; i++) {
             uint32_t cmd = I2C_IC_DATA_CMD_CMD_BITS;
             if (i == 0) {
                 // First command needs restart
@@ -306,31 +304,63 @@ bool i2cReadBuffer(I2CDevice device, uint8_t addr, uint8_t reg, uint8_t len, uin
     return true;
 }
 
+static void i2cHardwareInit(I2CDevice device);
+
+// A held bus ends a transfer with neither a STOP nor an abort: start afresh
+static void i2cRecover(I2CDevice device)
+{
+    const i2cDevice_t *pDev = &i2cDevice[device];
+    i2c_context_t *context = &i2c_contexts[device];
+
+    context->i2c->hw->intr_mask = 0;
+    if (IORead(pDev->scl)) {
+        i2cUnstick(pDev->scl, pDev->sda);
+    }
+    i2cHardwareInit(device);
+
+    context->intr_error_stat = I2C_IC_INTR_STAT_R_TX_ABRT_BITS;
+    i2cErrorCount++;
+}
+
 bool i2cBusy(I2CDevice device, bool *error)
 {
+    if (error) {
+        *error = false;
+    }
+
     if (device == I2CINVALID || device >= I2CDEV_COUNT) {
         return false;
     }
 
-    i2c_inst_t *port = I2C_INST(i2cHardware[device].reg);
-
-    if (!port) {
+    i2c_context_t *context = &i2c_contexts[device];
+    if (!context->i2c) {
         return false;
     }
 
+    // Our own state, then the hardware's: the STOP may still be on its way
+    if (context->state != I2C_STATE_IDLE || (context->i2c->hw->status & I2C_IC_STATUS_ACTIVITY_BITS)) {
+        if (cmpTimeUs(microsISR(), context->start_us) <= (timeDelta_t)context->timeout_us) {
+            return true;
+        }
+        i2cRecover(device);
+    }
+
     if (error) {
-        *error = 0;
+        *error = context->intr_error_stat != 0;
     }
+    return false;
+}
 
-    // Check if we have a transfer in progress via our state machine
-    i2c_context_t *context = &i2c_contexts[device];
-    if (context->state != I2C_STATE_IDLE) {
-        return true;
+static void i2cDrainRxFifo(i2c_context_t *i2c_context)
+{
+    i2c_hw_t *hw = i2c_context->i2c->hw;
+
+    while (hw->rxflr > 0) {
+        const uint8_t byte = hw->data_cmd & I2C_IC_DATA_CMD_DAT_BITS;
+        if (i2c_context->bytes_transfered < i2c_context->len) {
+            i2c_context->data[i2c_context->bytes_transfered++] = byte;
+        }
     }
-
-    // Also check hardware status
-    uint32_t status_reg = port->hw->status;
-    return (status_reg & I2C_IC_STATUS_ACTIVITY_VALUE_ACTIVE) != 0;
 }
 
 static void i2c_handle_error(i2c_context_t *i2c_context, uint32_t intr_stat)
@@ -374,10 +404,8 @@ static void i2c_irq_handler(i2c_context_t *i2c_context)
         (void)hw->clr_stop_det;
 
         // Read any remaining data from RX FIFO
-        if (i2c_context->read) {
-            while (hw->rxflr > 0) {
-                i2c_context->data[i2c_context->bytes_transfered++] = (uint8_t)(hw->data_cmd & I2C_IC_DATA_CMD_DAT_BITS);
-            }
+        if (i2c_context->read && i2c_context->state != I2C_STATE_IDLE) {
+            i2cDrainRxFifo(i2c_context);
         }
 
         // Transfer complete
@@ -388,17 +416,15 @@ static void i2c_irq_handler(i2c_context_t *i2c_context)
 
     // Handle RX FIFO full for multi-batch reads
     if ((intr_stat & I2C_IC_INTR_STAT_R_RX_FULL_BITS) && i2c_context->state == I2C_STATE_READ_DATA) {
-        // Read current batch from RX FIFO (should be <= I2C_FIFO_BUFFER_DEPTH bytes)
-        while (hw->rxflr > 0) {
-            i2c_context->data[i2c_context->bytes_transfered++] = (uint8_t)(hw->data_cmd & I2C_IC_DATA_CMD_DAT_BITS);
-        }
+        // The whole batch has arrived
+        i2cDrainRxFifo(i2c_context);
 
         // Check if more batches are needed
         if (i2c_context->bytes_transfered < i2c_context->len) {
             // Calculate how many bytes are left to read
             uint8_t remaining_bytes = i2c_context->len - i2c_context->bytes_transfered;
-            uint8_t batch_size = MIN(remaining_bytes, I2C_FIFO_BUFFER_DEPTH);
-            bool final_batch = (remaining_bytes <= I2C_FIFO_BUFFER_DEPTH);
+            uint8_t batch_size = MIN(remaining_bytes, I2C_READ_BATCH);
+            bool final_batch = (remaining_bytes <= I2C_READ_BATCH);
 
             // Load next batch of read commands
             i2c_load_read_commands(hw, batch_size, final_batch);
@@ -421,6 +447,34 @@ static void i2c_irq1_handler(void)
     i2c_irq_handler(&i2c_contexts[I2CDEV_1]);
 }
 
+// Controller and pins, also to get out of a hung transfer
+static void i2cHardwareInit(I2CDevice device)
+{
+    const i2cDevice_t *pDev = &i2cDevice[device];
+    const uint8_t sclPin = IO_Pin(pDev->scl);
+    const uint8_t sdaPin = IO_Pin(pDev->sda);
+    i2c_inst_t *i2c = I2C_INST(pDev->reg);
+
+    i2c_init(i2c, 1000 * pDev->clockSpeed);
+
+    // Set up GPIO pins for I2C
+    gpio_set_function(sdaPin, GPIO_FUNC_I2C);
+    gpio_set_function(sclPin, GPIO_FUNC_I2C);
+
+    // Enable internal pull-up resistors
+    gpio_pull_up(sdaPin);
+    gpio_pull_up(sclPin);
+
+    i2c_contexts[device].i2c = i2c;
+    i2c_contexts[device].state = I2C_STATE_IDLE;
+
+    // Enable the default interrupts
+    i2c->hw->intr_mask = DEF_I2C_INTR;
+
+    // RX_FULL once a whole batch is in (fires above the threshold)
+    i2c->hw->rx_tl = I2C_READ_BATCH - 1;
+}
+
 void i2cInit(I2CDevice device)
 {
     if (device == I2CINVALID) {
@@ -438,37 +492,14 @@ void i2cInit(I2CDevice device)
         return;
     }
 
-    const uint8_t sclPin = IO_Pin(scl);
-    const uint8_t sdaPin = IO_Pin(sda);
-
     // Set owners
     IOInit(scl, OWNER_I2C_SCL, RESOURCE_INDEX(device));
     IOInit(sda, OWNER_I2C_SDA, RESOURCE_INDEX(device));
 
-    // Initialise device
-    i2c_init(I2C_INST(hardware->reg), 1000 * pDev->clockSpeed);
+    // A warm reset can leave a slave holding SDA in the middle of a byte
+    i2cUnstick(scl, sda);
 
-    // Set up GPIO pins for I2C
-    gpio_set_function(sdaPin, GPIO_FUNC_I2C);
-    gpio_set_function(sclPin, GPIO_FUNC_I2C);
-
-    // Enable internal pull-up resistors
-    gpio_pull_up(sdaPin);
-    gpio_pull_up(sclPin);
-
-    i2c_contexts[device].i2c = I2C_INST(i2cHardware[device].reg);
-    i2c_contexts[device].state = I2C_STATE_IDLE;
-
-    // Enable the default interrupts
-    I2C_INST(hardware->reg)->hw->intr_mask = DEF_I2C_INTR;
-
-    // Set FIFO thresholds
-    // The reg takes up one position in the output FIFO and if
-    // I2C_FIFO_BUFFER_DEPTH bytes are written following this
-    // then a race condition occurs where if that byte isn't
-    // consumed quickly enough by the hardware a TX_ABORT occurs.
-    // Thus the rx_tl must be set to interrupt with one byte less.
-    I2C_INST(hardware->reg)->hw->rx_tl = I2C_FIFO_BUFFER_DEPTH - 2;
+    i2cHardwareInit(device);
 
     // Register the I2C interrupt handler
     switch (device) {
