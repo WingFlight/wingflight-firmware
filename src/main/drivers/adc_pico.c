@@ -70,9 +70,8 @@
 // adcOperatingConfig[] (size ADC_CHANNEL_COUNT) is the shared/generic array
 // defined in drivers/adc.c and consumed by adcIsEnabled()/blackbox/voltage/
 // current sensors; reuse it here (instead of a PICO-local one) so those
-// callers see PICO's real ADC state. Only the first 4 slots (indices
-// ADC_BATTERY/ADC_CURRENT/ADC_RSSI/ADC_VBEC = 0..3) are ever populated below,
-// matching this driver's 4-channel round-robin/DMA design (see PICO_ADC_MAX_CHANNELS).
+// callers see PICO's real ADC state. At most PICO_ADC_MAX_CHANNELS of its
+// inputs are enabled at a time.
 // NOTE the ring buffer is not using the last two positions, and wrapping to
 // a position up to two sizes before set write address. Hence the padding.
 static volatile uint16_t picoAdcValues[PICO_ADC_MAX_CHANNELS] __attribute__((aligned(PICO_ADC_MAX_CHANNELS * sizeof(uint16_t))));
@@ -114,13 +113,16 @@ void adcInit(const adcConfig_t *config)
         adcOperatingConfig[ADC_RSSI].tag = config->rssi.ioTag;
     }
 
-    // Note: wingflight has no vbat/current/rssi/external1-only 4-channel ADC
-    // config (betaflight's newer generalized layout); map betaflight's PICO
-    // "external1" slot onto wingflight's ADC_VBEC (the only one of
-    // vbec/vbus/vext whose AdcChannel enum value, 3, fits within the 4-slot
-    // adcOperatingConfig[] array used by this round-robin PICO ADC driver).
     if (config->vbec.enabled) {
         adcOperatingConfig[ADC_VBEC].tag = config->vbec.ioTag;
+    }
+
+    if (config->vbus.enabled) {
+        adcOperatingConfig[ADC_VBUS].tag = config->vbus.ioTag;
+    }
+
+    if (config->vext.enabled) {
+        adcOperatingConfig[ADC_VEXT].tag = config->vext.ioTag;
     }
 
     if (config->current.enabled) {
@@ -141,6 +143,10 @@ void adcInit(const adcConfig_t *config)
 
         if (channel < 0) {
             continue;
+        }
+
+        if (!(mask & (1u << channel)) && popcount(mask) >= PICO_ADC_MAX_CHANNELS) {
+            continue; // the DMA ring holds four; the first four inputs win
         }
 
         adcOperatingConfig[i].adcChannel = channel;

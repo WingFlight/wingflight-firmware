@@ -230,6 +230,8 @@ void spiInitDevice(SPIDevice device)
     IOInit(IOGetByTag(spi->mosi), OWNER_SPI_MOSI, RESOURCE_INDEX(device));
 
     spi_init(SPI_INST(spi->dev), SPI_SPEED_20MHZ);
+    // spi_init() leaves mode 0; the bus starts out as mode 3 (leadingEdge false)
+    spi_set_format(SPI_INST(spi->dev), SPI_DATAWIDTH, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
 
     gpio_set_function(IO_PINBYTAG(spi->miso), GPIO_FUNC_SPI);
     gpio_set_function(IO_PINBYTAG(spi->mosi), GPIO_FUNC_SPI);
