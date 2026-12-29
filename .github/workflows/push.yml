@@ -9,7 +9,6 @@ on:
 env:
 
   TARGETS: unified
-  RP2350_TARGETS: RP2350A RP2350B RP2354A RP2354B
 
 jobs:
 
@@ -20,11 +19,12 @@ jobs:
     steps:
     - name: Check out repository
       uses: actions/checkout@v4
-      with:
-        submodules: recursive
 
     - name: Install ARM tools
       run: make arm_sdk_install
+
+    - name: Check out the pico-sdk
+      run: make pico_sdk_install
 
     - name: Set build variables
       run: |
@@ -37,7 +37,7 @@ jobs:
     # Each RP2350/RP2354 variant produces a UF2 (the family's default make
     # goal); no separate per-target uf2 invocation needed.
     - name: Build UF2 files for RP2350/RP2354 targets
-      run: make ${{ env.RP2350_TARGETS }} FC_VER_SUFFIX="${{ env.GIT_VER }}" FLASH_CONFIG_ERASE=yes
+      run: make rp2350 FC_VER_SUFFIX="${{ env.GIT_VER }}" FLASH_CONFIG_ERASE=yes
 
     - name: Move HEX/UF2
       run: mv -v obj/*STM32*.hex obj/*.uf2 .

@@ -14,12 +14,12 @@ jobs:
     steps:
     - name: Check out repository
       uses: actions/checkout@v4
-      with:
-        # pico-sdk submodule needed for the RP2350/RP2354 builds
-        submodules: recursive
 
     - name: Install ARM tools
       run: make arm_sdk_install
+
+    - name: Check out the pico-sdk
+      run: make pico_sdk_install
 
     - name: Set build variables
       run: |

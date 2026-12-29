@@ -9,6 +9,12 @@
 #   - OSD (PICO/osd/*) is intentionally NOT ported - dropped per project scope.
 #
 
+ifeq ($(wildcard $(LIB_MODULES_DIR)/pico-sdk/lib/tinyusb/src/tusb.c),)
+ifeq ($(filter clean% pico_sdk_install,$(MAKECMDGOALS)),)
+$(error The pico-sdk is missing. Run 'make pico_sdk_install' to check it out)
+endif
+endif
+
 ifeq ($(DEBUG_HARDFAULTS),RP2350)
 CFLAGS          += -DDEBUG_HARDFAULTS
 endif
