@@ -223,6 +223,25 @@ bool isEscSensorActive(void)
     return escSensorPort != NULL || isMotorProtocolCastlePWM();
 }
 
+// An FBUS ESC can start late or stop reporting. Its RPM then reads 0, which the
+// governor must not take for a stopped motor.
+bool isEscSensorRpmAvailable(uint8_t motorNumber)
+{
+    if (escSensorConfig()->protocol != ESC_SENSOR_PROTO_FBUS)
+        return true;
+
+#if defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER)
+    if (motorNumber == 0 && isFbusEscTransportAvailable() && fbusSensorHasEscData()) {
+        fbusEscData_t escData;
+        fbusSensorGetEscData(&escData);
+        return escData.hasRpm;
+    }
+#else
+    UNUSED(motorNumber);
+#endif
+    return false;
+}
+
 uint32_t getEscSensorRPM(uint8_t motorNumber)
 {
     escSensorData_t *data = getEscSensorData(motorNumber);
