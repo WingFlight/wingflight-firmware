@@ -179,9 +179,18 @@ int calcMotorRPM(uint8_t motor, int erpm)
 }
 
 
+static bool isRpmSourceReporting(uint8_t motor)
+{
+#ifdef USE_ESC_SENSOR
+    if (motorRpmSource[motor] == RPM_SRC_ESC_SENSOR)
+        return isEscSensorRpmAvailable(motor);
+#endif
+    return motorRpmSource[motor] != RPM_SRC_NONE;
+}
+
 bool isMotorRpmSourceActive(uint8_t motor)
 {
-    return (motor < motorCount && motorRpmSource[motor] != RPM_SRC_NONE);
+    return (motor < motorCount && isRpmSourceReporting(motor));
 }
 
 bool isMotorFastRpmSourceActive(uint8_t motor)
@@ -191,7 +200,7 @@ bool isMotorFastRpmSourceActive(uint8_t motor)
 
 bool isRpmSourceActive(void)
 {
-    return (motorRpmSource[0] != RPM_SRC_NONE);
+    return isRpmSourceReporting(0);
 }
 
 bool areMotorsRunning(void)
@@ -227,7 +236,9 @@ INIT_CODE void rpmSourceInit(void)
         else
 #endif
 #ifdef USE_ESC_SENSOR
-        if (featureIsEnabled(FEATURE_ESC_SENSOR) && isEscSensorActive())
+        // An FBUS ESC sends its first values only after this has run
+        if (featureIsEnabled(FEATURE_ESC_SENSOR) &&
+            (isEscSensorActive() || escSensorConfig()->protocol == ESC_SENSOR_PROTO_FBUS))
             motorRpmSource[i] = RPM_SRC_ESC_SENSOR;
         else
 #endif

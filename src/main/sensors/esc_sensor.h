@@ -54,6 +54,7 @@ void escSensorProcess(timeUs_t currentTime);
 void validateAndFixEscSensorConfig(void);
 
 bool isEscSensorActive(void);
+bool isEscSensorRpmAvailable(uint8_t motorNumber);
 
 uint32_t getEscSensorRPM(uint8_t motorNumber);
 escSensorData_t *getEscSensorData(uint8_t motorNumber);
