@@ -3,6 +3,27 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Tune Advisor measures DAMPED
+
+The Tune Advisor statistics (`flight/tune_advisor.c`) are rebuilt for DAMPED.
+Per axis the flight controller now measures:
+
+- **Wobble**: a regular 2-12 Hz swing while the stick is held still, by
+  throttle. The gain is too high.
+- **Stops**: the bounce-back after a stick release, and how often the gyro
+  reached its `gyro_authority` cap doing it.
+- **Turn**: how fast the model turns for the stick, and how much of the stick's
+  travel the gyro takes away in a turn. This gives the value for
+  `damped_stick_rate`.
+
+Only armed, airborne DAMPED flight counts, not ANGLE, ATT HOLD, TRAINER, the GPS
+modes, failsafe, MANUAL, PASSTHROUGH, reversed (4D) flight or `pid_mode` 0. The
+flight controller changes no setting itself.
+
+**MSP.** `0x5F18` replies with payload version 3 (41 bytes); versions 1 and 2
+described RATE. Radio scripts from before this do not read it. `0x5F19` (clear)
+is unchanged.
+
 ## RATE mode and Trim Capture removed
 
 **Before updating: a model flown in RATE flies DAMPED afterwards.** The RATE
@@ -23,9 +44,7 @@ instead: they would also remove the trim in DAMPED and MANUAL.
   `setpoint_boost_gain` on yaw have no effect now.
 - **Prop hang** relax in DAMPED lets go of the lock on roll. There is no I to
   bleed; its I handling acts only while it fades out into a mode with I.
-- **Tune Advisor** measured RATE only and is compiled out
-  (`USE_TUNE_ADVISOR`) until it is rebuilt for DAMPED. `0x5F18` and `0x5F19`
-  answer with an error.
+- **Tune Advisor** measured RATE only. It now measures DAMPED, see below.
 - **Modes.** Boxes 60 (TRIM CAPTURE) and 66 (RATE) are no longer offered.
   Leftover assignments, and conditions linked to them, are cleared on load. The
   IDs, mode bits 11 and 15 and parameter group 1031 stay reserved.

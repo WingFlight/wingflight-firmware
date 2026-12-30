@@ -15,25 +15,27 @@
  * along with this software. If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Tune advisor: in-flight statistics on how the airframe answers the rate loop, read over
-// MSP (MSP2_WING_TUNE_ADVISOR) by the radio/Configurator, which turn them into per-axis advice.
+// Tune advisor: in-flight statistics on how the airframe answers in DAMPED, read over MSP
+// (MSP2_WING_TUNE_ADVISOR) by the radio, which turns them into per-axis advice.
 // The firmware only measures; the advice rules live in the clients so they can change without
 // a flash.
 //
-// Only plain rate flight counts: armed, airborne, the body actually rotating recently, and no
-// leveling/hold/trainer/manual/passthrough layer changing the setpoint.
+// Only plain DAMPED flight counts: armed, airborne, the body actually rotating recently, and no
+// leveling/hold/trainer/manual/passthrough layer, nor reversed flight.
 //
-// Feed-forward match. F sends the setpoint straight to the surfaces, so gyro / setpoint says how
-// well F fits the airframe: 1.0 = the aircraft flies the rate it is asked for, above 1 = F is hot.
-// The aircraft answers late (servo, aero), so the setpoint is compared delayed by 0..250 ms and
-// the delay with the best correlation wins. Samples with a saturated surface are left out: there
-// the rate is capped by travel, not by F. The ratio is also split by stick size (large requests
-// run out of authority) and by throttle (prop wash raises authority, and TPA does not scale F).
+// Wobble. With the stick held still, a gain that is too high makes the axis swing at a steady 2 to
+// 12 Hz. Gusts do not swing regularly, and a bounce after an input dies out, so only several
+// even half swings in a row count. Split by throttle, as prop wash raises the surfaces' authority.
 //
-// Stick releases. After a roll/pitch/yaw input of at least TA_RELEASE_SP_MIN is released and
-// the stick stays centred, the opposite-sign rate peak within TA_RELEASE_WINDOW is the rebound.
-// The controller's counter-surface and I at release are kept next to it, so a client can tell
-// airframe rebound (small counter-surface, I near 0: needs damping) from I-term push-back.
+// Stops. After an input is released and the stick stays centred, the opposite-sign rate peak
+// within TA_RELEASE_WINDOW is the rebound: too little damping. Stops where P + D reached the
+// gyro_authority cap are counted apart, as more P does nothing for those.
+//
+// Turn. The gyro also damps the turn the stick asks for, which takes away stick travel, unless
+// damped_stick_rate tells it how fast the aircraft turns (updateCommandedRate() in flight/pid.c).
+// That rate is measured here: gyro / stick shape, extrapolated to full stick. The aircraft
+// answers late (servo, aero), so the stick is compared delayed by 0..250 ms and the delay with the
+// best correlation wins. Samples with a saturated surface are left out.
 //
 // Tunes. Statistics never mix two tunes: the tune is checked when arming, and in flight after a
 // profile switch, an adjustment or an MSP write of the tune. There are two sets. Switching to
@@ -58,13 +60,14 @@
 #ifndef UNIT_TEST
 #include "config/config.h"
 
-#include "fc/rc.h"
 #include "fc/rc_rates.h"
 #include "fc/runtime_config.h"
 
 #include "flight/airborne.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
+#include "flight/reverse_flight.h"
+#include "flight/setpoint.h"
 
 #include "pg/pid.h"
 #include "pg/rates.h"
@@ -73,8 +76,8 @@
 #include "tune_advisor.h"
 
 typedef struct {
-    float ab;                   // sum setpoint * gyro
-    float aa;                   // sum setpoint^2
+    float ab;                   // sum stick * gyro
+    float aa;                   // sum stick^2
     float bb;                   // sum gyro^2
     uint32_t count;
 } taSums_t;
@@ -87,45 +90,56 @@ typedef enum {
 
 typedef struct {
     taReleaseState_e state;
-    float spMax, spMin;         // setpoint extremes while the stick was out
+    float stickMax, stickMin;   // stick extremes while it was out
     float gyroMax, gyroMin;
     float sign;                 // direction of the input that was released
-    float spPeak;               // |setpoint| peak of that input
+    float stickPeak;            // stick peak of that input
     float gyroPeak;             // rate peak in that direction
     float rebound;              // opposite-direction rate peak after release
-    float counter;              // opposite-direction surface peak after release
-    float iterm;                // I at release, positive = opposing the input
+    float counter;              // peak P + D against the input after release
+    uint16_t capped;            // samples at the gyro_authority cap after release
     uint16_t since;             // samples since release
 } taRelease_t;
 
+typedef struct {
+    float stickRef;             // where the stick is held
+    uint16_t still;             // samples it has been there
+    float mean;                 // slow average of the rate
+    bool positive;              // side of the current half swing
+    uint16_t length;            // its samples so far
+    float peak, surface;        // its rate and P + D peaks
+    uint16_t lastLength;        // the half swing before
+    float lastPeak;
+    uint16_t halves;            // even half swings in a row
+    uint16_t samples;           // their samples
+} taWobble_t;
+
 // Running state of one axis: follows the last samples, whatever the tune
 typedef struct {
-    float spHist[TA_LAG_MAX + 1];
-    float deflHist[TA_LAG_MAX + 1];
-    bool okHist[TA_LAG_MAX + 1];    // sample was usable for the FF match
+    float stickHist[TA_LAG_MAX + 1];
+    bool okHist[TA_LAG_MAX + 1];    // sample was usable for the turn match
 
     taRelease_t rel;
+    taWobble_t wob;
 } taAxis_t;
 
 // Statistics of one axis on one tune
 typedef struct {
     taSums_t lag[TA_LAG_MAX + 1];
     uint8_t bestLag;
-    taSums_t spBand[TA_SP_BAND_COUNT];
-    taSums_t thrBand[TA_THR_BAND_COUNT];
 
-    uint32_t fullCount;
-    uint32_t fullSatCount;
-    float fullRate;             // sum of rate in the stick direction
-    float fullSetpoint;         // sum of |setpoint|
-    float fullMaxRate;
+    float sumLoss;              // P + D against the turn, surface units
+    float sumThrow;             // the stick's surface command
 
     uint16_t releases;
     uint16_t bigRebounds;
+    uint16_t cappedStops;
     float sumRebound;
-    float sumOvershoot;
     float sumCounter;
-    float sumIterm;
+
+    taWobbleBand_t wobble[TA_THR_BAND_COUNT];
+    uint32_t wobbleHalves;
+    uint32_t wobbleSamples;
 } taStats_t;
 
 // Statistics measured on one tune
@@ -273,93 +287,53 @@ static void updateBestLag(taStats_t *st)
     }
 }
 
-static bool ffUsable(float setpoint, bool saturated)
+static void processTurn(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
 {
-    const float a = fabsf(setpoint);
-    return a >= TA_SP_MIN && !saturated;
-}
-
-static void processFeedforward(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
-{
-    const float sp = s->setpoint[axis];
+    const float stick = s->stick[axis];
     const float gyro = s->gyro[axis];
+    const bool usable = s->valid && !s->saturated[axis];
 
-    ax->spHist[pos] = sp;
-    ax->deflHist[pos] = s->deflection[axis];
-    ax->okHist[pos] = s->valid && ffUsable(sp, s->saturated[axis]);
+    ax->stickHist[pos] = stick;
+    ax->okHist[pos] = usable && fabsf(stick) >= TA_TURN_STICK_MIN;
 
-    if (!s->valid || s->saturated[axis])
+    if (!usable)
         return;
 
     const uint32_t filled = MIN(ta.sampleCount, (uint32_t)(TA_LAG_MAX + 1));
 
     for (uint32_t lag = 0; lag < filled; lag++) {
         const uint8_t i = (pos + TA_LAG_MAX + 1 - lag) % (TA_LAG_MAX + 1);
-        const float a = ax->spHist[i];
-        if (ax->okHist[i] && fabsf(a) < TA_SP_HIGH)
-            addSums(&st->lag[lag], a, gyro);
+        if (ax->okHist[i])
+            addSums(&st->lag[lag], ax->stickHist[i], gyro);
     }
 
-    if (st->bestLag >= filled)
-        return;
-
-    const uint8_t i = (pos + TA_LAG_MAX + 1 - st->bestLag) % (TA_LAG_MAX + 1);
-    const float a = ax->spHist[i];
-
-    if (!ax->okHist[i])
-        return;
-
-    const float mag = fabsf(a);
-    const int band = (mag < TA_SP_MID) ? TA_SP_BAND_LOW : (mag < TA_SP_HIGH) ? TA_SP_BAND_MID : TA_SP_BAND_HIGH;
-    addSums(&st->spBand[band], a, gyro);
-
-    if (mag < TA_SP_HIGH) {
-        const int thr = (s->throttle < TA_THR_LOW) ? TA_THR_BAND_LOW : (s->throttle < TA_THR_HIGH) ? TA_THR_BAND_MID : TA_THR_BAND_HIGH;
-        addSums(&st->thrBand[thr], a, gyro);
+    // Travel the gyro takes from the stick while the aircraft turns the way it is asked to
+    if (ax->okHist[pos] && stick * gyro > 0) {
+        const float dir = (stick > 0) ? 1.0f : -1.0f;
+        st->sumLoss -= dir * s->damping[axis];
+        st->sumThrow += fabsf(s->throwOut[axis]);
     }
 }
 
-// Rate now against the full-stick request one best-lag ago, as for the FF match. Direction comes
-// from the setpoint, not the stick: yaw is negated between the two (setpoint.c).
-static void processFullStick(const taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
-{
-    const uint8_t lag = (ta.sampleCount > (uint32_t)st->bestLag) ? st->bestLag : 0;
-    const uint8_t i = (pos + TA_LAG_MAX + 1 - lag) % (TA_LAG_MAX + 1);
-    const float sp = ax->spHist[i];
-
-    if (!s->valid || fabsf(ax->deflHist[i]) < TA_FULL_STICK)
-        return;
-
-    const float dir = (sp >= 0) ? 1.0f : -1.0f;
-    const float rate = dir * s->gyro[axis];
-
-    st->fullCount++;
-    if (s->saturated[axis])
-        st->fullSatCount++;
-    st->fullRate += rate;
-    st->fullSetpoint += fabsf(sp);
-    st->fullMaxRate = MAX(st->fullMaxRate, rate);
-}
-
-static void releaseStart(taRelease_t *r, float sp, float gyro)
+static void releaseStart(taRelease_t *r, float stick, float gyro)
 {
     r->state = TA_REL_ACTIVE;
-    r->spMax = r->spMin = sp;
+    r->stickMax = r->stickMin = stick;
     r->gyroMax = r->gyroMin = gyro;
 }
 
 static void releaseFinish(taRelease_t *r, taStats_t *st)
 {
-    if (r->spPeak >= TA_RELEASE_SP_MIN && r->gyroPeak >= TA_RELEASE_GYRO_MIN) {
+    if (r->stickPeak >= TA_RELEASE_STICK_MIN && r->gyroPeak >= TA_RELEASE_GYRO_MIN) {
         const float rebound = MAX(r->rebound, 0.0f) / r->gyroPeak;
 
         st->releases++;
         if (rebound >= TA_REBOUND_BIG)
             st->bigRebounds++;
+        if (r->capped >= TA_CAPPED_MIN)
+            st->cappedStops++;
         st->sumRebound += rebound;
-        st->sumOvershoot += r->gyroPeak / r->spPeak;
         st->sumCounter += MAX(r->counter, 0.0f);
-        st->sumIterm += r->iterm;
     }
 
     r->state = TA_REL_IDLE;
@@ -368,9 +342,9 @@ static void releaseFinish(taRelease_t *r, taStats_t *st)
 static void processRelease(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis)
 {
     taRelease_t *r = &ax->rel;
-    const float sp = s->setpoint[axis];
+    const float stick = s->stick[axis];
     const float gyro = s->gyro[axis];
-    const bool centred = fabsf(sp) < TA_STICK_CENTER;
+    const bool centred = fabsf(stick) < TA_STICK_CENTER;
 
     if (!s->valid || st->releases == UINT16_MAX) {
         r->state = TA_REL_IDLE;
@@ -380,23 +354,23 @@ static void processRelease(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_
     switch (r->state) {
         case TA_REL_IDLE:
             if (!centred)
-                releaseStart(r, sp, gyro);
+                releaseStart(r, stick, gyro);
             break;
 
         case TA_REL_ACTIVE:
             if (!centred) {
-                r->spMax = MAX(r->spMax, sp);
-                r->spMin = MIN(r->spMin, sp);
+                r->stickMax = MAX(r->stickMax, stick);
+                r->stickMin = MIN(r->stickMin, stick);
                 r->gyroMax = MAX(r->gyroMax, gyro);
                 r->gyroMin = MIN(r->gyroMin, gyro);
             }
             else {
-                r->sign = (r->spMax >= -r->spMin) ? 1.0f : -1.0f;
-                r->spPeak = (r->sign > 0) ? r->spMax : -r->spMin;
+                r->sign = (r->stickMax >= -r->stickMin) ? 1.0f : -1.0f;
+                r->stickPeak = (r->sign > 0) ? r->stickMax : -r->stickMin;
                 r->gyroPeak = (r->sign > 0) ? r->gyroMax : -r->gyroMin;
                 r->rebound = -r->sign * gyro;
-                r->counter = -r->sign * s->pidSum[axis];
-                r->iterm = -r->sign * s->iterm[axis];
+                r->counter = -r->sign * s->damping[axis];
+                r->capped = s->capped[axis] ? 1 : 0;
                 r->since = 0;
                 r->state = TA_REL_RELEASED;
             }
@@ -406,18 +380,107 @@ static void processRelease(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_
             if (!centred) {
                 if (r->since >= TA_RELEASE_MIN_QUIET)
                     releaseFinish(r, st);
-                releaseStart(r, sp, gyro);
+                releaseStart(r, stick, gyro);
                 break;
             }
             r->since++;
             if (r->since <= TA_RELEASE_PEAK_TAIL)
                 r->gyroPeak = MAX(r->gyroPeak, r->sign * gyro);
             r->rebound = MAX(r->rebound, -r->sign * gyro);
-            r->counter = MAX(r->counter, -r->sign * s->pidSum[axis]);
+            r->counter = MAX(r->counter, -r->sign * s->damping[axis]);
+            if (s->capped[axis])
+                r->capped++;
             if (r->since >= TA_RELEASE_WINDOW)
                 releaseFinish(r, st);
             break;
     }
+}
+
+static void wobbleRestart(taWobble_t *w)
+{
+    w->length = 0;
+    w->peak = w->surface = 0;
+    w->lastLength = 0;
+    w->lastPeak = 0;
+    w->halves = 0;
+    w->samples = 0;
+}
+
+// The rate crossed its mean: judge the half swing that ended
+static void wobbleHalfSwing(taWobble_t *w, taStats_t *st, taWobbleBand_t *band)
+{
+    const bool swing = w->length >= TA_WOBBLE_HALF_MIN && w->length <= TA_WOBBLE_HALF_MAX &&
+                       w->peak >= TA_WOBBLE_GYRO_MIN && w->surface >= TA_WOBBLE_SURFACE_MIN;
+    const bool even = w->halves == 0 ||
+                      (w->peak >= TA_WOBBLE_KEEP * w->lastPeak &&
+                       w->length <= 2 * w->lastLength && w->lastLength <= 2 * w->length);
+
+    if (!swing) {
+        w->halves = 0;
+        w->samples = 0;
+    }
+    else if (!even) {
+        w->halves = 1;
+        w->samples = w->length;
+    }
+    else {
+        w->halves++;
+        w->samples += w->length;
+
+        // The half swings before it was recognised count too, once it is
+        if (w->halves >= TA_WOBBLE_HALVES) {
+            const uint16_t halves = (w->halves == TA_WOBBLE_HALVES) ? w->halves : 1;
+            const uint16_t samples = (w->halves == TA_WOBBLE_HALVES) ? w->samples : w->length;
+            band->wobble += samples;
+            st->wobbleHalves += halves;
+            st->wobbleSamples += samples;
+            w->halves = TA_WOBBLE_HALVES + 1;
+            w->samples = 0;
+        }
+    }
+
+    w->lastLength = w->length;
+    w->lastPeak = w->peak;
+    w->length = 0;
+    w->peak = w->surface = 0;
+}
+
+static void processWobble(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, bool steady)
+{
+    taWobble_t *w = &ax->wob;
+    const float gyro = s->gyro[axis];
+
+    if (!steady || fabsf(s->stick[axis] - w->stickRef) > TA_STILL_BAND) {
+        w->stickRef = s->stick[axis];
+        w->still = 0;
+        w->mean = gyro;
+        wobbleRestart(w);
+        return;
+    }
+
+    w->mean += (gyro - w->mean) / TA_WOBBLE_AVG_SAMPLES;
+
+    if (w->still < TA_STILL_SETTLE) {
+        w->still++;
+        return;
+    }
+
+    taWobbleBand_t *band = &st->wobble[(s->throttle < TA_THR_LOW) ? TA_THR_BAND_LOW :
+                                       (s->throttle < TA_THR_HIGH) ? TA_THR_BAND_MID : TA_THR_BAND_HIGH];
+    band->steady++;
+
+    const float swing = gyro - w->mean;
+    const bool positive = swing >= 0;
+
+    if (positive != w->positive) {
+        wobbleHalfSwing(w, st, band);
+        w->positive = positive;
+    }
+
+    if (w->length < UINT16_MAX)
+        w->length++;
+    w->peak = MAX(w->peak, fabsf(swing));
+    w->surface = MAX(w->surface, fabsf(s->damping[axis]));
 }
 
 void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
@@ -431,13 +494,14 @@ void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
     else if (ta.sinceMotion < UINT16_MAX)
         ta.sinceMotion++;
 
+    const bool steady = s->valid && ta.sinceMotion <= TA_STEADY_HOLD;
     tuneAdvisorSample_t gated = *s;
     gated.valid = s->valid && ta.sinceMotion <= TA_MOTION_HOLD;
-    ta.collecting = gated.valid;
+    ta.collecting = steady;
 
     taSet_t *set = &ta.set[ta.active];
 
-    if (gated.valid) {
+    if (steady) {
         set->validSamples++;
         set->flightSamples++;
     }
@@ -449,9 +513,9 @@ void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
         taAxis_t *ax = &ta.axis[axis];
         taStats_t *st = &set->axis[axis];
 
-        processFeedforward(ax, st, &gated, axis, ta.histPos);
-        processFullStick(ax, st, &gated, axis, ta.histPos);
+        processTurn(ax, st, &gated, axis, ta.histPos);
         processRelease(ax, st, &gated, axis);
+        processWobble(ax, st, s, axis, steady);
 
         if ((ta.sampleCount % TA_SAMPLE_HZ) == 0)
             updateBestLag(st);
@@ -465,33 +529,24 @@ void tuneAdvisorGetAxis(int axis, tuneAdvisorAxis_t *out)
 
     memset(out, 0, sizeof(*out));
 
-    out->ffCount = best->count;
-    out->ffGain = sumsGain(best);
-    out->ffCorr = sumsCorr(best);
-    out->ffLagMs = st->bestLag * (1000 / TA_SAMPLE_HZ);
-
-    for (int i = 0; i < TA_SP_BAND_COUNT; i++) {
-        out->spBand[i].gain = sumsGain(&st->spBand[i]);
-        out->spBand[i].count = st->spBand[i].count;
-    }
-    for (int i = 0; i < TA_THR_BAND_COUNT; i++) {
-        out->thrBand[i].gain = sumsGain(&st->thrBand[i]);
-        out->thrBand[i].count = st->thrBand[i].count;
-    }
-
-    out->fullCount = st->fullCount;
-    out->fullSatCount = st->fullSatCount;
-    out->fullRatio = (st->fullSetpoint > 0) ? st->fullRate / st->fullSetpoint : 0;
-    out->fullMaxRate = st->fullMaxRate;
+    out->turnCount = best->count;
+    out->turnRate = MAX(sumsGain(best), 0.0f);
+    out->turnCorr = sumsCorr(best);
+    out->turnLagMs = st->bestLag * (1000 / TA_SAMPLE_HZ);
+    out->stickLoss = (st->sumThrow > 0) ? constrainf(st->sumLoss / st->sumThrow, 0, 1) : 0;
 
     out->releases = st->releases;
     out->bigRebounds = st->bigRebounds;
+    out->cappedStops = st->cappedStops;
     if (st->releases) {
         out->meanRebound = st->sumRebound / st->releases;
-        out->meanOvershoot = st->sumOvershoot / st->releases;
         out->meanCounter = st->sumCounter / st->releases;
-        out->meanIterm = st->sumIterm / st->releases;
     }
+
+    for (int i = 0; i < TA_THR_BAND_COUNT; i++)
+        out->wobble[i] = st->wobble[i];
+    if (st->wobbleSamples)
+        out->wobbleHz = (float)st->wobbleHalves * TA_SAMPLE_HZ / (2 * st->wobbleSamples);
 }
 
 uint32_t tuneAdvisorGetValidSamples(void)
@@ -506,6 +561,8 @@ bool tuneAdvisorIsCollecting(void)
 
 #ifndef UNIT_TEST
 
+#define HASH_START  2166136261u
+
 static uint32_t hashBytes(uint32_t h, const void *data, size_t len)
 {
     const uint8_t *p = data;
@@ -515,51 +572,75 @@ static uint32_t hashBytes(uint32_t h, const void *data, size_t len)
     return h;
 }
 
+#define HASH(h, field)  hashBytes(h, &(field), sizeof(field))
+
 // The hashes cover anything that changes what the statistics describe. Worked out when arming and
 // after a change in flight (tuneAdvisorTuneChanged()), so the numbers always belong to one tune.
 void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
 {
     const pidProfile_t *pid = currentPidProfile;
     const controlRateConfig_t *rate = currentControlRateProfile;
-    uint32_t h;
 
     memset(tune, 0, sizeof(*tune));
 
     tune->pidProfile = getCurrentPidProfileIndex();
     tune->rateProfile = getCurrentControlRateProfileIndex();
 
-    h = 2166136261u;
-    h = hashBytes(h, pid->pid, sizeof(pid->pid));
-    h = hashBytes(h, pid->master_gain, sizeof(pid->master_gain));
-    h = hashBytes(h, pid->iterm_relax, sizeof(pid->iterm_relax));
-    h = hashBytes(h, &pid->pid_mode, sizeof(pid->pid_mode));
-    h = hashBytes(h, pid->gyro_cutoff, sizeof(pid->gyro_cutoff));
-    h = hashBytes(h, pidAxisConfigs(tune->pidProfile), sizeof(pidAxisConfig_t));
-    tune->pidHash = h;
+    const pidAxisConfig_t *axisConfig = pidAxisConfigs(tune->pidProfile);
+    const stickRateConfig_t *stickRate = stickRateConfigs(tune->pidProfile);
+    const throwConfig_t *throws = throwConfigs(tune->rateProfile);
 
-    h = 2166136261u;
-    h = hashBytes(h, rate->rcRates, sizeof(rate->rcRates));
-    h = hashBytes(h, rate->rcExpo, sizeof(rate->rcExpo));
-    // The rate loop's feedforward is F % of the throw at the full-stick rate
-    h = hashBytes(h, throwConfigs(tune->rateProfile), sizeof(throwConfig_t));
-    tune->rateHash = h;
+    // Settings that act on every axis
+    uint32_t shared = HASH_START;
+    shared = HASH(shared, pid->pid_mode);
+    shared = HASH(shared, pid->fw_tpa_gain);
+    shared = HASH(shared, pid->fw_tpa_curve);
+    shared = hashBytes(shared, fwSpaConfigs(tune->pidProfile), sizeof(fwSpaConfig_t));
+    shared = hashBytes(shared, dampedLockConfigs(tune->pidProfile), sizeof(dampedLockConfig_t));
+
+    tune->pidHash = shared;
+    tune->rateHash = HASH_START;
 
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
         tune->P[axis] = pid->pid[axis].P;
-        tune->F[axis] = pid->pid[axis].F;
-        tune->B[axis] = pid->pid[axis].B;
-        tune->relax[axis] = pid->iterm_relax[axis];
-        tune->rcRate[axis] = rate->rcRates[axis];
+        tune->D[axis] = pid->pid[axis].D;
+        tune->authority[axis] = axisConfig->gyro_authority[axis];
+        tune->stickRate[axis] = stickRate->rate[axis];
+
+        uint32_t p = shared;
+        p = HASH(p, tune->P[axis]);
+        p = HASH(p, tune->D[axis]);
+        p = HASH(p, tune->authority[axis]);
+        p = HASH(p, tune->stickRate[axis]);
+        p = HASH(p, pid->master_gain[axis]);
+        p = HASH(p, pid->gain_curve[axis]);
+        p = HASH(p, pid->gyro_cutoff[axis]);
+        tune->pidHash = HASH(tune->pidHash, p);
+
+        uint32_t r = HASH_START;
+        r = HASH(r, rate->rcExpo[axis]);
+        r = HASH(r, throws->stick_throw[axis]);
+        tune->rateHash = HASH(tune->rateHash, r);
+
+        const uint32_t both = HASH(p, r);
+        tune->axisHash[axis] = both ^ (both >> 16);
     }
 }
 
-// Written for the RATE base mode, which is removed: in DAMPED pidRateAxis() is false, so nothing is
-// measured. The feature is off (USE_TUNE_ADVISOR, target/common_pre.h) until it is rebuilt for DAMPED.
-static bool plainRateFlight(void)
+static bool plainDampedFlight(void)
 {
-    return ARMING_FLAG(ARMED) && isAirborne() &&
-        !FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                     LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE);
+    if (!ARMING_FLAG(ARMED) || !isAirborne() || currentPidProfile->pid_mode == 0 ||
+        FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
+                    LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE))
+        return false;
+
+    // Reversed flight (4D): the gyro is turned round or fading
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+        if (reverseFlightGetAxisFactor(axis) < 1.0f)
+            return false;
+    }
+
+    return true;
 }
 
 void tuneAdvisorTuneChanged(void)
@@ -581,6 +662,7 @@ void tuneAdvisorUpdate(float dT)
     ta.wasArmed = armed;
 
     const pidAxisData_t *pd = pidGetAxisData();
+    const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
     tuneAdvisorSample_t *acc = &ta.acc;
 
     if (ta.accCount == 0) {
@@ -588,17 +670,18 @@ void tuneAdvisorUpdate(float dT)
         ta.accValid = true;
     }
 
-    ta.accValid = ta.accValid && plainRateFlight();
+    ta.accValid = ta.accValid && plainDampedFlight();
     acc->throttle += getThrottle();
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        // A DAMPED axis has no rate command to compare with: it reads as at rest
-        if (!pidRateAxis(axis))
-            continue;
-        acc->setpoint[axis] += pd[axis].setPoint;
+        const float damping = pd[axis].P + pd[axis].D;
+        // Just below the cap, as the terms are scaled to it
+        const float cap = 0.0099f * constrain(axisConfig->gyro_authority[axis], GYRO_AUTHORITY_MIN, 100);
+
+        acc->stick[axis] += getThrowSetpoint(axis) / getSetpointFullRate(axis);
         acc->gyro[axis] += pd[axis].gyroRate;
-        acc->iterm[axis] += pd[axis].I;
-        acc->pidSum[axis] += pd[axis].pidSum;
-        acc->deflection[axis] += getRcDeflection(axis);
+        acc->damping[axis] += damping;
+        acc->throwOut[axis] += pd[axis].F;
+        acc->capped[axis] |= fabsf(damping) >= cap;
         acc->saturated[axis] |= pidAxisSaturated(axis);
     }
     ta.accCount++;
@@ -625,11 +708,10 @@ void tuneAdvisorUpdate(float dT)
     acc->valid = ta.accValid;
     acc->throttle *= k;
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        acc->setpoint[axis] *= k;
+        acc->stick[axis] *= k;
         acc->gyro[axis] *= k;
-        acc->iterm[axis] *= k;
-        acc->pidSum[axis] *= k;
-        acc->deflection[axis] *= k;
+        acc->damping[axis] *= k;
+        acc->throwOut[axis] *= k;
     }
 
     tuneAdvisorProcessSample(acc);
