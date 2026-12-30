@@ -3,6 +3,19 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## DAMPED lock is on by default, at 50%
+
+**After updating, every model flies with the DAMPED lock at 50%, whatever was
+saved before.** `damped_lock` now defaults to 50 instead of 0 (off), the same as
+a lock knob at centre: up to about 1% of surface travel. Set it to 0 for plain
+DAMPED. A mapped lock knob still replaces the saved strength.
+
+`PG_DAMPED_LOCK_CONFIG` goes to version 1, so `damped_lock`,
+`damped_lock_leak_time`, `damped_lock_deadband` and `damped_lock_relax_time` go
+back to their defaults in all PID profiles. A strength saved on older firmware
+meant a different amount of lock. Restoring an old CLI `diff` brings the old
+numbers back: check them. See `src/main/pg/pid.c`.
+
 ## Tune Advisor measures DAMPED
 
 The Tune Advisor statistics (`flight/tune_advisor.c`) are rebuilt for DAMPED.
@@ -29,7 +42,7 @@ is unchanged.
 **Before updating: a model flown in RATE flies DAMPED afterwards.** The RATE
 switch does nothing any more. The stick moves the surfaces through the throw
 and the gyro only damps; nothing holds the attitude unless the DAMPED lock is
-on (`damped_lock`, default 0, off) or ATT HOLD is used. Set the throws before
+on (`damped_lock`) or ATT HOLD is used. Set the throws before
 the first flight: they, not the Rate setting, decide the control travel.
 
 **A trim saved with Trim Capture is no longer applied.** ANGLE, ATT HOLD and
