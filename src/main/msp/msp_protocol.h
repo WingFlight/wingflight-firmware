@@ -407,25 +407,19 @@
 // because the decoder had not taken the previous frame), U8 length, then the frame from
 // its address byte to its CRC. Frames in a reply are removed from the capture.
 #define MSP2_WING_CRSF_SNIFFER                0x5F3D
-// Base mode and throws (flight/base_mode.c, throwConfig_t, pidAxisConfig_t).
+// DAMPED base mode and throws (flight/pid.c, throwConfig_t, pidAxisConfig_t).
 // Reply: U8 payload version (5), U8 x3 throw (%) of the current rate profile,
 // U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current PID profile, then
-// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected), then of the current
-// PID profile, from version 5 the DAMPED lock (dampedLockConfig_t): U8 strength, leak time,
-// deadband, relax time, then, if the reply has it, U8 rate_mode (bit 0 roll, 1 pitch, 2 yaw: the RATE
-// switch applies to the axis, else it stays DAMPED). The throws share the axis expo
+// U8 0 (read only, was the RATE status), then of the current PID profile, from version 5 the DAMPED
+// lock (dampedLockConfig_t): U8 strength, leak time, deadband, relax time, then, if the reply has it,
+// U8 0 (was rate_mode, the axes the removed RATE switch applied to). The throws share the axis expo
 // (MSP_RC_TUNING). Then, if the reply has it, U16 x3 damped_stick_rate (deg/s, 0 = off) of the PID
 // profile. Set: the same settings without the version byte and status, 20 bytes, or 14 without
-// damped_stick_rate, or 13 without rate_mode, or 9 without the lock too; what is left out keeps its value.
+// damped_stick_rate, or 13 without the rate_mode byte, or 9 without the lock too; what is left out
+// keeps its value and the rate_mode byte is ignored.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
-// Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0
-// ground save being reported, bit 1 in-flight capture in use), S16 x3 saved trim, S16 x3 trim in
-// use (us from rc_center), U8 reason the last request was refused or ended without a trim
-// (trimCaptureReason_e, from version 2). Set: U8 action, 1 ground save (disarmed, sticks still 1 s), 2 clear
-// the saved trim. Both actions are refused (error) while armed.
-#define MSP2_WING_TRIM_CAPTURE                0x5F40
-#define MSP2_WING_SET_TRIM_CAPTURE            0x5F41
+// 0x5F40 and 0x5F41 were MSP2_WING_TRIM_CAPTURE and MSP2_WING_SET_TRIM_CAPTURE (removed) -- do not reuse
 
 // Bidirectional (4D) throttle and reverse flight (pg/reverse_flight.h), and its live state
 #define MSP2_WING_REVERSE_FLIGHT_CONFIG       0x5F42

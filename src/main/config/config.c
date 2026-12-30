@@ -208,7 +208,7 @@ static void validateAndFixRatesSettings(void)
     }
 }
 
-// F is RATE's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
+// F is the rate loop's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
 // profile saved outside that range (F was an absolute gain up to PID_GAIN_MAX) into it before
 // it's loaded. Master gain saved
 // under the old 25-1000 limit is pulled into MASTER_GAIN_MIN-MASTER_GAIN_MAX the same way,
@@ -349,17 +349,21 @@ static void validateAndFixConfig(void)
         removeModeActivationCondition(BOXGPSRESCUE);
     }
 
-    // BOXTRADITIONAL is retired: DAMPED, the default base mode, flies without I, and RATE is the
-    // switch (flight/base_mode.c). Clear a leftover assignment the same way.
-    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
-        removeModeActivationCondition(BOXTRADITIONAL);
+    // BOXTRADITIONAL, BOXRATE and BOXTRIMCAPTURE are retired: DAMPED is the only base mode
+    // (flight/pid.c). Clear leftover assignments the same way.
+    static const boxId_e retiredBoxes[] = { BOXTRADITIONAL, BOXRATE, BOXTRIMCAPTURE };
+    for (unsigned i = 0; i < ARRAYLEN(retiredBoxes); i++) {
+        if (isModeActivationConditionPresent(retiredBoxes[i])) {
+            removeModeActivationCondition(retiredBoxes[i]);
+        }
     }
 
     // A condition linked to a retired mode would follow a mode that never turns on, and the box
     // lookups for it (CLI aux, MSP) find nothing: clear it too
     for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
-        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL) {
+        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL ||
+            mac->linkedTo == BOXRATE || mac->linkedTo == BOXTRIMCAPTURE) {
             memset(mac, 0, sizeof(*mac));
         }
     }

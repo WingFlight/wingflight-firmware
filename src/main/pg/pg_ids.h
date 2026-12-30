@@ -182,7 +182,7 @@
 #define PG_SNAP_RELAX_CONFIG         1022
 #define PG_PROP_HANG_CONFIG          1023
 // 1024 was PG_SERVO_TRIMS (removed with the servo trim system) -- do not reuse
-#define PG_TRIM_CAPTURE_CONFIG       1031
+// 1031 was PG_TRIM_CAPTURE_CONFIG (removed with Trim Capture) -- do not reuse
 #define PG_FBUS_MUX_FPGA_CONFIG      1025
 #define PG_REVERSE_FLIGHT_CONFIG     1026
 #define PG_SERVO_NAMES               1027
@@ -190,7 +190,7 @@
 #define PG_THROW_CONFIG              1029
 #define PG_DAMPED_LOCK_CONFIG        1032
 #define PG_STICK_RATE_CONFIG         1033
-// 1030 was PG_BASE_MODE_CONFIG (rate_default removed; RATE is the RATE switch) -- do not reuse
+// 1030 was PG_BASE_MODE_CONFIG (rate_default removed) -- do not reuse
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

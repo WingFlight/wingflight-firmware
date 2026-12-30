@@ -465,7 +465,7 @@ TEST_F(DampedLockTest, CommandedPitchInBankedTurnBuildsNoError)
     }
 }
 
-// Where another loop closes the axis (RATE, leveling, ATT HOLD), pid.c passes weight 0
+// Where another loop closes the axis (leveling, ATT HOLD), pid.c passes weight 0
 TEST_F(DampedLockTest, StepsAsideAtWeightZero)
 {
     damped = false;

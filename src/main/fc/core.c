@@ -81,7 +81,6 @@
 #include "flight/trainer.h"
 #include "flight/atthold.h"
 #include "flight/damped_lock.h"
-#include "flight/trim_capture.h"
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
@@ -784,17 +783,6 @@ void processRxModes(timeUs_t currentTimeUs)
     } else {
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
-
-    // DAMPED or RATE (baseModeUpdate()) is decided in RX_STATE_UPDATE, after updateRcCommands()
-    // (fc/tasks.c)
-
-#ifdef USE_SERVOS
-    if (IS_RC_MODE_ACTIVE(BOXTRIMCAPTURE)) {
-        ENABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
-    } else {
-        DISABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
-    }
-#endif // USE_SERVOS
 
     if (!cliMode) {
         processRcAdjustments();

@@ -100,8 +100,6 @@
 #include "flight/reverse_flight.h"
 #include "flight/servos.h"
 #include "flight/tune_advisor.h"
-#include "flight/base_mode.h"
-#include "flight/trim_capture.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -138,7 +136,6 @@
 #include "pg/bus_servo.h"
 #include "pg/logic_condition.h"
 #include "pg/servo_name.h"
-#include "pg/trim_capture.h"
 #include "pg/reverse_flight.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
@@ -1477,44 +1474,17 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     }
 #endif
 
-#ifdef USE_SERVOS
-    case MSP2_WING_TRIM_CAPTURE: {
-        // U8 payload version (2), U8 state (trimCaptureState_e), U8 flags (bit 0 the CAPTURED
-        // shown is a ground save, bit 1 an in-flight capture is in use instead of the saved
-        // trim), S16 x3 saved trim (us from rc_center, roll/pitch/yaw), S16 x3 trim in use now,
-        // then from version 2 U8 reason (trimCaptureReason_e) the last request was refused or
-        // ended without a trim.
-        uint8_t flags = 0;
-        if (trimCaptureSaved())
-            flags |= BIT(0);
-        if (trimCaptureFlightActive())
-            flags |= BIT(1);
-        sbufWriteU8(dst, 2);
-        sbufWriteU8(dst, trimCaptureGetState());
-        sbufWriteU8(dst, flags);
-        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
-            sbufWriteU16(dst, (uint16_t)trimCaptureConfig()->offset[axis]);
-        }
-        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
-            sbufWriteU16(dst, (uint16_t)(int16_t)lrintf(trimCaptureGetChannelOffsetUs(axis)));
-        }
-        sbufWriteU8(dst, trimCaptureGetReason());
-        break;
-    }
-#endif
-
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default (RATE is the RATE switch), 5 adds the DAMPED lock
+        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default, 5 adds the DAMPED lock
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->gyro_authority[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
-        sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
-                         (baseModeRateSelected() ? BIT(1) : 0));
+        sbufWriteU8(dst, 0); // was the RATE status, RATE is removed
         // Version 5: DAMPED lock (flight/damped_lock.c)
         {
             const dampedLockConfig_t *lock = dampedLockConfigs(getCurrentPidProfileIndex());
@@ -1523,12 +1493,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, lock->deadband);
             sbufWriteU8(dst, lock->relax_time);
         }
-        // The axes the RATE switch applies to. Last and still version 5, as clients refuse a
-        // version they don't know but read past an extra byte.
-        uint8_t rateAxes = 0;
-        for (int i = 0; i < 3; i++)
-            rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
-        sbufWriteU8(dst, rateAxes);
+        // Was rate_mode, RATE is removed. Kept, and still version 5: clients refuse a version they
+        // don't know, and find the stick rates after this byte.
+        sbufWriteU8(dst, 0);
         for (int i = 0; i < 3; i++)
             sbufWriteU16(dst, stickRateConfigs(getCurrentPidProfileIndex())->rate[i]);
         break;
@@ -3466,7 +3433,14 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 
                     i = sbufReadU8(src);
                     const box_t *linkedBox = findBoxByPermanentId(i);
-                    mac->linkedTo = linkedBox ? linkedBox->boxId : 0;
+                    if (!linkedBox) {
+                        // Linked to a mode this build doesn't have: without the link the condition
+                        // would turn its mode on by itself
+                        memset(mac, 0, sizeof(*mac));
+                        rcControlsInit();
+                        return MSP_RESULT_ERROR;
+                    }
+                    mac->linkedTo = linkedBox->boxId;
                 }
                 rcControlsInit();
             } else {
@@ -4987,31 +4961,6 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
 #endif
 
-#ifdef USE_SERVOS
-    case MSP2_WING_SET_TRIM_CAPTURE:
-        // U8 action: 1 save (a ground save, as the TRIM CAPTURE switch disarmed: the sticks
-        // have to stay still for 1 s; the result is in MSP2_WING_TRIM_CAPTURE and the System
-        // Status telemetry), 2 clear the saved trim. Disarmed only; an error when refused.
-        if (sbufBytesRemaining(src) < 1) {
-            return MSP_RESULT_ERROR;
-        }
-        switch (sbufReadU8(src)) {
-            case 1:
-                if (!trimCaptureRequestSave(micros())) {
-                    return MSP_RESULT_ERROR;
-                }
-                break;
-            case 2:
-                if (!trimCaptureClearSaved()) {
-                    return MSP_RESULT_ERROR;
-                }
-                break;
-            default:
-                return MSP_RESULT_ERROR;
-        }
-        break;
-#endif
-
 #if defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER)
     case MSP2_WING_CLEAR_FBUS_SENSORS:
         fbusSensorClearObserved();
@@ -5056,10 +5005,10 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
         // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
-        // with the DAMPED lock (version 5), 14 with rate_mode or 20 with damped_stick_rate
-        // too; what is left out keeps its value. Throws are clamped where they are used, the axis
+        // with the DAMPED lock (version 5), 14 with the old rate_mode byte (ignored) or 20 with
+        // damped_stick_rate too; what is left out keeps its value. Throws are clamped where they are used, the axis
         // settings on load (pidLoadProfile()).
-        // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
+        // Refused while armed: these decide how DAMPED flies and MANUAL's travel, which are set
         // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
         if ((dataSize != 9 && dataSize != 13 && dataSize != 14 && dataSize != 20) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
@@ -5080,9 +5029,7 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
         }
         if (dataSize >= 14) {
-            const uint8_t rateAxes = sbufReadU8(src);
-            for (int i = 0; i < 3; i++)
-                axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
+            sbufReadU8(src); // was rate_mode
         }
         if (dataSize >= 20) {
             stickRateConfig_t *stickRate = stickRateConfigsMutable(getCurrentPidProfileIndex());

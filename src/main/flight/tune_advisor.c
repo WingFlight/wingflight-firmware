@@ -540,7 +540,7 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     h = 2166136261u;
     h = hashBytes(h, rate->rcRates, sizeof(rate->rcRates));
     h = hashBytes(h, rate->rcExpo, sizeof(rate->rcExpo));
-    // RATE's feedforward is F % of the throw at the full-stick rate
+    // The rate loop's feedforward is F % of the throw at the full-stick rate
     h = hashBytes(h, throwConfigs(tune->rateProfile), sizeof(throwConfig_t));
     tune->rateHash = h;
 
@@ -553,10 +553,11 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
     }
 }
 
-// RATE base mode only: in DAMPED the stick is a throw, not a rate command
+// Written for the RATE base mode, which is removed: in DAMPED pidRateAxis() is false, so nothing is
+// measured. The feature is off (USE_TUNE_ADVISOR, target/common_pre.h) until it is rebuilt for DAMPED.
 static bool plainRateFlight(void)
 {
-    return ARMING_FLAG(ARMED) && isAirborne() && FLIGHT_MODE(RATE_MODE) &&
+    return ARMING_FLAG(ARMED) && isAirborne() &&
         !FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
                      LOITER_MODE | RTH_MODE | PASSTHROUGH_MODE | MANUAL_MODE);
 }
@@ -590,14 +591,14 @@ void tuneAdvisorUpdate(float dT)
     ta.accValid = ta.accValid && plainRateFlight();
     acc->throttle += getThrottle();
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        // An axis kept DAMPED in RATE has no rate command to compare with: it reads as at rest
+        // A DAMPED axis has no rate command to compare with: it reads as at rest
         if (!pidRateAxis(axis))
             continue;
         acc->setpoint[axis] += pd[axis].setPoint;
         acc->gyro[axis] += pd[axis].gyroRate;
         acc->iterm[axis] += pd[axis].I;
         acc->pidSum[axis] += pd[axis].pidSum;
-        acc->deflection[axis] += getRcControlDeflection(axis);
+        acc->deflection[axis] += getRcDeflection(axis);
         acc->saturated[axis] |= pidAxisSaturated(axis);
     }
     ta.accCount++;

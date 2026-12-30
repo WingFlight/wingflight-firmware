@@ -3,6 +3,50 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## RATE mode and Trim Capture removed
+
+**Before updating: a model flown in RATE flies DAMPED afterwards.** The RATE
+switch does nothing any more. The stick moves the surfaces through the throw
+and the gyro only damps; nothing holds the attitude unless the DAMPED lock is
+on (`damped_lock`, default 0, off) or ATT HOLD is used. Set the throws before
+the first flight: they, not the Rate setting, decide the control travel.
+
+**A trim saved with Trim Capture is no longer applied.** ANGLE, ATT HOLD and
+the thrust vector loop read an offset radio trim as stick input again. Trim the
+model mechanically, or raise `roll_deadband`, `pitch_deadband` and
+`yaw_deadband` past the trim.
+
+- DAMPED is the only base mode. The rate loop (P/I/D/F/B on a rate command)
+  still runs on roll and pitch under ANGLE, failsafe, GPS rescue, LOITER and
+  RTH, and P and I in ATT HOLD and TRAINER as before. The Rate setting still
+  caps the ANGLE rate and scales the stick for the thrust vector loop. F, B and
+  `setpoint_boost_gain` on yaw have no effect now.
+- **Prop hang** relax in DAMPED lets go of the lock on roll. There is no I to
+  bleed; its I handling acts only while it fades out into a mode with I.
+- **Tune Advisor** measured RATE only and is compiled out
+  (`USE_TUNE_ADVISOR`) until it is rebuilt for DAMPED. `0x5F18` and `0x5F19`
+  answer with an error.
+- **Modes.** Boxes 60 (TRIM CAPTURE) and 66 (RATE) are no longer offered.
+  Leftover assignments, and conditions linked to them, are cleared on load. The
+  IDs, mode bits 11 and 15 and parameter group 1031 stay reserved.
+- **MSP.** `0x5F40` and `0x5F41` (Trim Capture) are removed and answer with an
+  error. `MSP2_WING_BASE_MODE_CONFIG` keeps payload version 5 and its length:
+  the status and `rate_mode` bytes are 0, and the set message ignores
+  `rate_mode`.
+- **CLI.** `roll_rate_mode`, `pitch_rate_mode`, `yaw_rate_mode` and
+  `trim_capture_roll`, `_pitch`, `_yaw` are removed. Delete these lines, and the
+  `aux` lines of boxes 60 and 66, from an older backup before restoring it. An
+  `aux` line that names a mode the firmware doesn't have, or is linked to one,
+  now clears its slot and reports an error. It used to leave the slot on ARM,
+  with that line's switch and range. `MSP_SET_MODE_RANGE` refuses a condition
+  linked to such a mode.
+- **Telemetry and logs.** System Status bits 22-23 and 29 are always 0. The
+  CRSF texts `RATE` and `TRIM CAPTURE` and the Blackbox header `rate_mode` are
+  gone.
+- No other stored setting is reset.
+
+See `flight/pid.c`, `flight/setpoint.c`, `config/config.c`.
+
 ## DAMPED lock strength
 
 100% now gives the previous 20% correction, capped at 2.1% of surface

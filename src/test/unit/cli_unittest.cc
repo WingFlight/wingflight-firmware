@@ -191,6 +191,26 @@ TEST(CLIUnittest, TestIncompleteCommands)
 }
 
 // A negative index must be refused before it is used on the arrays.
+// A mode this build doesn't have (66 was RATE) must not leave the slot on mode 0, which is ARM
+TEST(CLIUnittest, TestAuxUnknownMode)
+{
+    for (const char *args : { "0 66 1 1700 2100 0 0", "0 66 1 1700 2100", "0 1 3 900 2100 1 66" }) {
+        char cmdline[64];
+        strcpy(cmdline, args);
+        modeActivationConditionsMutable(0)->range.endStep = 48;
+        cliAux("aux", cmdline);
+        const modeActivationCondition_t *mac = modeActivationConditions(0);
+        EXPECT_EQ(0, mac->modeId) << args;
+        EXPECT_EQ(mac->range.startStep, mac->range.endStep) << args;
+    }
+
+    char cmdline[] = "0 1 3 900 2100 0 0";
+    cliAux("aux", cmdline);
+    EXPECT_EQ(BOXANGLE, modeActivationConditions(0)->modeId);
+    EXPECT_LT(modeActivationConditions(0)->range.startStep, modeActivationConditions(0)->range.endStep);
+    memset(modeActivationConditionsMutable(0), 0, sizeof(modeActivationCondition_t));
+}
+
 TEST(CLIUnittest, TestNegativeIndex)
 {
     char cmdline[] = "-1 0,0,0";

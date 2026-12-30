@@ -35,7 +35,6 @@ extern "C" {
 #include "fc/rc_controls.h"
 #include "flight/airborne.h"
 #include "flight/atthold.h"
-#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
@@ -116,7 +115,6 @@ void writeEEPROMDelayed(int) {}
 // Wingflight-only callees of core.c
 void attHoldSetState(bool) {}
 void dampedLockSetState(bool) {}
-void trimCaptureUpdate(timeUs_t) {}
 float getAltitude(void) { return 0; }
 float getThrottle(void) { return 0; }
 float getThrottleSigned(void) { return 0; }

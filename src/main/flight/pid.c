@@ -72,32 +72,39 @@ STATIC_UNIT_TESTED FAST_DATA_ZERO_INIT pidData_t pid;
 
 
 
-//// Base modes (DAMPED / RATE, see flight/base_mode.c)
+/*
+ * Base mode: DAMPED
+ *
+ * With no MANUAL, PASSTHROUGH or leveling mode active the aircraft flies DAMPED: the stick moves
+ * the surface through the throw (getThrowSetpoint()), and the gyro only damps rotation, P on the
+ * gyro and D, capped by gyro_authority. No I, so trims and flaps work as on an aircraft without a
+ * gyro.
+ *
+ * The rate loop (stick or leveling as a rate command, P/I/D/F/B) runs under the leveling modes.
+ */
 
-// The F gain as RATE's feedforward match, 0..PID_F_GAIN_MAX percent as a fraction
+// The F gain as the rate loop's feedforward match, 0..PID_F_GAIN_MAX percent as a fraction
 static float pidFeedforwardMatch(uint16_t value)
 {
     return MIN(value, PID_F_GAIN_MAX) * 0.01f;
 }
 
-// True where the stick is a rate command and the loop is closed on it: RATE, on the axes the
-// profile gives to it (rate_mode), and roll and pitch under ANGLE and the modes leveling with it
-// (failsafe, GPS rescue, LOITER, RTH), whose setpoint is the leveling loop's rate. Everywhere
-// else the base mode is DAMPED.
+// True where the setpoint is a rate command and the loop is closed on it: roll and pitch under
+// ANGLE and the modes leveling with it (failsafe, GPS rescue, LOITER, RTH), whose setpoint is the
+// leveling loop's rate. Everywhere else the axis is DAMPED.
 bool pidRateAxis(int axis)
 {
-    if (FLIGHT_MODE(RATE_MODE) && pid.rateMode[axis])
-        return true;
-
 #ifdef USE_ACC
     if (axis != FD_YAW && FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
         return true;
+#else
+    UNUSED(axis);
 #endif
 
     return false;
 }
 
-// P and I on: RATE and leveling (pidRateAxis()), and, on top of DAMPED, an ATT HOLD axis that
+// P and I on: leveling (pidRateAxis()), and, on top of DAMPED, an ATT HOLD axis that
 // is holding and the acro trainer while it limits, which close their own loop on their error.
 static float pidClosedLoopTarget(int axis)
 {
@@ -122,7 +129,7 @@ static float commandedWeightTarget(void)
     return FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE | RTH_MODE) ? 0.0f : 1.0f;
 }
 
-// Kf in use, per deg/s: the throw at the full-stick rate. In RATE scaled by the feedforward
+// Kf in use, per deg/s: the throw at the full-stick rate. In the rate loop scaled by the feedforward
 // match (the F gain); in DAMPED exactly the throw, so with the throw setpoint F is the throw
 // shape times stick_throw whatever the gains. Faded with the stick path between the two.
 static float pidAxisKf(int axis)
@@ -725,7 +732,6 @@ void INIT_CODE pidLoadProfile(const pidProfile_t *pidProfile)
     for (int i = 0; i < PID_AXIS_COUNT; i++) {
         pid.itermStickLimit[i] = MIN(pidAxisConfig->iterm_stick_limit[i], 100) * 0.01f;
         pid.gyroAuthority[i] = constrain(pidAxisConfig->gyro_authority[i], GYRO_AUTHORITY_MIN, 100) * 0.01f;
-        pid.rateMode[i] = pidAxisConfig->rate_mode[i];
         pid.stickRate[i] = MIN(stickRateConfigs(getCurrentPidProfileIndex())->rate[i], DAMPED_STICK_RATE_MAX);
     }
 
@@ -867,7 +873,7 @@ static float getItermStickFactor(int axis)
         return 1.0f;
 #endif
 
-    const float deflection = fabsf(getRcControlDeflection(axis));
+    const float deflection = fabsf(getRcDeflection(axis));
     const float factor = constrainf((limit - deflection) / (0.5f * limit), 0.0f, 1.0f);
 
     DEBUG_AXIS(ITERM_RELAX, axis, 6, factor * 1000);
@@ -878,20 +884,19 @@ static float getItermStickFactor(int axis)
 /*
  * Base mode weights (damper)
  *
- * P = Kp * (w * setpoint - gyro). In RATE w is 1 and P acts on the rate error. In DAMPED w is 0:
- * P only damps the rotation, like a traditional RC gyro, and the stick reaches the surface through
+ * P = Kp * (w * setpoint - gyro). In the rate loop w is 1 and P acts on the rate error. In DAMPED w
+ * is 0: P only damps the rotation, like a traditional RC gyro, and the stick reaches the surface through
  * F alone, which there is exactly the throw (pidAxisKf()), so no gain changes the stick's travel
  * and it is the same as in MANUAL. I is off in DAMPED (iWeight 0): trims, flaps and flap
  * compensation are offsets nothing integrates away.
  *
  * Leveling, the acro trainer while limiting, and an ATT HOLD axis that is holding close their own
- * loop through P and I on their error, so they get full weights on either base mode
- * (pidClosedLoopTarget()). The stick path and F (rateBlend) follow the base mode only.
- * With the RATE switch on, an axis with rate_mode off stays DAMPED on its own.
+ * loop through P and I on their error, so they get full weights (pidClosedLoopTarget()). The stick
+ * path and F (rateBlend) follow pidRateAxis() only.
  *
  * Every weight fades over P_WEIGHT_FADE_TIME towards its target, so neither a mode change nor a
  * profile switch steps the surface. When I has faded out, what it held is cleared, so a hold or
- * RATE engaged later starts from zero rather than from a stale trim.
+ * a leveling mode engaged later starts from zero rather than from a stale trim.
  */
 #define P_WEIGHT_FADE_TIME  0.15f   // s, from 0 to 1
 
@@ -1018,7 +1023,7 @@ static void updateSnapRelax(void)
     float first = 0, last = timeCap;
 
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        if (fabsf(getRcControlDeflection(axis)) >= pid.snapRelaxThreshold) {
+        if (fabsf(getRcDeflection(axis)) >= pid.snapRelaxThreshold) {
             pid.snapAboveTime[axis] = MIN(pid.snapAboveTime[axis] + pid.dT, timeCap);
             first = MAX(first, pid.snapAboveTime[axis]);
             last = MIN(last, pid.snapAboveTime[axis]);
@@ -1037,7 +1042,7 @@ static void updateSnapRelax(void)
         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
             // In the stick setpoint's sign: setpointUpdate() negates yaw, so yaw's stick sign
             // is flipped. Turned into the aircraft's frame where it is used.
-            const float deflection = (axis == FD_YAW) ? -getRcControlDeflection(axis) : getRcControlDeflection(axis);
+            const float deflection = (axis == FD_YAW) ? -getRcDeflection(axis) : getRcDeflection(axis);
             pid.snapDirection[axis] = (deflection > 0) ? 1.0f : -1.0f;
         }
     }
@@ -1054,9 +1059,9 @@ static void updateSnapRelax(void)
     DEBUG(SNAP_RELAX, 0, lrintf(pid.snapRelax * 1000));
     DEBUG(SNAP_RELAX, 1, pid.snapActive);
     DEBUG(SNAP_RELAX, 2, lrintf((first - last) * 1000));
-    DEBUG(SNAP_RELAX, 3, lrintf(getRcControlDeflection(FD_ROLL) * 1000));
-    DEBUG(SNAP_RELAX, 4, lrintf(getRcControlDeflection(FD_PITCH) * 1000));
-    DEBUG(SNAP_RELAX, 5, lrintf(getRcControlDeflection(FD_YAW) * 1000));
+    DEBUG(SNAP_RELAX, 3, lrintf(getRcDeflection(FD_ROLL) * 1000));
+    DEBUG(SNAP_RELAX, 4, lrintf(getRcDeflection(FD_PITCH) * 1000));
+    DEBUG(SNAP_RELAX, 5, lrintf(getRcDeflection(FD_YAW) * 1000));
 }
 
 // Scale for an error term: below 1 only while a snap is relaxed and the
@@ -1091,7 +1096,7 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
  *
  * A hang is the nose within the configured angle of vertical, the vertical speed within
  * PROP_HANG_VARIO_MAX (an up-line has the nose just as vertical but climbs at 3-30 m/s), for
- * PROP_HANG_ENTRY_TIME, in plain rate flight. It needs an altitude estimate: without one an
+ * PROP_HANG_ENTRY_TIME, in DAMPED. It needs an altitude estimate: without one an
  * up-line cannot be told from a hang, so nothing is relaxed. While hanging, roll I stops
  * building and what it holds bleeds off, so the prop is free to roll the airframe; P, D and F
  * are untouched, so the stick still rolls it and P still damps a gust. Roll only: in a hang
@@ -1109,6 +1114,9 @@ static float getSnapRelaxFactor(int axis, float error, float setpoint)
  * sat on its stop for seconds. While hanging and rolling faster than
  * PROP_HANG_YAW_ROLL_RATE, yaw I stops building. Nothing is bled off: the yaw trim it
  * already holds stays, and it builds again as soon as the roll slows.
+ *
+ * DAMPED has no I, so while hanging this only lets go of the DAMPED lock on roll. The I parts act
+ * when a mode with I (leveling, ATT HOLD) takes over out of a hang, while the relax fades out.
  */
 #define PROP_HANG_VARIO_MAX     2.0f    // m/s
 #define PROP_HANG_ENTRY_TIME    0.5f    // s
@@ -1130,9 +1138,9 @@ static void updatePropHangRelax(void)
         return;
     }
 
-    // Leveling and hold layers need roll I to hold their target, so only in plain rate flight
-    const bool rateFlight = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                                         LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+    // Leveling and hold layers need roll I to hold their target, so only in DAMPED
+    const bool dampedFlight = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
+                                           LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
 
     // rMat[2][0] is the nose-up component of the body X axis: 1 pointing straight up.
     // Reverse flight (4D): with the thrust reversed the aircraft hangs tail up, nose down.
@@ -1140,7 +1148,7 @@ static void updatePropHangRelax(void)
     const float hangUp = (reverseFlightGetDirection() < 0) ? -noseUp : noseUp;
     const float vario = hasEstimatedAltitude() ? pt1FilterApply(&pid.propHangVarioFilter, getVario()) : 0;
 
-    const bool hanging = rateFlight && hasEstimatedAltitude() &&
+    const bool hanging = dampedFlight && hasEstimatedAltitude() &&
                          hangUp >= pid.propHangCosAngle &&
                          fabsf(vario) <= PROP_HANG_VARIO_MAX;
 
@@ -1161,7 +1169,7 @@ static void updatePropHangRelax(void)
     DEBUG(PROP_HANG, 2, lrintf(vario * 100));
     DEBUG(PROP_HANG, 3, lrintf(pid.propHangTime * 1000));
     DEBUG(PROP_HANG, 4, hasEstimatedAltitude());
-    DEBUG(PROP_HANG, 5, rateFlight);
+    DEBUG(PROP_HANG, 5, dampedFlight);
     DEBUG(PROP_HANG, 6, lrintf(pid.propHangYawRelax * 1000));
 }
 
@@ -1170,8 +1178,8 @@ static float pidApplySetpoint(uint8_t axis)
     // Base mode weights and stick path for this loop
     updateBaseModeWeights(axis);
 
-    // Stick setpoint: the rate command in RATE, the throw in DAMPED (as a rate-like setpoint, see
-    // getThrowSetpoint()), faded between the two
+    // Stick setpoint: the rate command in the rate loop, the throw in DAMPED (as a rate-like
+    // setpoint, see getThrowSetpoint()), faded between the two
     const float blend = pid.rateBlend[axis];
     const float stick = getSetpoint(axis) * blend + getThrowSetpoint(axis) * (1.0f - blend);
 
@@ -1259,8 +1267,7 @@ static void pidApplyMode0(uint8_t axis)
     // (see reverseFlightStickFeed()). Factor 1 and no stick feed with normal throttle.
     const float factor = reverseFlightGetAxisFactor(axis);
     pid.data[axis].pidSum = pid.data[axis].F * factor +
-                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis)) +
-                            getTrimSurfaceOffset(axis) * reverseFlightGetManualSign(axis);
+                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis));
 }
 
 
@@ -1306,7 +1313,7 @@ static float pidEvaluateGainCurve(const gainCurve_t *curve, float mag)
 // the thrust-vector loop so its runtime gains report the same position.
 float pidGetGainCurvePosition(uint8_t axis)
 {
-    return fminf(1.0f, fabsf(getRcControlDeflection(axis)));
+    return fminf(1.0f, fabsf(getRcDeflection(axis)));
 }
 
 // Scale from a gain curve (1..GAIN_CURVE_COUNT, 0 = none) at this axis's
@@ -1526,7 +1533,7 @@ static void pidApplyMode1(uint8_t axis)
     // wound in. Hold the accumulation until airborne; decay below runs at the normal rate.
     const bool onGround = !isAirborne();
 
-    // DAMPED: no I (see updateBaseModeWeights()). Only builds while it is fully on, i.e. in RATE,
+    // DAMPED: no I (see updateBaseModeWeights()). Only builds while it is fully on, i.e. in
     // leveling, an ATT HOLD axis holding or the trainer limiting.
     const bool dampedNoI = (pid.iWeight[axis] < 1.0f);
 
@@ -1578,7 +1585,7 @@ static void pidApplyMode1(uint8_t axis)
     // itself has settled to ~0 -- an unconditional decay quietly erodes exactly
     // that contribution, which feels indistinguishable from the correction just
     // giving up after a couple of seconds even though the true attitude error
-    // never went away. Plain RATE/manual flight still decay
+    // never went away. DAMPED/MANUAL flight still decay
     // normally -- and so does an ATTHOLD axis that's free-tracking
     // (stick active, or still settling after release): there it's plain rate
     // flight, so it should bleed I exactly like normal mode rather than carry
@@ -1632,9 +1639,9 @@ static void pidApplyMode1(uint8_t axis)
 
   //// Feedforward Boost (FF Derivative)
 
-    // B is RATE's: it boosts the rate command's feedforward, so it differentiates the setpoint as
-    // RATE sees it (the throw path swapped back for the rate path, which leaves leveling and hold
-    // shaping in) and fades with rateBlend. Off in DAMPED, where the stick reaches the surface
+    // B is the rate loop's: it boosts the rate command's feedforward, so it differentiates the
+    // setpoint as that loop sees it (the throw path swapped back for the rate path, which leaves
+    // leveling and hold shaping in) and fades with rateBlend. Off in DAMPED, where the stick reaches the surface
     // through the throw alone; not differentiating the blend itself, so a mode change adds no kick.
     const float blend = pid.rateBlend[axis];
     const float rateSetpoint = setpoint + (1.0f - blend) * (getSetpoint(axis) - getThrowSetpoint(axis)) *
@@ -1649,11 +1656,7 @@ static void pidApplyMode1(uint8_t axis)
 
   //// PID Sum
 
-    // Calculate sum of all terms (no Offset/HSI term -- heli-only). The captured radio trim is
-    // a surface offset, not a rate command: it is added here outside the gains so the surface
-    // stays trimmed while the control law reads a centred stick.
-    const float trimSurface = atten * getTrimSurfaceOffset(axis);
-
+    // Calculate sum of all terms (no Offset/HSI term -- heli-only).
     // The lock is a surface command outside master gain, with the same speed/throttle attenuation.
     float lockSurface = 0;
 #ifdef USE_ACC
@@ -1674,11 +1677,9 @@ static void pidApplyMode1(uint8_t axis)
     // normal throttle.
     // The lock is a gyro correction in the aircraft's frame like P, so it is in the sum: it
     // reverses and fades with the factor.
-    // The trim surface is stick, not gyro: it stays at any factor and turns only with the stick.
     const float factor = reverseFlightGetAxisFactor(axis);
     pid.data[axis].pidSum = pid.data[axis].pidSum * factor +
-                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis) * atten) +
-                            trimSurface * reverseFlightGetManualSign(axis);
+                            reverseFlightStickFeed(axis, factor, pidAxisKf(axis) * atten);
 }
 
 
@@ -1715,8 +1716,8 @@ void pidController(const pidProfile_t *pidProfile, timeUs_t currentTimeUs)
 #ifdef USE_ACC
     // All axes use this cycle's mode and prop-hang release. Even an uncommanded
     // yaw axis in a bank can oppose a leveling or navigation controller.
-    const bool damped = !FLIGHT_MODE(RATE_MODE | ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE |
-                                      LOITER_MODE | RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
+    const bool damped = !FLIGHT_MODE(ANGLE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | LOITER_MODE |
+                                      RTH_MODE | ATTHOLD_MODE | TRAINER_MODE);
     dampedLockUpdate(gyroActive ? gyro.gyroADCf : NULL, pid.commandedRate, damped, pid.propHangRelax);
 #endif
 

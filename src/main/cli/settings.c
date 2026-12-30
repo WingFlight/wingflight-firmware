@@ -105,7 +105,6 @@
 #include "pg/srxl2_esc.h"
 #endif
 #include "pg/bus_servo.h"
-#include "pg/trim_capture.h"
 #include "pg/reverse_flight.h"
 
 #include "rx/a7105_flysky.h"
@@ -1154,10 +1153,6 @@ const clivalue_t valueTable[] = {
     // full travel, 100 = no cap. Arrays are clamped on load.
     { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
     { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
-    // OFF keeps the axis DAMPED while the RATE switch is on
-    { "roll_rate_mode",             VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_ROLL]) },
-    { "pitch_rate_mode",            VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_PITCH]) },
-    { "yaw_rate_mode",              VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_YAW]) },
 
     // DAMPED lock (flight/damped_lock.c): damped_lock 0 = off, higher = more lock. The held
     // attitude lets go over damped_lock_leak_time (0.1 s) so the radio trim keeps the steady
@@ -1506,9 +1501,6 @@ const clivalue_t valueTable[] = {
 
 #ifdef USE_SERVOS
     { "servo_pwm_rate",             VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { SERVO_RATE_MIN, SERVO_RATE_MAX }, PG_SERVO_CONFIG, offsetof(servoConfig_t, pwmRate) },
-    { "trim_capture_roll",      VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_ROLL]) },
-    { "trim_capture_pitch",     VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_PITCH]) },
-    { "trim_capture_yaw",       VAR_INT16  | MASTER_VALUE, .config.minmax = { -TRIM_CAPTURE_SAVED_MAX_US, TRIM_CAPTURE_SAVED_MAX_US }, PG_TRIM_CAPTURE_CONFIG, offsetof(trimCaptureConfig_t, offset[FD_YAW]) },
 #endif
 
 #ifdef USE_SBUS_OUTPUT

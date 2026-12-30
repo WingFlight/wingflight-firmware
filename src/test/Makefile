@@ -656,17 +656,6 @@ rc_modes_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c
 
-trim_capture_unittest_SRC := \
-		$(USER_DIR)/flight/trim_capture.c
-
-base_mode_unittest_SRC := \
-		$(USER_DIR)/flight/base_mode.c \
-		$(USER_DIR)/fc/runtime_config.c \
-		$(USER_DIR)/pg/mixer.c \
-		$(USER_DIR)/pg/pg.c \
-		$(USER_DIR)/common/crc.c \
-		$(USER_DIR)/common/streambuf.c
-
 flight_mixer_unittest_SRC :=  \
 		$(USER_DIR)/flight/mixer.c \
 		$(USER_DIR)/flight/reverse_flight.c \
