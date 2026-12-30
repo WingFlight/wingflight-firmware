@@ -60,6 +60,7 @@
 #ifndef UNIT_TEST
 #include "config/config.h"
 
+#include "fc/rc.h"
 #include "fc/rc_rates.h"
 #include "fc/runtime_config.h"
 
@@ -572,7 +573,7 @@ static uint32_t hashBytes(uint32_t h, const void *data, size_t len)
     return h;
 }
 
-#define HASH(h, field)  hashBytes(h, &(field), sizeof(field))
+#define ADD_HASH(h, field)  hashBytes(h, &(field), sizeof(field))
 
 // The hashes cover anything that changes what the statistics describe. Worked out when arming and
 // after a change in flight (tuneAdvisorTuneChanged()), so the numbers always belong to one tune.
@@ -592,9 +593,9 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
 
     // Settings that act on every axis
     uint32_t shared = HASH_START;
-    shared = HASH(shared, pid->pid_mode);
-    shared = HASH(shared, pid->fw_tpa_gain);
-    shared = HASH(shared, pid->fw_tpa_curve);
+    shared = ADD_HASH(shared, pid->pid_mode);
+    shared = ADD_HASH(shared, pid->fw_tpa_gain);
+    shared = ADD_HASH(shared, pid->fw_tpa_curve);
     shared = hashBytes(shared, fwSpaConfigs(tune->pidProfile), sizeof(fwSpaConfig_t));
     shared = hashBytes(shared, dampedLockConfigs(tune->pidProfile), sizeof(dampedLockConfig_t));
 
@@ -608,21 +609,21 @@ void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
         tune->stickRate[axis] = stickRate->rate[axis];
 
         uint32_t p = shared;
-        p = HASH(p, tune->P[axis]);
-        p = HASH(p, tune->D[axis]);
-        p = HASH(p, tune->authority[axis]);
-        p = HASH(p, tune->stickRate[axis]);
-        p = HASH(p, pid->master_gain[axis]);
-        p = HASH(p, pid->gain_curve[axis]);
-        p = HASH(p, pid->gyro_cutoff[axis]);
-        tune->pidHash = HASH(tune->pidHash, p);
+        p = ADD_HASH(p, tune->P[axis]);
+        p = ADD_HASH(p, tune->D[axis]);
+        p = ADD_HASH(p, tune->authority[axis]);
+        p = ADD_HASH(p, tune->stickRate[axis]);
+        p = ADD_HASH(p, pid->master_gain[axis]);
+        p = ADD_HASH(p, pid->gain_curve[axis]);
+        p = ADD_HASH(p, pid->gyro_cutoff[axis]);
+        tune->pidHash = ADD_HASH(tune->pidHash, p);
 
         uint32_t r = HASH_START;
-        r = HASH(r, rate->rcExpo[axis]);
-        r = HASH(r, throws->stick_throw[axis]);
-        tune->rateHash = HASH(tune->rateHash, r);
+        r = ADD_HASH(r, rate->rcExpo[axis]);
+        r = ADD_HASH(r, throws->stick_throw[axis]);
+        tune->rateHash = ADD_HASH(tune->rateHash, r);
 
-        const uint32_t both = HASH(p, r);
+        const uint32_t both = ADD_HASH(p, r);
         tune->axisHash[axis] = both ^ (both >> 16);
     }
 }
