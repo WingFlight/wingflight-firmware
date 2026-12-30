@@ -13,8 +13,8 @@ the first flight: they, not the Rate setting, decide the control travel.
 
 **A trim saved with Trim Capture is no longer applied.** ANGLE, ATT HOLD and
 the thrust vector loop read an offset radio trim as stick input again. Trim the
-model mechanically, or raise `roll_deadband`, `pitch_deadband` and
-`yaw_deadband` past the trim.
+model mechanically and centre the radio trims. Don't widen the stick deadbands
+instead: they would also remove the trim in DAMPED and MANUAL.
 
 - DAMPED is the only base mode. The rate loop (P/I/D/F/B on a rate command)
   still runs on roll and pitch under ANGLE, failsafe, GPS rescue, LOITER and
