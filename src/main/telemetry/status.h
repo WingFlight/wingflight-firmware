@@ -59,17 +59,14 @@
                                                         // servo probe or forced mode (setup state)
 #define TELEM_STATUS_ASSIST_HOLDING         (1u << 21)  // ATTHOLD/TV hold holding, or acro trainer limiting
 
-#define TELEM_STATUS_TRIM_CAPTURE_SHIFT     22          // trimCaptureState_e
-#define TELEM_STATUS_TRIM_CAPTURE_MASK      0x3u
+// Bits 22-23 reserved (were the Trim Capture state, removed): always 0, radios still decode them
 
 #define TELEM_STATUS_BLACKBOX_LOGGING       (1u << 24)  // Blackbox is writing a log
 
 #define TELEM_STATUS_LOGIC_SHIFT            25          // logic conditions 1-4, one bit each
 #define TELEM_STATUS_LOGIC_COUNT            4
 
-#define TELEM_STATUS_TRIM_SAVED             (1u << 29)  // the CAPTURED trim capture state is a ground save
-
-// Bit 30 spare, bit 31 reserved.
+// Bit 29 reserved (was "trim saved", removed), bit 30 spare, bit 31 reserved.
 
 /** TELEM_SYSTEM_CONFIG: slow-changing configuration and hardware state **/
 

@@ -43,7 +43,7 @@ typedef enum {
     ADJUSTMENT_OSD_PROFILE              = 4,  // reserved (OSD removed) -- do not reuse
 
     // Rates
-    // Shape (srate) adjustments were removed (Shape is gone; expo is shared by RATE and
+    // Shape (srate) adjustments were removed (Shape is gone; expo is shared by the rate loop and
     // the throws). IDs kept as reserved placeholders for config compatibility -- do not reuse.
     ADJUSTMENT_PITCH_SRATE              = 5,  // reserved
     ADJUSTMENT_ROLL_SRATE               = 6,  // reserved

@@ -115,14 +115,14 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 //    BOXITEM(BOXGOVBYPASS, "GOVERNOR BYPASS", 57), // heli governor removed
 //    BOXITEM(BOXAUTOHOVER, "AUTO HOVER", 58), // reserved (AUTO HOVER removed)
     BOXITEM(BOXMANUAL, "MANUAL", 59),
-    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60),
+//    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60), // reserved (TRIM CAPTURE removed)
     // permanentId 46 is BOXGPSRESCUE "GPS RESCUE" (see above) -- reserved, do not reuse
     // permanentId 61 is BOXLOITER "GPS LOITER" (see above, near BOXGPSRESCUE) -- do not reuse
     // permanentId 62 is BOXRTH "GPS RTH" (see above, near BOXGPSRESCUE) -- do not reuse
     BOXITEM(BOXTHRUSTVECTOR, "THRUST VECTOR", 63),
     BOXITEM(BOXTVHOLD, "THRUST VECTOR ATTITUDE HOLD", 64),
 //    BOXITEM(BOXTRADITIONAL, "TRADITIONAL", 65), // reserved (retired: DAMPED has no I-term)
-    BOXITEM(BOXRATE, "RATE", 66),
+//    BOXITEM(BOXRATE, "RATE", 66), // reserved (RATE removed: DAMPED is the only base mode)
 };
 
 // mask of enabled IDs, calculated on startup based on enabled features. boxId_e is used as bit index
@@ -247,8 +247,6 @@ void initActiveBoxIds(void)
 
     BME(BOXPASSTHROUGH);
     BME(BOXMANUAL);
-    BME(BOXRATE);
-    BME(BOXTRIMCAPTURE);
     BME(BOXGOVERNOR);
 
     BME(BOXTHRUSTVECTOR);

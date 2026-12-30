@@ -1358,6 +1358,10 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
         if (i >= 0 && i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
             modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
             uint8_t validArgumentCount = 0;
+            // A mode this build doesn't have, e.g. RATE from an older backup. The rest of the line
+            // would still pass as the older, shorter format below, and leave the slot on mode 0,
+            // which is ARM.
+            bool unknownMode = false;
             ptr = nextArg(ptr);
             if (ptr) {
                 val = atoi(ptr);
@@ -1365,6 +1369,8 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
                 if (box) {
                     mac->modeId = box->boxId;
                     validArgumentCount++;
+                } else {
+                    unknownMode = true;
                 }
             }
             ptr = nextArg(ptr);
@@ -1391,9 +1397,14 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
                 if (box) {
                     mac->linkedTo = box->boxId;
                     validArgumentCount++;
+                } else {
+                    unknownMode = true;
                 }
             }
-            if (validArgumentCount == 4) { // for backwards compatibility
+            if (unknownMode) {
+                memset(mac, 0, sizeof(modeActivationCondition_t));
+                cliPrintErrorLinef(cmdName, "UNKNOWN MODE, SLOT %d CLEARED", i);
+            } else if (validArgumentCount == 4) { // for backwards compatibility
                 mac->modeLogic = MODELOGIC_OR;
                 mac->linkedTo = 0;
             } else if (validArgumentCount == 5) { // for backwards compatibility

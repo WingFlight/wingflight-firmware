@@ -63,7 +63,6 @@ typedef struct
     float setpoint[3];
     float throwSetpoint[3];
     float deflection[3];
-    float trimDeflection[3];
 
     const throwConfig_t *throwConfig;
 
@@ -207,22 +206,12 @@ float getThrowSetpoint(int axis)
 // MANUAL's travel.
 float getManualDeflection(int axis)
 {
-    return constrainf(getStickThrow(axis) * (applyThrowExpo(axis, sp.deflection[axis]) +
-                                              applyThrowExpo(axis, sp.trimDeflection[axis])), -1.0f, 1.0f);
-}
-
-// Surface offset from the captured radio trim, in the same units as a stabilized mixer input:
-// the DAMPED throw the trim alone would give. pid.c adds it to the stabilized output so RATE and
-// the leveling/hold layers keep the trimmed surface while their control law sees a centred stick.
-float getTrimSurfaceOffset(int axis)
-{
-    return getStickThrow(axis) * applyThrowExpo(axis, sp.trimDeflection[axis]);
+    return constrainf(getStickThrow(axis) * applyThrowExpo(axis, sp.deflection[axis]), -1.0f, 1.0f);
 }
 
 // The stick for the thrust vector gimbal: full stick gives what the TV loop's feedforward gives at
 // the full-stick rate, shaped by the shared axis expo. Used by MANUAL with bidirectional (4D)
-// throttle, where the gimbal is the main control near the hover. Without the captured radio trim,
-// which belongs to the surfaces.
+// throttle, where the gimbal is the main control near the hover.
 #define TV_MANUAL_MIN_THROW     0.30f   // full-stick gimbal travel left with a TV F near 0
 
 float getTvManualDeflection(int axis)
@@ -328,30 +317,20 @@ static float applyYawDynamicRange(float setpoint)
 void setpointUpdate(void)
 {
     float SP[3];
-    float controlSP[3];
 
     for (int axis = 0; axis < 3; axis++) {
         SP[axis] = getRcDeflection(axis);
-        controlSP[axis] = getRcControlDeflection(axis);
         DEBUG_AXIS(SETPOINT, axis, 0, SP[axis] * 1000);
     }
 
-    airborneUpdate(controlSP);
+    airborneUpdate(SP);
 
     // rcCommand[YAW] CW direction is positive, while gyro[YAW] is negative
     SP[FD_YAW] = -SP[FD_YAW];
 
     for (int axis = 0; axis < 3; axis++) {
-        SP[axis] = filterApply(&sp.smoothingFilter[axis], SP[axis]);
+        SP[axis] = constrainf(filterApply(&sp.smoothingFilter[axis], SP[axis]), -1.0f, 1.0f);
         DEBUG_AXIS(SETPOINT, axis, 1, SP[axis] * 1000);
-    }
-
-    // Take the captured trim offset out after the smoothing so a capture never moves the stick
-    // path through the filter; sp.deflection and the setpoint are then the pilot's stick alone.
-    for (int axis = 0; axis < 3; axis++) {
-        const float trim = (axis == FD_YAW) ? -getRcTrimDeflection(axis) : getRcTrimDeflection(axis);
-        sp.trimDeflection[axis] = trim;
-        SP[axis] = constrainf(SP[axis] - trim, -1.0f, 1.0f);
     }
 
     SP[FD_YAW] = applyYawDynamicRange(SP[FD_YAW]);
@@ -365,7 +344,7 @@ void setpointUpdate(void)
         DEBUG_AXIS(SETPOINT, axis, 4, SP[axis]);
 
         // The throw path takes the stick before the boost, as MANUAL does (getManualDeflection()):
-        // the boost is RATE's stick feel, and DAMPED moves the surface by exactly the throw
+        // the boost belongs to the rate command, and DAMPED moves the surface by exactly the throw
         sp.throwSetpoint[axis] = getSetpointFullRate(axis) * applyThrowExpo(axis, sp.deflection[axis]);
         DEBUG_AXIS(SETPOINT, axis, 6, sp.throwSetpoint[axis]);
     }

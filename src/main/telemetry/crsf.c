@@ -492,14 +492,10 @@ static void crsfFlightModeInfo(char *buf)
         flightMode = "MANUAL";
     } else if (FLIGHT_MODE(ATTHOLD_MODE)) {
         flightMode = "ATT HOLD";
-    } else if (FLIGHT_MODE(TRIM_CAPTURE_MODE)) {
-        flightMode = "TRIM CAPTURE";
     } else if (FLIGHT_MODE(ANGLE_MODE)) {
         flightMode = "ANGLE";
     } else if (FLIGHT_MODE(TRAINER_MODE)) {
         flightMode = "TRAINER";
-    } else if (FLIGHT_MODE(RATE_MODE)) {
-        flightMode = "RATE";
     } else {
         flightMode = "DAMPED";
     }

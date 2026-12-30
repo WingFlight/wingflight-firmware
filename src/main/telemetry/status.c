@@ -37,7 +37,6 @@
 
 #include "flight/airborne.h"
 #include "flight/atthold.h"
-#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "flight/gps_nav.h"
 #include "flight/gps_rescue.h"
@@ -214,12 +213,6 @@ uint32_t telemetrySystemStatus(void)
         status |= TELEM_STATUS_OVERRIDE_ACTIVE;
     if (assistHolding())
         status |= TELEM_STATUS_ASSIST_HOLDING;
-
-#ifdef USE_SERVOS
-    status |= field(trimCaptureGetState(), TELEM_STATUS_TRIM_CAPTURE_MASK, TELEM_STATUS_TRIM_CAPTURE_SHIFT);
-    if (trimCaptureSaved())
-        status |= TELEM_STATUS_TRIM_SAVED;
-#endif
 
 #ifdef USE_BLACKBOX
     if (blackboxIsLogging())
