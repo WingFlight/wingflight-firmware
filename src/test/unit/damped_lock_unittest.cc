@@ -197,7 +197,7 @@ TEST_F(DampedLockTest, Defaults)
 {
     pgResetAll();
     const dampedLockConfig_t *defaults = dampedLockConfigs(0);
-    EXPECT_EQ(defaults->strength, 0);      // off: plain DAMPED
+    EXPECT_EQ(defaults->strength, 50);     // as a lock knob at centre
     EXPECT_EQ(defaults->leak_time, 30);
     EXPECT_EQ(defaults->deadband, 5);
     EXPECT_EQ(defaults->relax_time, 20);

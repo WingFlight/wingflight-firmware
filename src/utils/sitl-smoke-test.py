@@ -357,8 +357,7 @@ def run(elf, rundir, lock):
         log("PASS MSP identity: %s, API %d.%d, board %s" % (variant.decode(), api[1], api[2], board.decode()))
 
         commands = ["aux 0 0 0 1700 2100 0 0"]
-        if lock:
-            commands.append("set damped_lock = 100")
+        commands.append("set damped_lock = %d" % (100 if lock else 0))
         out = cli(sock, commands + ["save"])
         sock.close()
         rc = sitl.wait(15)
