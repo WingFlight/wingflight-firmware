@@ -3,6 +3,25 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Servo balance curves removed
+
+**A servo that had a balance curve moves without it after updating.** The
+per-servo curve that added a small offset (up to about 10%) to one servo's
+output is gone. Models that never set one fly exactly as before. If two servos
+share a surface and relied on a curve, check them for binding on the bench
+before flying, and match them with the linkage and with center, min/max and
+scale.
+
+Mixer curves and gain curves are not affected.
+
+- MSP: `MSP_SERVO_CURVES` (231) and `MSP_SET_SERVO_CURVE` (232) are removed and
+  answered as unknown commands. The IDs stay reserved.
+- `PG_SERVO_CURVES` (1017) is removed and stays reserved; stored curves are
+  ignored. No other setting resets. There was no CLI setting for the curves, so
+  old `diff`/`dump` files are not affected.
+
+See `servoUpdate()` in `src/main/flight/servos.c`.
+
 ## Trim Capture restored
 
 **A captured radio trim no longer reads as stick demand in the stabilised

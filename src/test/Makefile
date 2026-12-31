@@ -472,7 +472,6 @@ hold_engine_unittest_SRC := \
         $(USER_DIR)/flight/hold_engine.c
 
 servos_unittest_SRC := \
-        $(USER_DIR)/common/curve.c \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/servos.c
 

@@ -33,12 +33,10 @@ extern "C" {
 #include "flight/servos.h"
 #include "pg/bus_servo.h"
 #include "pg/mixer.h"
-#include "pg/servo_curve.h"
 #include "pg/servos.h"
 
 servoParam_t servoParams_SystemArray[MAX_SUPPORTED_SERVOS];
 servoConfig_t servoConfig_System;
-servoCurve_t servoCurves_SystemArray[MAX_SUPPORTED_SERVOS];
 mixerRule_t mixerRules_SystemArray[MIXER_RULE_COUNT];
 mixerInput_t mixerInputs_SystemArray[MIXER_INPUT_COUNT];
 
@@ -74,7 +72,6 @@ protected:
     void start(int pwmOutputs, int busServos)
     {
         memset(&servoConfig_System, 0, sizeof(servoConfig_System));
-        memset(servoCurves_SystemArray, 0, sizeof(servoCurves_SystemArray));
         memset(mixerRules_SystemArray, 0, sizeof(mixerRules_SystemArray));
         memset(mixerInputs_SystemArray, 0, sizeof(mixerInputs_SystemArray));
         memset(mixerOutput, 0, sizeof(mixerOutput));
