@@ -47,7 +47,11 @@ typedef struct i2cDefaultConfig_s {
 } i2cDefaultConfig_t;
 
 static const i2cDefaultConfig_t i2cDefaultConfig[] = {
-#ifdef USE_I2C_DEVICE_1
+#ifdef USE_I2C_DEVICE_0
+    // Numbered from 0: bus 1 is device 0, bus 2 is device 1
+    { I2CDEV_0, IO_TAG(I2C1_SCL), IO_TAG(I2C1_SDA), I2C1_PULLUP, I2C1_CLOCKSPEED },
+    { I2CDEV_1, IO_TAG_NONE, IO_TAG_NONE, I2C2_PULLUP, I2C2_CLOCKSPEED },
+#elif defined(USE_I2C_DEVICE_1)
     { I2CDEV_1, IO_TAG(I2C1_SCL), IO_TAG(I2C1_SDA), I2C1_PULLUP, I2C1_CLOCKSPEED },
 #endif
 #ifdef USE_I2C_DEVICE_2

@@ -2480,4 +2480,14 @@ void blackboxInit(void)
     else
         blackboxSetState(BLACKBOX_STATE_DISABLED);
 }
+
+#else // !USE_BLACKBOX
+
+// Called by sensors/esc_sensor.c with or without the blackbox
+void blackboxLogCustomData(const uint8_t *ptr, size_t length)
+{
+    UNUSED(ptr);
+    UNUSED(length);
+}
+
 #endif

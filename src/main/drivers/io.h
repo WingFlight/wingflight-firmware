@@ -82,6 +82,39 @@
 # define IOCFG_IPU            0
 # define IOCFG_IN_FLOATING    0
 
+#elif defined(PICO)
+
+// PICO GPIO config is direction (bit 0) + pull state (bits 1-2) + open-drain
+// (bit 3): pico-sdk has no register-level pull-up/down or open-drain "mode"
+// constants to reuse (unlike STM32's GPIO_PuPd_*/GPIO_OType_OD - it just
+// takes two plain bools via gpio_set_pulls(), and has no open-drain output
+// mode at all), so IOConfigGPIO() (io_pico.c) decodes this directly and
+// emulates open-drain by toggling direction (see IOHi/IOLo/IOWrite there).
+//
+// RP2350-E9 ERRATA WARNING: on RP2350 A2 silicon, an input-enabled pad with
+// only the internal pull-down can latch at ~2.2V (reading HIGH) after the
+// line was externally driven high and released - the internal pull-down is
+// too weak to recover it. Anything relying on IOCFG_IPD to read an
+// undriven line as low (buttons, MSC button, RX-SPI EXTI lines) needs an
+// external pull-down (<= 8.2k per the datasheet erratum) on RP2350 boards,
+// or should prefer pull-up polarity instead. Lines actively driven by a
+// peripheral (UART RX, VBUS divider) are unaffected while driven. Upstream
+// Betaflight sidesteps this only by accident: its PICO IOCFG_IPD applies no
+// pull at all (leaving such inputs floating), which is not better.
+#define IO_CONFIG(dir, pullup, pulldown, opendrain) ((dir) | ((pullup) << 1) | ((pulldown) << 2) | ((opendrain) << 3))
+
+# define IOCFG_OUT_PP         IO_CONFIG(1, 0, 0, 0)
+# define IOCFG_OUT_PP_UP      IO_CONFIG(1, 1, 0, 0)
+# define IOCFG_OUT_OD         IO_CONFIG(1, 0, 0, 1)
+# define IOCFG_AF_PP          IO_CONFIG(1, 0, 0, 0)
+# define IOCFG_AF_PP_UP       IO_CONFIG(1, 1, 0, 0)
+# define IOCFG_AF_PP_PD       IO_CONFIG(1, 0, 1, 0)
+# define IOCFG_AF_OD          IO_CONFIG(1, 0, 0, 1)
+# define IOCFG_AF_OD_UP       IO_CONFIG(1, 1, 0, 1)
+# define IOCFG_IPD            IO_CONFIG(0, 0, 1, 0)
+# define IOCFG_IPU            IO_CONFIG(0, 1, 0, 0)
+# define IOCFG_IN_FLOATING    IO_CONFIG(0, 0, 0, 0)
+
 #else
 # warning "Unknown TARGET"
 #endif
@@ -104,7 +137,7 @@ void IOLo(IO_t io);
 void IOToggle(IO_t io);
 
 void IOInit(IO_t io, resourceOwner_e owner, uint8_t index);
-void IORelease(IO_t io);  // unimplemented
+void IORelease(IO_t io);
 resourceOwner_e IOGetOwner(IO_t io);
 bool IOIsFreeOrPreinit(IO_t io);
 IO_t IOGetByTag(ioTag_t tag);

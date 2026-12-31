@@ -27,6 +27,13 @@
 
 #include "config/config_streamer.h"
 
+#if defined(PICO)
+#include "hardware/flash.h"
+#include "hardware/sync.h"
+#include "pico/flash.h"
+#include "pico/multicore.h"
+#endif
+
 #if !defined(CONFIG_IN_FLASH)
 #if defined(CONFIG_IN_RAM) && defined(PERSISTENT)
 PERSISTENT uint8_t eepromData[EEPROM_SIZE];
@@ -72,6 +79,9 @@ uint8_t eepromData[EEPROM_SIZE];
 // SIMULATOR
 # elif defined(SIMULATOR_BUILD)
 #  define FLASH_PAGE_SIZE                 (0x400)
+// PICO (RP2350/RP2354)
+# elif defined(PICO)
+#  define FLASH_PAGE_SIZE                 ((uint32_t)0x1000) // 4K erase sector (pico-sdk FLASH_SECTOR_SIZE)
 # else
 #  error "Flash page size not defined for target."
 # endif
@@ -90,6 +100,8 @@ void config_streamer_start(config_streamer_t *c, uintptr_t base, int size)
     if (!c->unlocked) {
 #if defined(CONFIG_IN_RAM) || defined(CONFIG_IN_EXTERNAL_FLASH) || defined(CONFIG_IN_SDCARD)
         // NOP
+#elif defined(PICO)
+        // NOP - pico-sdk flash_range_erase()/flash_range_program() require no unlock step.
 #elif defined(CONFIG_IN_FLASH) || defined(CONFIG_IN_FILE)
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
         HAL_FLASH_Unlock();
@@ -101,6 +113,8 @@ void config_streamer_start(config_streamer_t *c, uintptr_t base, int size)
     }
 
 #if defined(CONFIG_IN_RAM) || defined(CONFIG_IN_FILE) || defined(CONFIG_IN_EXTERNAL_FLASH)
+    // NOP
+#elif defined(PICO)
     // NOP
 #elif defined(CONFIG_IN_FLASH)
 #if defined(STM32F4)
@@ -120,7 +134,7 @@ void config_streamer_start(config_streamer_t *c, uintptr_t base, int size)
     c->err = 0;
 }
 
-#if defined(CONFIG_IN_RAM) || defined(CONFIG_IN_EXTERNAL_FLASH) || defined(CONFIG_IN_SDCARD)
+#if defined(CONFIG_IN_RAM) || defined(CONFIG_IN_EXTERNAL_FLASH) || defined(CONFIG_IN_SDCARD) || defined(PICO)
 // No flash sector method required.
 #elif defined(CONFIG_IN_FLASH)
 #if defined(STM32F745xx) || defined(STM32F746xx) || defined(STM32F765xx)
@@ -354,6 +368,29 @@ static void getFLASHSectorForEEPROM(uint32_t *bank, uint32_t *sector)
 #endif
 #endif // CONFIG_IN_FLASH
 
+#if defined(CONFIG_IN_FLASH) && defined(PICO)
+// Erase+program callback run by flash_safe_execute() with interrupts off and
+// (under USE_MULTICORE) core 1 parked outside XIP - see write_word() below.
+// A running core 1 answers within microseconds
+#define PICO_CORE1_LOCKOUT_TIMEOUT_MS 100
+
+typedef struct picoFlashWriteOp_s {
+    uint32_t flashOffset;
+    const uint8_t *data;
+} picoFlashWriteOp_t;
+
+static void picoFlashWriteUnsafe(void *param)
+{
+    const picoFlashWriteOp_t *op = (const picoFlashWriteOp_t *)param;
+
+    if ((op->flashOffset % FLASH_SECTOR_SIZE) == 0) {
+        flash_range_erase(op->flashOffset, FLASH_SECTOR_SIZE);
+    }
+
+    flash_range_program(op->flashOffset, op->data, CONFIG_STREAMER_BUFFER_SIZE);
+}
+#endif
+
 // FIXME the return values are currently magic numbers
 static int write_word(config_streamer_t *c, config_streamer_buffer_align_type_t *buffer)
 {
@@ -425,6 +462,25 @@ static int write_word(config_streamer_t *c, config_streamer_buffer_align_type_t 
     const FLASH_Status status = FLASH_ProgramWord(c->address, *buffer);
     if (status != FLASH_COMPLETE) {
         return -2;
+    }
+
+#elif defined(CONFIG_IN_FLASH) && defined(PICO)
+
+    // flash_safe_execute() parks core 1, which registered for this in
+    // core1_main() (drivers/multicore.c), outside XIP for the duration, so
+    // that it does not fetch code from flash during the erase.
+    const picoFlashWriteOp_t op = {
+        .flashOffset = (uint32_t)c->address - XIP_BASE,
+        .data = (const uint8_t *)buffer,
+    };
+
+    if (flash_safe_execute(picoFlashWriteUnsafe, (void *)&op, PICO_CORE1_LOCKOUT_TIMEOUT_MS) != PICO_OK) {
+        // Core 1 is not running or has crashed. Losing USB is better than
+        // losing the configuration: keep it in reset and write without it.
+        multicore_reset_core1();
+        const uint32_t irqState = save_and_disable_interrupts();
+        picoFlashWriteUnsafe((void *)&op);
+        restore_interrupts(irqState);
     }
 
 #elif defined(CONFIG_IN_FLASH)
@@ -550,6 +606,8 @@ int config_streamer_finish(config_streamer_t *c)
         // NOP
 #elif defined(CONFIG_IN_FILE)
         FLASH_Lock();
+#elif defined(CONFIG_IN_FLASH) && defined(PICO)
+        // NOP - pico-sdk flash_range_erase()/flash_range_program() require no lock step.
 #elif defined(CONFIG_IN_FLASH)
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
         HAL_FLASH_Lock();

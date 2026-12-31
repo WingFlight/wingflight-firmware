@@ -69,6 +69,7 @@
 #include "drivers/rx_input_backup.h"
 #include "drivers/sensor.h"
 #include "drivers/serial.h"
+#include "drivers/serial_usb_vcp.h"
 #include "drivers/serial_softserial.h"
 #include "drivers/serial_uart.h"
 #include "drivers/sdcard.h"
@@ -197,6 +198,15 @@ static void configureSPIAndQuadSPI(void)
 #ifdef USE_SPI
     spiPreinit();
 
+// PICO numbers its two SPI peripherals spi0/spi1, so the first bus is
+// SPIDEV_0 (CLI bus 1) - see bus_spi.h's SPIDevice enum and the SPIDEV_0
+// case in spiInit(). Without this call that bus is never initialised: the
+// PL022 stays at its reset defaults (SSPCR1.SSE clear, SSPCR0.DSS 0) and
+// the first transaction spins forever in spi_write_blocking() waiting on a
+// BSY flag that never clears. STM32 has no device 0, hence the guard.
+#ifdef USE_SPI_DEVICE_0
+    spiInit(SPIDEV_0);
+#endif
 #ifdef USE_SPI_DEVICE_1
     spiInit(SPIDEV_1);
 #endif
@@ -236,6 +246,9 @@ static void sdCardAndFSInit(void)
 
 static void swdPinsInit(void)
 {
+#if defined(PICO)
+    return;
+#else
     IO_t io = IOGetByTag(DEFIO_TAG_E(PA13)); // SWDIO
     if (IOGetOwner(io) == OWNER_FREE) {
         IOInit(io, OWNER_SWD, 0);
@@ -248,6 +261,7 @@ static void swdPinsInit(void)
     if (IOGetOwner(io) == OWNER_FREE) {
         IOInit(io, OWNER_SWD, 0);
     }
+#endif
 }
 
 void init(void)
@@ -535,6 +549,23 @@ void init(void)
     uartPinConfigure(serialPinConfig());
 #endif
 
+#if defined(PICO) && defined(USE_VCP)
+    // Bring up the USB CDC stack before serialInit() opens the VCP port.
+    // Unlike the STM32 ports, whose usbVcpOpen() performs the USB device init
+    // itself, PICO's usbVcpOpen() only installs the vtable - the actual
+    // tusb_init()/IRQ setup lives in usbVcpInit(). Without this call TinyUSB is
+    // never initialised and the board does not enumerate at all (no VID_2E8A
+    // device, no CDC), even though init() otherwise completes and the scheduler
+    // runs. Upstream Betaflight makes the equivalent call from main.c.
+    //
+    // Must run on core 0: cdc_usb_init() asserts it is on the core owning the
+    // default alarm pool, and all USB code including interrupts must stay there.
+    // Called exactly once here rather than from usbVcpOpen(), which can run
+    // again on a port reconfigure - cdc_usb_init() claims a user IRQ and adds
+    // handlers, so it is not idempotent.
+    usbVcpInit();
+#endif
+
 #if defined(AVOID_UART1_FOR_PWM_PPM)
     serialInit(featureIsEnabled(FEATURE_SOFTSERIAL),
             featureIsEnabled(FEATURE_RX_PPM) || featureIsEnabled(FEATURE_RX_PARALLEL_PWM) ? SERIAL_PORT_USART1 : SERIAL_PORT_NONE);
@@ -667,6 +698,9 @@ void init(void)
     // Note: Unlike UARTs which are configured when client is present,
     // I2C buses are initialized unconditionally if they are configured.
 
+#ifdef USE_I2C_DEVICE_0
+    i2cInit(I2CDEV_0);
+#endif
 #ifdef USE_I2C_DEVICE_1
     i2cInit(I2CDEV_1);
 #endif
@@ -951,6 +985,19 @@ void init(void)
     // Attempt to enable DMA on all SPI busses
     spiInitBusDMA();
 #endif
+#endif
+
+    // PICO asks for this late slot via USE_SPI_DMA_ENABLE_LATE (see
+    // RP2350_UNIFIED/target.h), the same per-target opt-in upstream Betaflight
+    // uses instead of the STM32 family tests above. Neither of those blocks
+    // matches PICO, so spiInitBusDMA() was previously unreachable on RP2350
+    // outside the USB-MSC reboot path: bus->useDMA stayed false, every
+    // transaction took the polled branch of spiSequenceStart(), and the whole
+    // DMA path was dead code. Late (after motorPostInit()) matters because
+    // DSHOT claims its own DMA channels first, and spiInitBusDMA() simply
+    // gives up on a bus once none are left.
+#if defined(PICO) && defined(USE_SPI) && defined(USE_SPI_DMA_ENABLE_LATE)
+    spiInitBusDMA();
 #endif
 
     swdPinsInit();

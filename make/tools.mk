@@ -66,6 +66,22 @@ $(DL_DIR)/$(ARM_SDK_FILE):
 	$(V1) curl -L -k -o "$(DL_DIR)/$(ARM_SDK_FILE)" -z "$(DL_DIR)/$(ARM_SDK_FILE)" "$(ARM_SDK_URL)"
 
 
+##############################
+#
+# pico-sdk and TinyUSB (git submodules), needed by the RP2350/RP2354 targets only.
+# Not a recursive checkout: the SDK's other submodules (mbedtls, lwip, btstack, ...) are not used.
+#
+##############################
+
+PICO_SDK_DIR := $(ROOT)/lib/modules/pico-sdk
+
+## pico_sdk_install  : Check out the pico-sdk for the RP2350/RP2354 targets
+.PHONY: pico_sdk_install
+pico_sdk_install:
+	$(V1) git submodule update --init --depth 1 lib/modules/pico-sdk
+	$(V1) git -C $(PICO_SDK_DIR) submodule update --init --depth 1 lib/tinyusb
+
+
 ## arm_sdk_clean     : Uninstall Arm SDK
 .PHONY: arm_sdk_clean
 arm_sdk_clean:

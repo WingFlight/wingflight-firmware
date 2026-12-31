@@ -34,6 +34,9 @@
 
 #include "drivers/time.h"
 #include "drivers/pwm_output.h"
+#if defined(PICO)
+#include "drivers/pwm_servo_pico.h"
+#endif
 
 #include "sensors/gyro.h"
 
@@ -57,7 +60,6 @@ static FAST_DATA_ZERO_INIT uint8_t      servoCountRefresh;  // loops left until 
 
 static FAST_DATA_ZERO_INIT float        servoInput[MAX_SUPPORTED_SERVOS];
 static FAST_DATA_ZERO_INIT float        servoOutput[MAX_SUPPORTED_SERVOS];
-static FAST_DATA_ZERO_INIT float        servoResolution[MAX_SUPPORTED_SERVOS];
 
 // The rate each PWM output runs at (servo_pwm_rate, as it was at boot) and
 // the first output on its hardware timer, for MSP2_WING_SERVO_TIMING.
@@ -79,7 +81,12 @@ static int16_t  servoProbeOffset[MAX_SUPPORTED_SERVOS];
 static timeMs_t servoProbeExpiryMs[MAX_SUPPORTED_SERVOS];
 static bool     servoProbeActive[MAX_SUPPORTED_SERVOS];
 
+#if !defined(PICO)
+// STM32 timer-register path only; PICO writes PWM slices directly (see
+// drivers/pwm_servo_pico.c) and has no timerChannel_t/ccr to hold here.
+static FAST_DATA_ZERO_INIT float        servoResolution[MAX_SUPPORTED_SERVOS];
 static FAST_DATA_ZERO_INIT timerChannel_t servoChannel[MAX_SUPPORTED_SERVOS];
+#endif
 
 // Whether a servo is sent anywhere: on a PWM output, a bus channel, or both.
 bool isServoOutputInUse(uint8_t servo)
@@ -251,16 +258,30 @@ int servoTravelMax(uint8_t index)
 
 void servoInit(void)
 {
-    const ioTag_t *ioTags = servoConfig()->ioTags;
-    const timerHardware_t *timer[MAX_SUPPORTED_SERVOS];
-    uint32_t rates[MAX_SUPPORTED_SERVOS];
-    uint8_t index, jndex;
+    uint8_t index;
 
     for (index = 0; index < MAX_SUPPORTED_SERVOS; index++)
     {
         servoOutput[index] = servoParams(index)->mid;
         servoOverride[index] = SERVO_OVERRIDE_OFF;
     }
+
+#if defined(PICO)
+    // PICO has no timerHardware_t/timerAllocate(); servo PWM is driven directly
+    // from the PWM slices, see drivers/pwm_servo_pico.c.
+    const uint32_t pwmRate = constrain(servoConfig()->pwmRate, SERVO_RATE_MIN, SERVO_RATE_MAX);
+
+    servoPwmCount = picoServoDevInit(servoConfig()->ioTags, pwmRate);
+    for (index = 0; index < servoPwmCount; index++) {
+        servoRunRate[index] = pwmRate;
+        servoTimerGroup[index] = picoServoGetTimerGroup(index);
+    }
+    servoUpdateCount();
+#else
+    const ioTag_t *ioTags = servoConfig()->ioTags;
+    const timerHardware_t *timer[MAX_SUPPORTED_SERVOS];
+    uint32_t rates[MAX_SUPPORTED_SERVOS];
+    uint8_t jndex;
 
     // The PWM outputs the board has, S1 up to the first one without a pin or timer
     for (index = 0; index < MAX_SUPPORTED_PWM_SERVOS && ioTags[index]; index++)
@@ -334,10 +355,14 @@ void servoInit(void)
 
         pwmOutConfig(&servoChannel[index], timer[index], timebase, timebase / update_rate, 0, 0);
     }
+#endif
 }
 
 void servoShutdown(void)
 {
+#if defined(PICO)
+    picoServoShutdown();
+#else
     for (int index = 0; index < MAX_SUPPORTED_SERVOS; index++)
     {
         if (servoChannel[index].ccr) {
@@ -345,6 +370,7 @@ void servoShutdown(void)
             servoChannel[index].ccr = NULL;
         }
     }
+#endif
 
     delay(100);
 }
@@ -361,8 +387,12 @@ static inline void servoSetOutput(uint8_t index, float pos)
 
     servoOutput[index] = pos;
 
+#if defined(PICO)
+    picoServoWrite(index, pos);
+#else
     if (servoChannel[index].ccr)
         *servoChannel[index].ccr = lrintf(pos * servoResolution[index]);
+#endif
 }
 
 static inline float limitTravel(uint8_t servo, float pos, float min, float max)

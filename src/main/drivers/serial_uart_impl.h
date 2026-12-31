@@ -58,6 +58,19 @@
 #ifndef UART_TX_BUFFER_SIZE
 #define UART_TX_BUFFER_SIZE     256
 #endif
+#elif defined(PICO)
+// RP2350/RP2354: 2 real hardware UARTs (uart0/uart1); PIO-based extra UARTs
+// exist as SOFTSERIAL1/2 (serial_softserial_pico.c), outside this hardware
+// UART count. UARTHARDWARE_MAX_PINS is set per variant in
+// RP2350_UNIFIED/target.h (RP2350A/RP2354A: 8, RP2350B/RP2354B: 12
+// - more GPIOs can be muxed to each UART on the B/QFN variant).
+#define UARTDEV_COUNT_MAX 2
+#ifndef UART_RX_BUFFER_SIZE
+#define UART_RX_BUFFER_SIZE     128
+#endif
+#ifndef UART_TX_BUFFER_SIZE
+#define UART_TX_BUFFER_SIZE     256
+#endif
 #else
 #error unknown MCU family
 #endif
@@ -143,21 +156,23 @@ typedef struct uartHardware_s {
     UARTDevice_e device;    // XXX Not required for full allocation
     USART_TypeDef* reg;
 
-#ifdef USE_DMA
+#if defined(USE_DMA) && !defined(PICO)
     dmaResource_t *txDMAResource;
     dmaResource_t *rxDMAResource;
     // For H7 and G4, {tx|rx}DMAChannel are DMAMUX input index for  peripherals (DMA_REQUEST_xxx); H7:RM0433 Table 110, G4:RM0440 Table 80.
     // For F4 and F7, these are 32-bit channel identifiers (DMA_CHANNEL_x).
     uint32_t txDMAChannel;
     uint32_t rxDMAChannel;
-#endif // USE_DMA
+#endif // USE_DMA && !PICO
 
     uartPinDef_t rxPins[UARTHARDWARE_MAX_PINS];
     uartPinDef_t txPins[UARTHARDWARE_MAX_PINS];
 
+#if !defined(PICO)
     rccPeriphTag_t rcc;
+#endif
 
-#if !defined(STM32F7)
+#if !defined(STM32F7) && !defined(PICO)
     uint8_t af;
 #endif
 
@@ -209,9 +224,17 @@ void uartSelectPins(UARTDevice_e device, portOptions_e options);
 
 void uartReconfigure(uartPort_t *uartPort);
 
+#ifdef PICO
+bool uartTxHardwareBusy(const uartPort_t *s);
+#endif
+
 void uartConfigureDma(uartDevice_t *uartdev);
 
 void uartDmaIrqHandler(dmaChannelDescriptor_t* descriptor);
+
+// PICO-only (drivers/serial_uart_pico.c) - StdPeriph/HAL builds enable the TX
+// interrupt directly in serial_uart.c's uartWrite() instead.
+void uartEnableTxInterrupt(uartPort_t *uartPort);
 
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
 #define UART_REG_RXD(base) ((base)->RDR)
