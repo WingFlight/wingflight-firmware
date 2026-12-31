@@ -349,9 +349,9 @@ static void validateAndFixConfig(void)
         removeModeActivationCondition(BOXGPSRESCUE);
     }
 
-    // BOXTRADITIONAL, BOXRATE and BOXTRIMCAPTURE are retired: DAMPED is the only base mode
-    // (flight/pid.c). Clear leftover assignments the same way.
-    static const boxId_e retiredBoxes[] = { BOXTRADITIONAL, BOXRATE, BOXTRIMCAPTURE };
+    // BOXTRADITIONAL and BOXRATE are retired: DAMPED is the only base mode (flight/pid.c).
+    // Clear leftover assignments the same way. BOXTRIMCAPTURE is live again (flight/trim_capture.c).
+    static const boxId_e retiredBoxes[] = { BOXTRADITIONAL, BOXRATE };
     for (unsigned i = 0; i < ARRAYLEN(retiredBoxes); i++) {
         if (isModeActivationConditionPresent(retiredBoxes[i])) {
             removeModeActivationCondition(retiredBoxes[i]);
@@ -363,7 +363,7 @@ static void validateAndFixConfig(void)
     for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
         if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL ||
-            mac->linkedTo == BOXRATE || mac->linkedTo == BOXTRIMCAPTURE) {
+            mac->linkedTo == BOXRATE) {
             memset(mac, 0, sizeof(*mac));
         }
     }

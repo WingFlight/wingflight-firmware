@@ -30,6 +30,7 @@ float getSetpointFullRate(int axis);
 float getStickThrow(int axis);
 float getDeflection(int axis);
 float getManualDeflection(int axis);
+float getTrimSurfaceOffset(int axis);
 float getTvManualDeflection(int axis);
 
 void setpointInit(void);

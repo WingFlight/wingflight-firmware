@@ -24,9 +24,11 @@ MSP_STATUS, MSP_SET_RAW_RC, MSP_SET_MODE_RANGE, MSP_ACC_CAL = 101, 200, 35, 205
 MSP_BOXIDS, MSP_MODE_RANGES = 119, 34
 MSP2_RF_CONFIG, MSP2_RF_SET_CONFIG, MSP2_RF_STATUS = 0x5F42, 0x5F43, 0x5F44
 MSP2_BASE_MODE_CONFIG, MSP2_SET_BASE_MODE_CONFIG = 0x5F3E, 0x5F3F
+MSP2_TRIM_CAPTURE, MSP2_SET_TRIM_CAPTURE = 0x5F40, 0x5F41
 RF_SETTINGS_SIZE, RF_CONFIG_SIZE = 21, 24   # what SET takes, what GET returns
 BOX_ARM, BOX_MANUAL, BOX_THRUST_VECTOR = 0, 59, 63
-BOX_RETIRED = (60, 66)    # TRIM CAPTURE, RATE
+BOX_TRIM_CAPTURE = 60
+BOX_RETIRED = (66,)       # RATE
 MSP_SET_MIXER_OVERRIDE = 191
 MIXER_IN_TV_ROLL, MIXER_IN_TV_PITCH = 27, 28
 MIXER_OVERRIDE_OFF = 2501
@@ -317,8 +319,8 @@ def check_msp_config(msp):
     check("back to the saved settings", rf_config(msp) == cfg)
 
 
-def check_retired_modes(msp):
-    """RATE and TRIM CAPTURE are gone: not offered, not assignable, no messages."""
+def check_trim_capture_and_retired_modes(msp):
+    """RATE is gone; TRIM CAPTURE is offered, assignable and its messages work."""
     boxes = msp.query(MSP_BOXIDS)
     for box in BOX_RETIRED:
         check(f"box {box} is not offered", box not in boxes)
@@ -329,8 +331,39 @@ def check_retired_modes(msp):
             MSP_SET_MODE_RANGE, bytes([3, 1, 2]) + step(900) + step(1700) + bytes([1, box])) is None)
         ranges = msp.query(MSP_MODE_RANGES)
         check(f"and its slot is empty (box {box})", ranges[12] == 0 and ranges[14] == ranges[15], ranges[12:16].hex(" "))
-    for cmd in (0x5F40, 0x5F41):
-        check(f"Trim Capture message {cmd:#x} is refused", msp.query(cmd, b"\x02", v2=True) is None)
+
+    check(f"box {BOX_TRIM_CAPTURE} is offered", BOX_TRIM_CAPTURE in boxes)
+    ok = msp.query(MSP_SET_MODE_RANGE,
+                   bytes([3, BOX_TRIM_CAPTURE, 2]) + step(1700) + step(2100))
+    ranges = msp.query(MSP_MODE_RANGES)
+    check(f"box {BOX_TRIM_CAPTURE} can be assigned",
+          ok is not None and ranges[12] == BOX_TRIM_CAPTURE and ranges[14] != ranges[15],
+          ranges[12:16].hex(" "))
+
+    # A fresh board has no trim captured or saved: payload version 2, state IDLE, flags 0,
+    # 3 x S16 saved and 3 x S16 in use zero, reason none.
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    check("trim capture read: version 2, 16 bytes, idle and zero",
+          len(trim) == 16 and trim[0] == 2 and trim[1] == 0 and trim[2] == 0 and trim[3:16] == bytes(13),
+          trim.hex(" "))
+
+    # Ground save over MSP: sticks are centred, so after ~1 s the capture completes
+    ok = msp.query(MSP2_SET_TRIM_CAPTURE, b"\x01", v2=True)
+    time.sleep(2.2)
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    saved = struct.unpack_from("<3h", trim, 3)
+    in_use = struct.unpack_from("<3h", trim, 9)
+    check("trim capture save: captured, saved flag, near-zero trim",
+          ok is not None and trim[1] == 2 and trim[2] == 1 and saved == (0, 0, 0) and in_use == (0, 0, 0)
+          and trim[15] == 0, trim.hex(" "))
+
+    ok = msp.query(MSP2_SET_TRIM_CAPTURE, b"\x02", v2=True)
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    check("trim capture clear: saved trim zero",
+          ok is not None and struct.unpack_from("<3h", trim, 3) == (0, 0, 0) and trim[9:15] == bytes(6),
+          trim.hex(" "))
+    check("trim capture refuses an unknown action",
+          msp.query(MSP2_SET_TRIM_CAPTURE, b"\x03", v2=True) is None)
 
 
 def check_msp_base_mode(msp):
@@ -405,7 +438,7 @@ def do_test():
 
     check_msp_config(msp)
     check_msp_base_mode(msp)
-    check_retired_modes(msp)
+    check_trim_capture_and_retired_modes(msp)
     check_twin_roll(sim, msp)
 
     # ---- arming prerequisites: wait for sensors, calibrate acc ----

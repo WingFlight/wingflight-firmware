@@ -34,6 +34,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/setpoint.h"
+#include "flight/trim_capture.h"
 
 #include "damped_lock.h"
 
@@ -88,6 +89,10 @@ typedef struct {
     float       effective;      // includes the ground scale
     float       errorRad[3];    // body-frame error after letting go
     float       authority[3];   // stick authority times weight
+    float       authorityFrom[3]; // authority before a trim capture, faded to the new value
+    float       authorityFade;  // 0..1 through the trim-capture authority fade
+    bool        authorityFading;
+    uint32_t    trimRevision;   // trimCaptureGetRevision() the authority was computed for
     float       letGo[3];       // 1/s applied this loop
     float       turnRate[3];    // deg/s, the smoothed turn without its heading part
     float       surface[3];     // the correction
@@ -148,10 +153,14 @@ static void dampedLockReset(void)
 {
     lock.holding = false;
     lock.effective = 0;
+    lock.authorityFading = false;
+    lock.authorityFade = 0.0f;
+    lock.trimRevision = trimCaptureGetRevision();
 
     for (int i = 0; i < 3; i++) {
         lock.errorRad[i] = 0.0f;
         lock.authority[i] = 0.0f;
+        lock.authorityFrom[i] = 0.0f;
         lock.letGo[i] = 0.0f;
         lock.turnRate[i] = 0.0f;
         lock.surface[i] = 0.0f;
@@ -311,9 +320,29 @@ void dampedLockUpdate(const float rate[3], const float commanded[3], bool damped
         lock.modeWeight += constrainf(target - lock.modeWeight, -step, step);
     }
 
+    // A trim capture removes the radio trim from getDeflection(), restoring the lock's stick
+    // authority on that axis. Fade authority across the change so the correction cannot step.
+    if (trimCaptureGetRevision() != lock.trimRevision) {
+        lock.trimRevision = trimCaptureGetRevision();
+        for (int i = 0; i < 3; i++) {
+            lock.authorityFrom[i] = lock.authority[i];
+        }
+        lock.authorityFade = 0.0f;
+        lock.authorityFading = true;
+    }
+
     for (int i = 0; i < 3; i++) {
         const float weight = lock.modeWeight * (i == FD_ROLL ? 1.0f - rollRelease : 1.0f);
-        lock.authority[i] = dampedLockAuthority(getDeflection(i), lock.deadband) * weight;
+        const float newAuthority = dampedLockAuthority(getDeflection(i), lock.deadband) * weight;
+        lock.authority[i] = lock.authorityFading
+            ? lock.authorityFrom[i] + (newAuthority - lock.authorityFrom[i]) * lock.authorityFade
+            : newAuthority;
+    }
+    if (lock.authorityFading && valid) {
+        lock.authorityFade = fminf(1.0f, lock.authorityFade + dt / DAMPED_LOCK_FADE_TIME);
+        if (lock.authorityFade >= 1.0f) {
+            lock.authorityFading = false;
+        }
     }
 
     // Capture with zero error, even if the aircraft is already rotating.

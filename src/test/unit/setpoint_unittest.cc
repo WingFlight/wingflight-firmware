@@ -1,3 +1,5 @@
+#include <cstring>
+
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -43,8 +45,17 @@ class MockInterface {
     MOCK_METHOD(float, getRcDeflection, (int axis), ());
 } *g_mock = nullptr;
 
+static float mockTrim[3] = {};
+static bool mockPilotDemandValid = true;
+
 extern "C" {
 float getRcDeflection(int axis) { return g_mock->getRcDeflection(axis); }
+float getRcTrimDeflection(int axis) { return axis >= 0 && axis < 3 ? mockTrim[axis] : 0.0f; }
+float getRcControlDeflection(int axis)
+{
+    return mockPilotDemandValid ? g_mock->getRcDeflection(axis) - mockTrim[axis] : 0.0f;
+}
+bool isRcPilotDemandValid(void) { return mockPilotDemandValid; }
 }
 
 // Mocked variables
@@ -58,6 +69,8 @@ class SetpointBoostTest : public ::testing::Test {
     void SetUp() override
     {
         g_mock = &mock;
+        memset(mockTrim, 0, sizeof(mockTrim));
+        mockPilotDemandValid = true;
         setpointInit();
     }
     void TearDown() override { g_mock = nullptr; }
@@ -121,6 +134,8 @@ class ManualDeflectionTest : public ::testing::Test {
     void SetUp() override
     {
         g_mock = &mock;
+        memset(mockTrim, 0, sizeof(mockTrim));
+        mockPilotDemandValid = true;
         controlRateProfile = {};
         setThrow(50, 0);
         setpointInit();
@@ -128,6 +143,8 @@ class ManualDeflectionTest : public ::testing::Test {
     void TearDown() override
     {
         g_mock = nullptr;
+        memset(mockTrim, 0, sizeof(mockTrim));
+        mockPilotDemandValid = true;
         fullStickRate = 1.0f;
         feedforwardGain = 0.0f;
     }
@@ -225,4 +242,53 @@ TEST_F(ManualDeflectionTest, GimbalFollowsTvFeedforward)
     setThrow(50, 100);
     hold(0.5f, 400, 0.002f);
     EXPECT_NEAR(getTvManualDeflection(0), 0.8f * 0.125f, 1e-3f);
+}
+
+// The captured radio trim is removed from the control setpoint and added back as a surface
+// offset, while raw stick (pilot + trim) still drives MANUAL.
+TEST_F(ManualDeflectionTest, TrimIsRemovedFromControlAndKeptOnTheSurface)
+{
+    fullStickRate = 250;
+    feedforwardGain = 0.002f;
+    mockTrim[0] = 0.2f;
+    EXPECT_CALL(mock, getRcDeflection(testing::_))
+        .WillRepeatedly(testing::Return(0.2f));
+    for (int i = 0; i < 1000; ++i) {
+        setpointUpdate();
+    }
+
+    EXPECT_NEAR(getDeflection(0), 0.0f, 1e-3f);
+    EXPECT_NEAR(getSetpoint(0), 0.0f, 1e-3f);
+    EXPECT_NEAR(getTrimSurfaceOffset(0), 0.1f, 1e-3f);
+    EXPECT_NEAR(getManualDeflection(0), 0.1f, 1e-3f);
+}
+
+TEST_F(ManualDeflectionTest, TrimSurfaceFollowsThrowAndExpo)
+{
+    setThrow(80, 50);
+    mockTrim[0] = 0.5f;
+    EXPECT_CALL(mock, getRcDeflection(testing::_))
+        .WillRepeatedly(testing::Return(0.5f));
+    for (int i = 0; i < 1000; ++i) {
+        setpointUpdate();
+    }
+
+    EXPECT_NEAR(getDeflection(0), 0.0f, 1e-3f);
+    EXPECT_NEAR(getTrimSurfaceOffset(0), 0.8f * 0.3125f, 1e-3f);
+}
+
+TEST_F(ManualDeflectionTest, FailsafeZerosPilotDemandButKeepsTrimSurface)
+{
+    mockTrim[0] = 0.1f;
+    mockPilotDemandValid = false;
+    EXPECT_CALL(mock, getRcDeflection(testing::_))
+        .WillRepeatedly(testing::Return(0.5f));
+    for (int i = 0; i < 1000; ++i) {
+        setpointUpdate();
+    }
+
+    EXPECT_NEAR(getDeflection(0), 0.0f, 1e-3f);
+    EXPECT_NEAR(getSetpoint(0), 0.0f, 1e-3f);
+    EXPECT_NEAR(getTrimSurfaceOffset(0), 0.05f, 1e-3f);
+    EXPECT_NEAR(getManualDeflection(0), 0.05f, 1e-3f);
 }

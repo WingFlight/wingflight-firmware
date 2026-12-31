@@ -55,6 +55,7 @@
 
 #include "flight/position.h"
 #include "flight/imu.h"
+#include "flight/trim_capture.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 
@@ -203,6 +204,10 @@ static void taskUpdateRxMain(timeUs_t currentTimeUs)
         // updateRcCommands sets rcCommand, which is needed by updateAltHoldState and updateSonarAltHoldState
         updateRcCommands();
         updateArmingStatus();
+#ifdef USE_SERVOS
+        // In-flight trim capture, after this frame's mode and arming state
+        trimCaptureUpdate(currentTimeUs);
+#endif
 
 #ifdef USE_USB_CDC_HID
         if (!ARMING_FLAG(ARMED)) {

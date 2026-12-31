@@ -115,7 +115,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
 //    BOXITEM(BOXGOVBYPASS, "GOVERNOR BYPASS", 57), // heli governor removed
 //    BOXITEM(BOXAUTOHOVER, "AUTO HOVER", 58), // reserved (AUTO HOVER removed)
     BOXITEM(BOXMANUAL, "MANUAL", 59),
-//    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60), // reserved (TRIM CAPTURE removed)
+    BOXITEM(BOXTRIMCAPTURE, "TRIM CAPTURE", 60),
     // permanentId 46 is BOXGPSRESCUE "GPS RESCUE" (see above) -- reserved, do not reuse
     // permanentId 61 is BOXLOITER "GPS LOITER" (see above, near BOXGPSRESCUE) -- do not reuse
     // permanentId 62 is BOXRTH "GPS RTH" (see above, near BOXGPSRESCUE) -- do not reuse
@@ -247,6 +247,7 @@ void initActiveBoxIds(void)
 
     BME(BOXPASSTHROUGH);
     BME(BOXMANUAL);
+    BME(BOXTRIMCAPTURE);
     BME(BOXGOVERNOR);
 
     BME(BOXTHRUSTVECTOR);

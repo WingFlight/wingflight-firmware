@@ -282,6 +282,7 @@ TEST(TelemetryCrsfTest, TestFlightMode)
     const struct { flightModeFlags_e mode; const char *name; } modes[] = {
         { TRAINER_MODE, "TRAINER*" },
         { ANGLE_MODE, "ANGLE*" },
+        { TRIM_CAPTURE_MODE, "TRIM CAPTURE*" },
         { ATTHOLD_MODE, "ATT HOLD*" },
         { MANUAL_MODE, "MANUAL*" },
         { PASSTHROUGH_MODE, "PASSTHROUGH*" },

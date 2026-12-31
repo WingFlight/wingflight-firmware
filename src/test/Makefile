@@ -622,6 +622,9 @@ setpoint_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
 
+trim_capture_unittest_SRC := \
+		$(USER_DIR)/flight/trim_capture.c
+
 governor_unittest_SRC := \
 		$(USER_DIR)/flight/governor.c \
 		$(USER_DIR)/common/filter.c \
