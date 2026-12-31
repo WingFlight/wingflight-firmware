@@ -3,6 +3,20 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## SRXL2 ESC handshake
+
+The handshake with an SRXL2 (Spektrum Smart) ESC no longer fails depending on
+when the ESC starts, which left the motor without throttle until the next
+restart. The FC polls only the ESC, and keeps polling after boot until it
+replies. CLI `srxl2esc` shows whether the handshake is complete.
+
+**An ESC powered up after the FC is now detected, and gets the current throttle
+as soon as the handshake is done, also while armed.**
+
+No MSP or settings change. See `srxl2escProcessHandshake()` in
+`src/main/drivers/srxl2_esc.c`. Ported from Rotorflight (rotorflight-firmware
+#668, #669).
+
 ## Servo balance curves removed
 
 **A servo that had a balance curve moves without it after updating.** The
