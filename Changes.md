@@ -2514,6 +2514,38 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ## Bug Fixes
 
+### XDFLY, OMPHOBBY and ZTW ESC telemetry times out
+
+When the ESC stopped sending, the last voltage and current were kept forever. The
+data now becomes invalid after about 5 seconds, as with the other ESC protocols.
+Ported from rotorflight-firmware#661. No MSP or configuration changes.
+
+### MSP_SET_PASSTHROUGH is refused while armed
+
+Serial passthrough and the ESC 4way interface could be started on an armed board,
+which stopped the motor outputs. The request is now answered with an error.
+Ported from rotorflight-firmware#646. No layout changes.
+
+### MSP_REBOOT is refused while armed
+
+`MSP_REBOOT` restarted an armed board and stopped the motor. It is now answered
+with an error, on serial ports and over telemetry. Ported from
+rotorflight-firmware#645. No layout changes.
+
+### A setting set back after an in-flight adjustment is saved again
+
+The save after the disarm left the change detection on the settings of the last
+load. A setting then set back to its value from before the adjustment was taken
+for unchanged: the save was skipped and the adjusted value came back. Ported
+from rotorflight-firmware#653. No MSP or configuration changes.
+
+### Endless restart after a firmware update with default settings
+
+When the stored version of a parameter group had changed and the board still had
+its untouched defaults, the new defaults were not written and every start reset
+the board again. They are now written once. Ported from
+rotorflight-firmware#662. No MSP or configuration changes.
+
 ### CLI commands with missing arguments or a negative index
 
 `aux`, `adjfunc`, `serial`, `led` and `color` read from a NULL pointer when the

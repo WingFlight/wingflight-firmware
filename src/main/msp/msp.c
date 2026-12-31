@@ -363,6 +363,11 @@ static void mspRebootFn(serialPort_t *serialPort)
 {
     UNUSED(serialPort);
 
+    // may have been armed since the request
+    if (ARMING_FLAG(ARMED)) {
+        return;
+    }
+
     switch (rebootMode) {
     case MSP_REBOOT_FIRMWARE:
         systemReset(RESET_NONE);
@@ -404,10 +409,6 @@ static void mspRebootFn(serialPort_t *serialPort)
 void mspReboot(dispatchEntry_t* self)
 {
     UNUSED(self);
-
-    if (ARMING_FLAG(ARMED)) {
-        return;
-    }
 
     mspRebootFn(NULL);
 }
@@ -3186,6 +3187,10 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         }
         break;        
     case MSP_REBOOT:
+        if (ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+
         if (sbufBytesRemaining(src)) {
             rebootMode = sbufReadU8(src);
 
@@ -5236,8 +5241,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
     } else if (cmdMSP == MSP_SET_PASSTHROUGH) {
-        mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
-        ret = MSP_RESULT_ACK;
+        // takes over the serial port, and the motor outputs for the ESC 4way interface
+        if (ARMING_FLAG(ARMED)) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
+            ret = MSP_RESULT_ACK;
+        }
 #ifdef USE_FLASHFS
     } else if (cmdMSP == MSP_DATAFLASH_READ) {
         mspFcDataFlashReadCommand(dst, src);

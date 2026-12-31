@@ -525,6 +525,17 @@ rc_adjustments_unittest_SRC := \
 tune_advisor_unittest_SRC := \
         $(USER_DIR)/flight/tune_advisor.c
 
+esc_sensor_unittest_SRC := \
+        $(USER_DIR)/sensors/esc_sensor.c \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/filter.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/common/streambuf.c
+
+esc_sensor_unittest_DEFINES := \
+        USE_ESC_SENSOR= \
+        '__packed=__attribute__((packed))'
+
 fbus_sensor_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_sensor.c
 

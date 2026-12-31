@@ -10,17 +10,21 @@ roll after the gyro rate returns to zero. The default run checks release at 0%.
 
 Runs the SITL executable in a fresh temporary directory and checks, in order:
 
-  1. first start: no eeprom.bin yet, the defaults are written and the process exits 0
+  1. first start: no eeprom.bin yet, the defaults are written and the process exits 0;
+     the same with saved defaults that have a record of another version (a firmware update)
   2. MSP on TCP 5761 (UART1): FC variant WGFL, board SITL
   3. CLI: an ARM switch on AUX1 is set and saved (the save ends the process)
   4. with a level FDM feed on UDP 9003 and RC frames over MSP RX: the accelerometer
      calibrates, all arming blockers clear, the switch arms, full throttle drives
-     motor 1 on the UDP 9002 output, the switch disarms and motor 1 stops
+     motor 1 on the UDP 9002 output, MSP_REBOOT and MSP_SET_PASSTHROUGH
+     are refused, the switch disarms and motor 1 stops
   5. the default fixed-wing mixer, armed: a roll stick moves the ailerons (S1, S2)
      in opposite directions, pitch the elevator (S3), yaw the rudder (S4); with the
      sticks centred, a measured roll rate makes the ailerons counter it, opposite to
      what a stick in the same direction commands
-  6. with FDM packets sent in bursts (a stalling sender), the firmware clock still
+  6. a gain changed in flight by an adjustment and saved at the disarm, then set back over
+     MSP and saved (MSP_EEPROM_WRITE): the save is written and the gain stays
+  7. with FDM packets sent in bursts (a stalling sender), the firmware clock still
      follows real time
 
 Uses only the Python standard library. Ports 5761, 9002 and 9003 must be free.
@@ -28,6 +32,7 @@ The JSBSim flight model and the other simulator tooling are in the wingflight-si
 repo; this test needs neither.
 """
 
+import binascii
 import os
 import shutil
 import socket
@@ -50,9 +55,14 @@ def uart_port(n):
 MSP_API_VERSION = 1
 MSP_FC_VARIANT = 2
 MSP_BOARD_INFO = 4
+MSP_REBOOT = 68
 MSP_STATUS = 101
+MSP_PID_TUNING = 112
 MSP_SET_RAW_RC = 200
+MSP_SET_PID_TUNING = 202
 MSP_ACC_CALIBRATION = 205
+MSP_SET_PASSTHROUGH = 245
+MSP_EEPROM_WRITE = 250
 
 # fc/runtime_config.c armingDisableFlagNames
 ARMING_FLAG_NAMES = [
@@ -64,14 +74,20 @@ ARMING_FLAG_NAMES = [
 
 CENTER = 1500
 
+ROLL_P_KNOB = (80, 130)    # roll P gain at AUX3 1000 and 2000, while AUX2 is high
 
-def rc_frame(throttle=1000, aux1=1000, roll=CENTER, pitch=CENTER, yaw=CENTER):
+
+def rc_frame(throttle=1000, aux1=1000, roll=CENTER, pitch=CENTER, yaw=CENTER, aux2=1000, aux3=1000):
     """Default channel map AETR1234: roll, pitch, throttle, yaw, aux1..aux4."""
-    return [roll, pitch, throttle, yaw, aux1, 1000, 1000, 1000]
+    return [roll, pitch, throttle, yaw, aux1, aux2, aux3, 1000]
 
 
 class Failure(Exception):
     pass
+
+
+class Rejected(Failure):
+    """An MSP error reply."""
 
 
 def log(msg):
@@ -100,6 +116,11 @@ class Sitl:
                 self.proc.kill()
                 self.proc.wait()
         self.log_file.close()
+
+    def saves(self):
+        """How often eeprom.bin was written so far."""
+        with open(self.log_path, errors="replace") as f:
+            return f.read().count("[FLASH_Lock] saved")
 
 
 def connect_uart1(sitl, timeout=15):
@@ -139,7 +160,7 @@ class Msp:
                 size = buf[i + 3]
                 if len(buf) >= i + 6 + size:
                     if buf[i + 2:i + 3] == b"!":
-                        raise Failure("MSP command %d rejected" % cmd)
+                        raise Rejected("MSP command %d rejected" % cmd)
                     return buf[i + 5:i + 5 + size]
         raise Failure("no MSP reply to command %d within 3 s" % cmd)
 
@@ -278,6 +299,22 @@ def wait_for_no_blockers(msp, seconds, **sticks):
         raise Failure("arming blockers did not clear within %d s: %s" % (seconds, flags))
 
 
+def check_refused_armed(msp, outputs, cmd, name, payloads):
+    """Armed at full throttle: the command gets an error reply and the motor keeps running."""
+    for payload in payloads:
+        try:
+            msp.request(cmd, payload)
+        except Rejected:
+            pass
+        else:
+            raise Failure("%s %s accepted while armed" % (name, payload.hex() or "without payload"))
+        armed, flags = hold(msp, 0.5, throttle=2000, aux1=1900)
+        motors = outputs.motors()
+        if not armed or motors[0] < 0.9:
+            raise Failure("%s while armed: armed=%s motors=%s" % (name, armed, motors))
+    log("PASS %s refused while armed, motor 1 keeps running" % name)
+
+
 def surfaces(outputs, msp, seconds=0.6, **sticks):
     """Hold the sticks, then the S1-S4 outputs relative to their centre (1500 us)."""
     hold(msp, seconds, **sticks)
@@ -333,6 +370,66 @@ def check_surfaces(msp, outputs, feed, lock):
     log("PASS after roll stops: S1 %+.0f S2 %+.0f us" % (s1, s2))
 
 
+def check_resave(msp, sitl):
+    """Stage 6. Statistics are off: a flight counted at the disarm changes the settings too, and
+    a save that is wrongly taken for unchanged would go unnoticed."""
+    def roll_p():
+        return struct.unpack_from("<H", msp.request(MSP_PID_TUNING))[0]
+
+    def hold_until(condition, seconds, **sticks):
+        end = time.time() + seconds
+        while time.time() < end:
+            hold(msp, 0.05, **sticks)
+            if condition():
+                return True
+        return False
+
+    before = roll_p()
+    flown = before + 5
+    knob = 1000 + (flown - ROLL_P_KNOB[0]) * 1000 // (ROLL_P_KNOB[1] - ROLL_P_KNOB[0])
+
+    armed, flags = hold(msp, 1.0, aux1=1900, aux3=knob)
+    if not armed:
+        raise Failure("resave: not armed: %s" % flags)
+    if not hold_until(lambda: roll_p() == flown, 3, aux1=1900, aux2=1900, aux3=knob):
+        raise Failure("resave: roll P %d after the adjustment, expected %d" % (roll_p(), flown))
+    hold(msp, 0.2, aux1=1900, aux3=knob)
+    count = sitl.saves()
+    if not hold_until(lambda: sitl.saves() > count, 5):
+        raise Failure("resave: the adjustment was not saved after the disarm")
+
+    gains = bytearray(msp.request(MSP_PID_TUNING))
+    struct.pack_into("<H", gains, 0, before)
+    msp.request(MSP_SET_PID_TUNING, bytes(gains))
+    count = sitl.saves()
+    msp.request(MSP_EEPROM_WRITE)
+    written = hold_until(lambda: sitl.saves() > count, 3)
+    hold(msp, 0.5)                      # the settings are read back after the write
+    after = roll_p()
+    if not written or after != before:
+        raise Failure("resave: roll P set back from %d to %d: %s, now %d"
+                      % (flown, before, "saved" if written else "not saved", after))
+
+    count = sitl.saves()
+    msp.request(MSP_EEPROM_WRITE)
+    if hold_until(lambda: sitl.saves() > count, 1.5):
+        raise Failure("resave: a save without a change was written")
+    log("PASS resave: roll P %d -> %d in flight, set back and saved; no write without a change"
+        % (before, flown))
+
+
+def change_record_version(data):
+    """The eeprom.bin contents with another version in the first record, and a matching CRC."""
+    data = bytearray(data)
+    data[2 + 4] ^= 1        # config header; record: size, pgn (16 bit each), version, flags
+    end = 2
+    while struct.unpack_from("<H", data, end)[0]:
+        end += struct.unpack_from("<H", data, end)[0]
+    end += 2                # the terminator
+    struct.pack_into(">H", data, end, binascii.crc_hqx(bytes(data[:end]), 0xFFFF) ^ 0xFFFF)
+    return bytes(data)
+
+
 def run(elf, rundir, lock):
     # 1. first start writes the defaults and exits
     sitl = Sitl(elf, rundir, "1-first-start")
@@ -343,6 +440,21 @@ def run(elf, rundir, lock):
         raise Failure("first start: exit %s, eeprom.bin %s"
                       % (rc, "written" if os.path.isfile(eeprom) else "missing"))
     log("PASS first start: exit 0, eeprom.bin %d bytes" % os.path.getsize(eeprom))
+
+    # Defaults that were never changed: if they are not written again, every start resets
+    with open(eeprom, "rb") as f:
+        defaults = f.read()
+    with open(eeprom, "wb") as f:
+        f.write(change_record_version(defaults))
+    sitl = Sitl(elf, rundir, "1-other-version")
+    rc = sitl.wait(30)
+    sitl.stop()
+    with open(eeprom, "rb") as f:
+        rewritten = f.read() == defaults
+    if rc != 0 or not rewritten:
+        raise Failure("saved defaults with another record version: exit %s, defaults %s"
+                      % (rc, "written" if rewritten else "not written, the next start resets again"))
+    log("PASS saved defaults with another record version: exit 0, defaults written")
 
     # 2. identity, 3. ARM switch on AUX1 via the CLI
     sitl = Sitl(elf, rundir, "2-config")
@@ -356,7 +468,8 @@ def run(elf, rundir, lock):
             raise Failure("identity: variant %r board %r" % (variant, board))
         log("PASS MSP identity: %s, API %d.%d, board %s" % (variant.decode(), api[1], api[2], board.decode()))
 
-        commands = ["aux 0 0 0 1700 2100 0 0"]
+        commands = ["aux 0 0 0 1700 2100 0 0", "set stats_min_armed_time_s = -1",
+                    "adjfunc 0 18 1 1700 2100 2 1000 2000 1000 2000 0 %d %d" % ROLL_P_KNOB]
         commands.append("set damped_lock = %d" % (100 if lock else 0))
         out = cli(sock, commands + ["save"])
         sock.close()
@@ -393,6 +506,12 @@ def run(elf, rundir, lock):
         log("PASS full throttle: motor 1 = %.3f, %d output packets of %d bytes"
             % (motors[0], outputs.count, len(outputs.latest)))
 
+        # firmware (without a payload and as type 0), ROM bootloader
+        check_refused_armed(msp, outputs, MSP_REBOOT, "MSP_REBOOT", [b"", b"\0", b"\1"])
+        # passthrough to the port of a function, and the default: the ESC 4way interface
+        check_refused_armed(msp, outputs, MSP_SET_PASSTHROUGH, "MSP_SET_PASSTHROUGH",
+                            [bytes([0xFD, 1]), b""])
+
         check_surfaces(msp, outputs, feed, lock)
 
         armed, flags = hold(msp, 1.0)
@@ -401,6 +520,9 @@ def run(elf, rundir, lock):
             raise Failure("switch off: armed=%s motors=%s" % (armed, motors))
         feed.check()
         log("PASS disarmed, motor 1 = 0")
+
+        check_resave(msp, sitl)
+        feed.check()
         sock.close()
     finally:
         feed.running = False
@@ -408,7 +530,7 @@ def run(elf, rundir, lock):
         outputs.join(2)
         sitl.stop()
 
-    # 6. the firmware clock follows real time under a bursty FDM feed
+    # 7. the firmware clock follows real time under a bursty FDM feed
     feed = FdmFeed(burst=4)
     feed.start()
     # Same epoch for both clocks: the firmware's uptime starts in systemInit(), just after
