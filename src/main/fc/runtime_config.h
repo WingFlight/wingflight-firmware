@@ -104,7 +104,7 @@ typedef enum {
     LOITER_MODE_BIT      = 12,
     RTH_MODE_BIT         = 13,
     // bit 14 reserved (was TRADITIONAL_MODE, retired) -- do not reuse, telemetry and logs still carry it
-    RATE_MODE_BIT        = 15,
+    // bit 15 reserved (was RATE_MODE, removed) -- do not reuse, telemetry and logs still carry it
 } flightModeBits_e;
 
 typedef enum {
@@ -143,9 +143,6 @@ typedef enum {
     // inject a bank/pitch angle on top of the pilot's stick input, throttle stays manual.
     LOITER_MODE          = BIT(LOITER_MODE_BIT),
     RTH_MODE             = BIT(RTH_MODE_BIT),
-    // RATE: the base mode is RATE (stick = rate command, P/I/D/F/B) instead of DAMPED (stick =
-    // throw, gyro only damps). Set by flight/base_mode.c from the RATE switch.
-    RATE_MODE            = BIT(RATE_MODE_BIT),
 } flightModeFlags_e;
 
 extern uint16_t flightModeFlags;

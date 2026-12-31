@@ -498,8 +498,6 @@ static void crsfFlightModeInfo(char *buf)
         flightMode = "ANGLE";
     } else if (FLIGHT_MODE(TRAINER_MODE)) {
         flightMode = "TRAINER";
-    } else if (FLIGHT_MODE(RATE_MODE)) {
-        flightMode = "RATE";
     } else {
         flightMode = "DAMPED";
     }

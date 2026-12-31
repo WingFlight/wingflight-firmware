@@ -102,6 +102,10 @@ arming_prevention_unittest_SRC := \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c
 
+asyncfatfs_format_unittest_SRC := \
+		$(USER_DIR)/io/asyncfatfs/asyncfatfs.c \
+		$(USER_DIR)/io/asyncfatfs/fat_standard.c
+
 atomic_unittest_SRC := \
 		$(USER_DIR)/build/atomic.c \
 		$(TEST_DIR)/atomic_unittest_c.c
@@ -160,6 +164,15 @@ blackbox_encoding_unittest_SRC :=  \
 		$(USER_DIR)/common/encoding.c \
 		$(USER_DIR)/common/printf.c \
 		$(USER_DIR)/common/typeconversion.c
+
+bus_i2c_utils_unittest_SRC := \
+		$(USER_DIR)/drivers/bus_i2c_utils.c
+
+bus_i2c_pico_unittest_INCLUDE_DIRS := \
+		$(TEST_DIR)/pico_stubs
+
+bus_i2c_pico_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
 
 cli_unittest_SRC := \
 		$(USER_DIR)/cli/cli.c \
@@ -438,6 +451,19 @@ rcdevice_unittest_SRC := \
 rcdevice_unittest_DEFINES := \
 		USE_RCDEVICE=
 
+dshot_telemetry_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
+multicore_ringbuffer_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
+softserial_pico_unittest_SRC := \
+		$(USER_DIR)/common/maths.c
+
+pwm_slice_pico_unittest_SRC := \
+		$(USER_DIR)/drivers/pwm_slice_pico.c \
+		$(USER_DIR)/common/maths.c
+
 pid_unittest_SRC :=  \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c \
@@ -472,7 +498,6 @@ hold_engine_unittest_SRC := \
         $(USER_DIR)/flight/hold_engine.c
 
 servos_unittest_SRC := \
-        $(USER_DIR)/common/curve.c \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/flight/servos.c
 
@@ -596,6 +621,16 @@ rx_spi_expresslrs_telemetry_unittest_DEFINES := \
 emfat_unittest_SRC := \
 		$(USER_DIR)/msc/emfat.c
 
+flash_no_device_unittest_SRC := \
+		$(USER_DIR)/drivers/flash.c
+
+flash_no_device_unittest_DEFINES := \
+		USE_FLASH_CHIP= \
+		USE_FLASH_M25P16= \
+		USE_FLASHFS= \
+		USE_SPI= \
+		SPI_IO_CS_CFG=0
+
 flashfs_unittest_SRC := \
 		$(USER_DIR)/io/flashfs.c \
 		$(USER_DIR)/pg/blackbox.c \
@@ -633,6 +668,9 @@ setpoint_unittest_SRC := \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/maths.c
 
+trim_capture_unittest_SRC := \
+		$(USER_DIR)/flight/trim_capture.c
+
 governor_unittest_SRC := \
 		$(USER_DIR)/flight/governor.c \
 		$(USER_DIR)/common/filter.c \
@@ -663,17 +701,6 @@ rc_modes_unittest_SRC := \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/common/bitarray.c \
 		$(USER_DIR)/pg/modes.c \
-		$(USER_DIR)/pg/pg.c \
-		$(USER_DIR)/common/crc.c \
-		$(USER_DIR)/common/streambuf.c
-
-trim_capture_unittest_SRC := \
-		$(USER_DIR)/flight/trim_capture.c
-
-base_mode_unittest_SRC := \
-		$(USER_DIR)/flight/base_mode.c \
-		$(USER_DIR)/fc/runtime_config.c \
-		$(USER_DIR)/pg/mixer.c \
 		$(USER_DIR)/pg/pg.c \
 		$(USER_DIR)/common/crc.c \
 		$(USER_DIR)/common/streambuf.c

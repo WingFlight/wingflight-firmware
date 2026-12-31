@@ -174,6 +174,9 @@ bool cliMode = false;
 #include "pg/timerio.h"
 #include "pg/timerup.h"
 #include "pg/usb.h"
+#ifdef USE_MULTICORE
+#include "platform/multicore.h"
+#endif
 #include "pg/freq.h"
 #include "pg/fbus_master.h"
 #include "pg/fbus_mux_fpga.h"
@@ -420,6 +423,10 @@ static const char *mcuTypeNames[] = {
     "H723/H725",
     "G474",
     "H730",
+    "RP2350A",
+    "RP2350B",
+    "RP2354A",
+    "RP2354B",
 };
 
 static const char *configurationStates[] = { "UNCONFIGURED", "CUSTOM DEFAULTS", "CONFIGURED" };
@@ -1358,6 +1365,10 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
         if (i >= 0 && i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
             modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
             uint8_t validArgumentCount = 0;
+            // A mode this build doesn't have, e.g. RATE from an older backup. The rest of the line
+            // would still pass as the older, shorter format below, and leave the slot on mode 0,
+            // which is ARM.
+            bool unknownMode = false;
             ptr = nextArg(ptr);
             if (ptr) {
                 val = atoi(ptr);
@@ -1365,6 +1376,8 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
                 if (box) {
                     mac->modeId = box->boxId;
                     validArgumentCount++;
+                } else {
+                    unknownMode = true;
                 }
             }
             ptr = nextArg(ptr);
@@ -1391,9 +1404,14 @@ STATIC_UNIT_TESTED void cliAux(const char *cmdName, char *cmdline)
                 if (box) {
                     mac->linkedTo = box->boxId;
                     validArgumentCount++;
+                } else {
+                    unknownMode = true;
                 }
             }
-            if (validArgumentCount == 4) { // for backwards compatibility
+            if (unknownMode) {
+                memset(mac, 0, sizeof(modeActivationCondition_t));
+                cliPrintErrorLinef(cmdName, "UNKNOWN MODE, SLOT %d CLEARED", i);
+            } else if (validArgumentCount == 4) { // for backwards compatibility
                 mac->modeLogic = MODELOGIC_OR;
                 mac->linkedTo = 0;
             } else if (validArgumentCount == 5) { // for backwards compatibility
@@ -2184,7 +2202,9 @@ static void cliSerialPassthrough(const char *cmdName, char *cmdline)
     bool enableBaudCb = false;
     int port1PinioDtr = 0;
     bool port1ResetOnDtr = false;
+#if defined(USE_PWM_OUTPUT) && defined(USE_TIMER)
     bool escSensorPassthrough = false;
+#endif
     char *saveptr;
     char* tok = strtok_r(cmdline, " ", &saveptr);
     int index = 0;
@@ -2193,9 +2213,25 @@ static void cliSerialPassthrough(const char *cmdName, char *cmdline)
         switch (index) {
         case 0:
             if (strcasestr(tok, "esc_sensor")) {
+#if defined(USE_PWM_OUTPUT) && defined(USE_TIMER)
                 escSensorPassthrough = true;
                 const serialPortConfig_t *portConfig = findSerialPortConfig(FUNCTION_ESC_SENSOR);
+                // NULL when no port is assigned FUNCTION_ESC_SENSOR
+                if (!portConfig) {
+                    cliPrintErrorLinef(cmdName, "NO ESC SENSOR PORT CONFIGURED");
+                    return;
+                }
                 ports[0].id = portConfig->identifier;
+#else
+                // esc_sensor mode must idle the motor outputs before handing the
+                // line over, which needs timerGetConfiguredByTag() from
+                // drivers/timer.c. PICO drives motors from PIO and excludes that
+                // file (MCU_EXCLUDES), and there is no timerHardware to read the
+                // output polarity from. Refuse explicitly rather than silently
+                // skipping the idling and handing over a still-driven pin.
+                cliPrintErrorLinef(cmdName, "ESC SENSOR PASSTHROUGH NOT SUPPORTED ON THIS TARGET");
+                return;
+#endif
             } else {
                 ports[0].id = atoi(tok);
             }
@@ -2335,11 +2371,12 @@ static void cliSerialPassthrough(const char *cmdName, char *cmdline)
 #endif /* USE_PINIO */
         )) {
         // Register control line state callback
-        serialSetCtrlLineStateCb(ports[0].port, cbCtrlLine, (void *)(intptr_t)(port1PinioDtr));
+        // on the VCP (port 2) - only it reports control line state
+        serialSetCtrlLineStateCb(ports[1].port, cbCtrlLine, (void *)(intptr_t)(port1PinioDtr));
     }
 
 // XXX Review ESC pass through under refactored motor handling
-#ifdef USE_PWM_OUTPUT
+#if defined(USE_PWM_OUTPUT) && defined(USE_TIMER)
     if (escSensorPassthrough) {
         // pwmDisableMotors();
         motorDisable();
@@ -3654,6 +3691,228 @@ static void cliWriteBytes(const uint8_t *buffer, int count)
     }
 }
 
+#ifdef USE_SDCARD_BENCH
+// Longest a single block may take before the card counts as having stopped responding
+#define SD_BENCH_STALL_US         3000000
+// Blocks per pre-erased multiple block write (64KiB), similar to the blackbox's writes through asyncfatfs
+#define SD_BENCH_MULTI_BLOCK_RUN  128u
+#define SD_BENCH_DEFAULT_MB       8
+#define SD_BENCH_SLOW_CLOCK_HZ    4000000
+
+// Upper bounds of the latency histogram buckets; the last bucket collects everything slower
+static const uint16_t sdBenchBucketMs[] = { 1, 2, 5, 10, 20, 50, 100, 250, 500, 1000 };
+
+typedef struct sdBenchResult_s {
+    uint32_t blocks;
+    uint32_t totalUs;
+    uint32_t maxUs;
+    uint32_t maxBlock;
+    uint32_t histogram[ARRAYLEN(sdBenchBucketMs) + 1];
+    bool stalled;
+} sdBenchResult_t;
+
+static volatile bool sdBenchReadDone;
+
+static void sdBenchReadComplete(sdcardBlockOperation_e operation, uint32_t blockIndex, uint8_t *buffer, uint32_t callbackData)
+{
+    UNUSED(operation);
+    UNUSED(blockIndex);
+    UNUSED(buffer);
+    UNUSED(callbackData);
+
+    sdBenchReadDone = true;
+}
+
+// Wait for the card to accept the next operation. False if it doesn't within SD_BENCH_STALL_US of startUs.
+static bool sdBenchWaitReady(timeUs_t startUs)
+{
+    while (!sdcard_poll()) {
+        if (micros() - startUs > SD_BENCH_STALL_US || !sdcard_isFunctional()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static void sdBenchRecord(sdBenchResult_t *result, uint32_t block, uint32_t durationUs)
+{
+    result->blocks++;
+    result->totalUs += durationUs;
+
+    if (durationUs > result->maxUs) {
+        result->maxUs = durationUs;
+        result->maxBlock = block;
+    }
+
+    unsigned bucket = 0;
+    while (bucket < ARRAYLEN(sdBenchBucketMs) && durationUs >= sdBenchBucketMs[bucket] * 1000u) {
+        bucket++;
+    }
+    result->histogram[bucket]++;
+}
+
+static void sdBenchRead(sdBenchResult_t *result, uint32_t firstBlock, uint32_t blockCount, uint8_t *buffer)
+{
+    for (uint32_t i = 0; i < blockCount; i++) {
+        const uint32_t block = firstBlock + i;
+        const timeUs_t startUs = micros();
+
+        sdBenchReadDone = false;
+        while (!sdcard_readBlock(block, buffer, sdBenchReadComplete, 0)) {
+            if (!sdBenchWaitReady(startUs)) {
+                result->stalled = true;
+                return;
+            }
+        }
+        while (!sdBenchReadDone) {
+            sdcard_poll();
+            if (micros() - startUs > SD_BENCH_STALL_US || !sdcard_isFunctional()) {
+                result->stalled = true;
+                return;
+            }
+        }
+
+        sdBenchRecord(result, block, micros() - startUs);
+    }
+}
+
+/**
+ * Time from starting each block's write until the card can take the next command, which includes the time the card
+ * keeps itself busy programming the block: the delay that can stall logging.
+ */
+static void sdBenchWrite(sdBenchResult_t *result, uint32_t firstBlock, uint32_t blockCount, bool multipleBlock, uint8_t *buffer)
+{
+    for (uint32_t i = 0; i < blockCount; i++) {
+        const uint32_t block = firstBlock + i;
+        const timeUs_t startUs = micros();
+
+        if (multipleBlock && i % SD_BENCH_MULTI_BLOCK_RUN == 0) {
+            while (sdcard_beginWriteBlocks(block, MIN(SD_BENCH_MULTI_BLOCK_RUN, blockCount - i)) == SDCARD_OPERATION_BUSY) {
+                if (!sdBenchWaitReady(startUs)) {
+                    result->stalled = true;
+                    return;
+                }
+            }
+        }
+
+        sdcardOperationStatus_e status;
+        while ((status = sdcard_writeBlock(block, buffer, NULL, 0)) == SDCARD_OPERATION_BUSY) {
+            if (!sdBenchWaitReady(startUs)) {
+                result->stalled = true;
+                return;
+            }
+        }
+        if (status == SDCARD_OPERATION_FAILURE || !sdBenchWaitReady(startUs)) {
+            result->stalled = true;
+            return;
+        }
+
+        sdBenchRecord(result, block, micros() - startUs);
+    }
+}
+
+static void sdBenchPrint(const char *name, const sdBenchResult_t *result)
+{
+    const uint32_t kBps = result->totalUs ? (uint32_t)((uint64_t)result->blocks * 512 * 1000 / result->totalUs) : 0;
+
+    cliPrintLinef("%s: %u blocks, %u kB/s, max %u.%u ms (block %u)", name, result->blocks, kBps,
+        result->maxUs / 1000, (result->maxUs / 100) % 10, result->maxBlock);
+
+    cliPrint("  ");
+    for (unsigned i = 0; i < ARRAYLEN(sdBenchBucketMs); i++) {
+        cliPrintf("<%ums:%u ", sdBenchBucketMs[i], result->histogram[i]);
+    }
+    cliPrintLinef(">=%ums:%u", sdBenchBucketMs[ARRAYLEN(sdBenchBucketMs) - 1], result->histogram[ARRAYLEN(sdBenchBucketMs)]);
+
+    if (result->stalled) {
+        cliPrintLinef("  Card stopped responding after %u blocks", result->blocks);
+    }
+}
+
+/**
+ * Benchmark the card's block latencies by reading and overwriting the unused space of the asyncfatfs freefile.
+ */
+static void cliSdBench(const char *cmdName, char *cmdline)
+{
+    uint32_t megabytes = SD_BENCH_DEFAULT_MB;
+    bool slowClock = false;
+
+    for (char *arg = strtok(cmdline, " "); arg; arg = strtok(NULL, " ")) {
+        if (strcasecmp(arg, "slow") == 0) {
+            slowClock = true;
+        } else if (atoi(arg) > 0) {
+            megabytes = atoi(arg);
+        } else {
+            cliShowParseError(cmdName);
+            return;
+        }
+    }
+
+    if (ARMING_FLAG(ARMED)) {
+        cliPrintErrorLinef(cmdName, "NOT AVAILABLE WHILE ARMED");
+        return;
+    }
+    if (!blackboxMayEditConfig()) {
+        cliPrintErrorLinef(cmdName, "STOP BLACKBOX LOGGING FIRST");
+        return;
+    }
+
+    uint32_t firstBlock, freeBlocks;
+    if (afatfs_getFilesystemState() != AFATFS_FILESYSTEM_STATE_READY || !afatfs_getFreeFileSectors(&firstBlock, &freeBlocks)) {
+        cliPrintErrorLinef(cmdName, "NO SD CARD FILESYSTEM READY");
+        return;
+    }
+
+    const uint32_t blockCount = MIN(megabytes * 1024 * 1024 / 512, freeBlocks);
+
+#ifdef USE_SDCARD_SPI
+    if (slowClock) {
+        sdcardSpi_setClockHz(SD_BENCH_SLOW_CLOCK_HZ);
+    }
+#else
+    if (slowClock) {
+        cliPrintErrorLinef(cmdName, "SLOW CLOCK ONLY WITH SPI CARDS");
+        return;
+    }
+#endif
+
+    cliPrintLinef("Benchmarking %u kB from block %u%s, overwriting unused space in the log reservation",
+        blockCount / 2, firstBlock, slowClock ? " at a 4MHz SPI clock" : "");
+
+    static uint8_t buffer[512] __attribute__((aligned(4)));
+    for (unsigned i = 0; i < sizeof(buffer); i++) {
+        buffer[i] = i ^ 0x5A;
+    }
+
+    // Keep the passes apart on the card, so the reads don't hit what the writes just touched
+    const uint32_t writeBlocks = blockCount / 2;
+    const uint32_t singleBlocks = writeBlocks / 4;
+    sdBenchResult_t result;
+
+    memset(&result, 0, sizeof(result));
+    sdBenchRead(&result, firstBlock + writeBlocks, blockCount - writeBlocks, buffer);
+    sdBenchPrint("Read", &result);
+
+    // Single block writes first: the pre-erased multiple block writes are the likelier to make a card stop responding
+    if (!result.stalled) {
+        memset(&result, 0, sizeof(result));
+        sdBenchWrite(&result, firstBlock + writeBlocks - singleBlocks, singleBlocks, false, buffer);
+        sdBenchPrint("Write, single block", &result);
+    }
+
+    if (!result.stalled) {
+        memset(&result, 0, sizeof(result));
+        sdBenchWrite(&result, firstBlock, writeBlocks - singleBlocks, true, buffer);
+        sdBenchPrint("Write, multiple block (as logging)", &result);
+    }
+
+#ifdef USE_SDCARD_SPI
+    sdcardSpi_setClockHz(0);
+#endif
+}
+#endif // USE_SDCARD_BENCH
+
 static void cliSdInfo(const char *cmdName, char *cmdline)
 {
     UNUSED(cmdName);
@@ -3697,7 +3956,7 @@ static void cliSdInfo(const char *cmdName, char *cmdline)
         cliPrint("Ready");
         break;
     case AFATFS_FILESYSTEM_STATE_INITIALIZATION:
-        cliPrint("Initializing");
+        cliPrint(afatfs_isFormatting() ? "Formatting blank card" : "Initializing");
         break;
     case AFATFS_FILESYSTEM_STATE_UNKNOWN:
     case AFATFS_FILESYSTEM_STATE_FATAL:
@@ -3748,25 +4007,40 @@ static void cliFlashInfo(const char *cmdName, char *cmdline)
 #ifdef USE_FLASHFS
     const flashPartition_t *flashPartition = flashPartitionFindByType(FLASH_PARTITION_TYPE_FLASHFS);
 
-    cliPrintLinef("FlashFS size=%u, usedSize=%u",
-            FLASH_PARTITION_SECTOR_COUNT(flashPartition) * layout->sectorSize,
-            flashfsGetOffset()
-    );
+    // NULL when no flash device was detected
+    if (flashPartition) {
+        cliPrintLinef("FlashFS size=%u, usedSize=%u",
+                FLASH_PARTITION_SECTOR_COUNT(flashPartition) * layout->sectorSize,
+                flashfsGetOffset()
+        );
 #ifdef USE_FLASHFS_LOOP
-    cliPrintLinef("FlashFSLoop Head = 0x%08x, Tail = 0x%08x",
-            flashfsGetHeadAddress(),
-            flashfsGetTailAddress());
+        cliPrintLinef("FlashFSLoop Head = 0x%08x, Tail = 0x%08x",
+                flashfsGetHeadAddress(),
+                flashfsGetTailAddress());
 #endif
+    } else {
+        cliPrintLine("FlashFS not present");
+    }
 #endif
 }
 
 
+// Boards without a flash chip still have the flash_* commands
+static bool cliFlashIsMissing(const char *cmdName)
+{
+    if (flashfsIsSupported()) {
+        return false;
+    }
+
+    cliPrintErrorLinef(cmdName, "NO FLASH DEVICE");
+    return true;
+}
+
 static void cliFlashErase(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
 
-    if (!flashfsIsSupported()) {
+    if (cliFlashIsMissing(cmdName)) {
         return;
     }
 
@@ -3802,8 +4076,10 @@ static void cliFlashErase(const char *cmdName, char *cmdline)
 
 static void cliFlashFill(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
+    if (cliFlashIsMissing(cmdName)) {
+        return;
+    }
 
     cliPrintLine("Filling");
     flashfsFillEntireFlash();
@@ -3813,6 +4089,9 @@ static void cliFlashFill(const char *cmdName, char *cmdline)
 static void cliFlashVerify(const char *cmdName, char *cmdline)
 {
     UNUSED(cmdline);
+    if (cliFlashIsMissing(cmdName)) {
+        return;
+    }
 
     cliPrintLine("Verifying");
     if (flashfsVerifyEntireFlash()) {
@@ -3824,6 +4103,10 @@ static void cliFlashVerify(const char *cmdName, char *cmdline)
 
 static void cliFlashWrite(const char *cmdName, char *cmdline)
 {
+    if (cliFlashIsMissing(cmdName)) {
+        return;
+    }
+
     const uint32_t address = atoi(cmdline);
     const char *text = strchr(cmdline, ' ');
 
@@ -3840,6 +4123,10 @@ static void cliFlashWrite(const char *cmdName, char *cmdline)
 
 static void cliFlashRead(const char *cmdName, char *cmdline)
 {
+    if (cliFlashIsMissing(cmdName)) {
+        return;
+    }
+
     uint32_t address = atoi(cmdline);
 
     const char *nextArg = strchr(cmdline, ' ');
@@ -3876,6 +4163,10 @@ static void cliFlashEraseSector(const char *cmdName, char *cmdline)
     // Without this, a bare command would erase the sector at address 0
     if (isEmpty(cmdline)) {
         cliShowInvalidArgumentCountError(cmdName);
+        return;
+    }
+
+    if (cliFlashIsMissing(cmdName)) {
         return;
     }
 
@@ -3922,8 +4213,11 @@ static void cliFlashEraseSector(const char *cmdName, char *cmdline)
 #ifdef USE_FLASHFS_LOOP
 static void cliFlashfsInitialErase(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
+    if (cliFlashIsMissing(cmdName)) {
+        return;
+    }
+
     flashfsInit();
 
     timeUs_t start = micros();
@@ -4512,10 +4806,11 @@ static void cliExit(const char *cmdName, char *cmdline)
 #ifdef USE_GPS
 static void cliGpsPassthrough(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
 
-    gpsEnablePassthrough(cliPort);
+    if (!gpsEnablePassthrough(cliPort)) {
+        cliPrintErrorLinef(cmdName, "GPS PORT NOT CONFIGURED");
+    }
 }
 #endif
 
@@ -5502,6 +5797,19 @@ static void cliStatus(const char *cmdName, char *cmdline)
     cliPrintLinefeed();
 #endif
 
+#ifdef USE_MULTICORE
+    // Core-1 liveness. Core 0 never waits on core 1, so a wedged helper core
+    // is otherwise invisible: the loop counter stalling between two `status`
+    // calls is what gives it away.
+    {
+        // Core 1 sleeps when idle, so the loop count tracks how much work it
+        // has been given, not how fast it spins.
+        cliPrintLinef("Core 1: %s, %u loops",
+            multicoreIsCore1Alive() ? "running" : "STOPPED RESPONDING (USB offload disabled)",
+            multicoreGetHeartbeat());
+    }
+#endif
+
 #if defined(USE_XIP)
     cliPrintLinef("XIP flash: %s Quad I/O, %dMHz, %d dummy cycles", xipFlashMode.dtr ? "DTR" : "SDR",
         (int)(HAL_RCC_GetHCLKFreq() / xipFlashMode.prescaler / 1000000), xipFlashMode.dummyCycles);
@@ -5918,6 +6226,9 @@ const cliResourceValue_t resourceTable[] = {
 #ifdef USE_INVERTER
     DEFA( OWNER_INVERTER,      PG_SERIAL_PIN_CONFIG, serialPinConfig_t, ioTagInverter[0], SERIAL_PORT_MAX_INDEX ),
 #endif
+#ifdef USE_SERIAL_BIDIR_SWITCH
+    DEFA( OWNER_SERIAL_BIDIR_ENABLE, PG_SERIAL_PIN_CONFIG, serialPinConfig_t, ioTagBidirEnable[0], SERIAL_BIDIR_SWITCH_COUNT ),
+#endif
 #ifdef USE_I2C
     DEFW( OWNER_I2C_SCL,       PG_I2C_CONFIG, i2cConfig_t, ioTagScl, I2CDEV_COUNT ),
     DEFW( OWNER_I2C_SDA,       PG_I2C_CONFIG, i2cConfig_t, ioTagSda, I2CDEV_COUNT ),
@@ -6124,12 +6435,23 @@ static bool strToPin(char *ptr, ioTag_t *tag)
         return true;
     } else {
         const unsigned port = (*ptr >= 'a') ? *ptr - 'a' : *ptr - 'A';
-        if (port < 8) {
+#if defined(PICO)
+        // RP2350/RP2354: one flat virtual port "A" covering GPIO0..47 (B
+        // package) / GPIO0..29 (A package) - 6 pin bits in the tag
+        // (DEFIO_PORT_PINS 64), so the STM32 "pin < 16" bound would cut off
+        // GPIO16..47. DEFIO_USED_COUNT is the per-variant pin count.
+        const unsigned maxPorts = 1;
+        const long maxPins = DEFIO_USED_COUNT;
+#else
+        const unsigned maxPorts = 8;
+        const long maxPins = 16;
+#endif
+        if (port < maxPorts) {
             ptr++;
 
             char *end;
             const long pin = strtol(ptr, &end, 10);
-            if (end != ptr && pin >= 0 && pin < 16) {
+            if (end != ptr && pin >= 0 && pin < maxPins) {
                 *tag = DEFIO_TAG_MAKE(port, pin);
 
                 return true;
@@ -7480,6 +7802,9 @@ const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("rxfail", "show/set rx failsafe settings", NULL, cliRxFailsafe),
     CLI_COMMAND_DEF("save", "save and reboot", NULL, cliSave),
 #ifdef USE_SDCARD
+#ifdef USE_SDCARD_BENCH
+    CLI_COMMAND_DEF("sd_bench", "benchmark sdcard block latencies", "[<MB>] [slow]", cliSdBench),
+#endif
     CLI_COMMAND_DEF("sd_info", "sdcard info", NULL, cliSdInfo),
 #endif
     CLI_COMMAND_DEF("serial", "configure serial ports", NULL, cliSerial),

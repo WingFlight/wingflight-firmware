@@ -68,8 +68,9 @@
 #define TELEM_STATUS_LOGIC_COUNT            4
 
 #define TELEM_STATUS_TRIM_SAVED             (1u << 29)  // the CAPTURED trim capture state is a ground save
+#define TELEM_STATUS_TRIM_OVER_LIMIT        (1u << 30)  // REFUSED because the captured trim was too large
 
-// Bit 30 spare, bit 31 reserved.
+// Bit 31 reserved.
 
 /** TELEM_SYSTEM_CONFIG: slow-changing configuration and hardware state **/
 

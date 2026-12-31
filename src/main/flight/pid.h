@@ -44,7 +44,7 @@
 #define MASTER_GAIN_MIN             0
 #define MASTER_GAIN_MAX             300
 
-// Roll/pitch/yaw F gain: the feedforward match in RATE, percent. RATE's feedforward is taken from
+// Roll/pitch/yaw F gain: the feedforward match in the rate loop, percent. Its feedforward is taken from
 // the throw: Kf = F % x stick_throw / full-stick rate, so at 100 the feedforward alone gives the
 // throw at the full-stick rate, and P and I only correct towards the commanded rate. Below 100
 // leaves more to P and I (light airframes with very large surfaces, where a full feedforward
@@ -166,8 +166,7 @@ typedef struct pid_s {
     float reverseTrim[PID_AXIS_COUNT][2];       // Reverse flight: slow average of each axis's I, [0] forward, [1] reverse
 
     float itermStickLimit[PID_AXIS_COUNT];      // 0..1 stick deflection, 0 = off, see pidAxisConfig_t
-    bool rateMode[PID_AXIS_COUNT];              // the RATE switch applies to the axis, see pidAxisConfig_t
-    float rateBlend[PID_AXIS_COUNT];            // 0..1, DAMPED (0) to RATE (1) stick path and F, faded
+    float rateBlend[PID_AXIS_COUNT];            // 0..1, DAMPED (0) to rate loop (1) stick path and F, faded
     float pWeight[PID_AXIS_COUNT];              // 0..1, P's share of the setpoint in use, faded
     float iWeight[PID_AXIS_COUNT];              // 0..1, share of I in use, faded
     float gyroAuthority[PID_AXIS_COUNT];        // 0..1 of full travel, cap on P + D at weight 0

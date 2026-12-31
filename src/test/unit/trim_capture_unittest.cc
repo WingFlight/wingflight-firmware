@@ -41,12 +41,14 @@ extern "C" {
 #include "pg/trim_capture.h"
 
 #include "rx/rx.h"
+#include "sensors/gyro.h"
 
 rcControlsConfig_t rcControlsConfig_System;
 trimCaptureConfig_t trimCaptureConfig_System;
 uint8_t armingFlags;
 uint16_t flightModeFlags;
 float rcInput[MAX_SUPPORTED_RC_CHANNEL_COUNT];
+gyro_t gyro;
 
 static bool trimSwitch;
 static bool manualSwitch;
@@ -92,6 +94,7 @@ protected:
         rcControlsConfigMutable()->rc_center = 1500;
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
             rcInput[axis] = 1500;
+            gyro.gyroADCf[axis] = 0.0f;
         }
         armingFlags = ARMED;
         flightModeFlags = 0;    // DAMPED
@@ -146,9 +149,9 @@ TEST_F(TrimCaptureTest, CapturesInDamped)
     EXPECT_EQ(TRIM_CAPTURE_REASON_NONE, trimCaptureGetReason());
 }
 
-TEST_F(TrimCaptureTest, RefusedInRateAndShownFor3s)
+TEST_F(TrimCaptureTest, RefusedInLevelingModeAndShownFor3s)
 {
-    flightModeFlags = RATE_MODE;
+    flightModeFlags = ANGLE_MODE;
     trimSwitch = true;
     run(1050);
     EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
@@ -321,13 +324,121 @@ TEST_F(TrimCaptureTest, SavedTrimAppliesUntilAFlightCapture)
     EXPECT_EQ(2, eepromWrites);
 }
 
-TEST_F(TrimCaptureTest, GroundSaveOverTheLimitIsNotSaved)
+TEST_F(TrimCaptureTest, GroundSaveOverTheLimitIsRefusedAndShownFor3s)
 {
+    // A previous saved trim is kept when a later capture is refused
+    groundSave(1460, 1500);
+    EXPECT_TRUE(trimCaptureSaved());
+    EXPECT_EQ(-40, trimCaptureConfig()->offset[FD_ROLL]);
+    const uint32_t revision = trimCaptureGetRevision();
+    run(3000);
+    ASSERT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+
     groundSave(1500, 1700);     // 0.40 of full stick
+    EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
     EXPECT_EQ(TRIM_CAPTURE_REASON_TOO_FAR, trimCaptureGetReason());
-    EXPECT_EQ(0, eepromWrites);
+    EXPECT_FALSE(trimCaptureSaved());
+    EXPECT_EQ(1, eepromWrites);
+    EXPECT_EQ(-40, trimCaptureConfig()->offset[FD_ROLL]);
     EXPECT_EQ(0, trimCaptureConfig()->offset[FD_PITCH]);
+    EXPECT_FLOAT_EQ(-40.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    EXPECT_EQ(revision, trimCaptureGetRevision());
+
+    run(3100);
     EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+}
+
+TEST_F(TrimCaptureTest, FlightCaptureOverTheLimitIsRefused)
+{
+    // An earlier in-flight capture stays in use when a later one is refused
+    rcInput[FD_ROLL] = 1450;
+    trimSwitch = true;
+    run(2200);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_FLOAT_EQ(-50.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    const uint32_t revision = trimCaptureGetRevision();
+
+    trimSwitch = false;
+    run(3000);
+    ASSERT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+
+    rcInput[FD_ROLL] = 1500;
+    rcInput[FD_PITCH] = 1700;   // 0.40 of full stick
+    trimSwitch = true;
+    run(2200);
+    EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_TOO_FAR, trimCaptureGetReason());
+    EXPECT_FLOAT_EQ(-50.0f, trimCaptureGetChannelOffsetUs(FD_ROLL));
+    EXPECT_FLOAT_EQ(0.0f, trimCaptureGetChannelOffsetUs(FD_PITCH));
+    EXPECT_EQ(revision, trimCaptureGetRevision());
+    EXPECT_EQ(0, eepromWrites);
+}
+
+TEST_F(TrimCaptureTest, RotationEndsTheCapture)
+{
+    trimSwitch = true;
+    run(1500);
+    ASSERT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+
+    // At the limit is still allowed
+    gyro.gyroADCf[FD_ROLL] = 20.0f;
+    run(50);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+
+    gyro.gyroADCf[FD_ROLL] = 20.1f;
+    run(10);
+    EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+    EXPECT_EQ(TRIM_CAPTURE_REASON_MOVING, trimCaptureGetReason());
+    EXPECT_EQ(0, eepromWrites);
+    gyro.gyroADCf[FD_ROLL] = 0.0f;
+
+    // Any axis counts
+    for (int axis : { FD_PITCH, FD_YAW }) {
+        trimSwitch = false;
+        run(300);
+        trimSwitch = true;
+        run(1500);
+        ASSERT_EQ(TRIM_CAPTURE_CAPTURING, trimCaptureGetState());
+        gyro.gyroADCf[axis] = -20.1f;
+        run(10);
+        EXPECT_EQ(TRIM_CAPTURE_IDLE, trimCaptureGetState());
+        EXPECT_EQ(TRIM_CAPTURE_REASON_MOVING, trimCaptureGetReason());
+        gyro.gyroADCf[axis] = 0.0f;
+    }
+}
+
+TEST_F(TrimCaptureTest, RevisionBumpsOnTrimChanges)
+{
+    const uint32_t start = trimCaptureGetRevision();
+
+    // A refused request leaves the trim (and revision) alone
+    flightModeFlags = ANGLE_MODE;
+    trimSwitch = true;
+    run(1050);
+    EXPECT_EQ(TRIM_CAPTURE_REFUSED, trimCaptureGetState());
+    EXPECT_EQ(start, trimCaptureGetRevision());
+    flightModeFlags = 0;
+    trimSwitch = false;
+    run(5000);
+
+    // In-flight capture
+    trimSwitch = true;
+    run(2200);
+    EXPECT_EQ(TRIM_CAPTURE_CAPTURED, trimCaptureGetState());
+    EXPECT_EQ(start + 1, trimCaptureGetRevision());
+    trimSwitch = false;
+    run(5000);
+
+    // Ground save
+    groundSave(1460, 1500);
+    EXPECT_EQ(start + 2, trimCaptureGetRevision());
+    run(3000);
+
+    // Clear bumps once; clearing nothing stored does not
+    EXPECT_TRUE(trimCaptureClearSaved());
+    EXPECT_EQ(start + 3, trimCaptureGetRevision());
+    EXPECT_TRUE(trimCaptureClearSaved());
+    EXPECT_EQ(start + 3, trimCaptureGetRevision());
 }
 
 TEST_F(TrimCaptureTest, MspSaveIgnoresTheSwitch)

@@ -3,6 +3,138 @@
 This file is collecting the changes in the firmware that are affecting
 the APIs or flight performance.
 
+## Servo balance curves removed
+
+**A servo that had a balance curve moves without it after updating.** The
+per-servo curve that added a small offset (up to about 10%) to one servo's
+output is gone. Models that never set one fly exactly as before. If two servos
+share a surface and relied on a curve, check them for binding on the bench
+before flying, and match them with the linkage and with center, min/max and
+scale.
+
+Mixer curves and gain curves are not affected.
+
+- MSP: `MSP_SERVO_CURVES` (231) and `MSP_SET_SERVO_CURVE` (232) are removed and
+  answered as unknown commands. The IDs stay reserved.
+- `PG_SERVO_CURVES` (1017) is removed and stays reserved; stored curves are
+  ignored. No other setting resets. There was no CLI setting for the curves, so
+  old `diff`/`dump` files are not affected.
+
+See `servoUpdate()` in `src/main/flight/servos.c`.
+
+## Trim Capture restored
+
+**A captured radio trim no longer reads as stick demand in the stabilised
+modes.** Trim Capture is back after its removal with RATE. In ANGLE, ATT HOLD,
+LOITER, RTH and the other stabilised modes the control law subtracts the
+captured channel offset (`getRcControlDeflection()`), so a radio trim is not
+read as a stick command; the surfaces still get the radio's raw channel
+values, and the trim offset is added back outside the PID gains
+(`getTrimSurfaceOffset()`). MANUAL applies the trim through the throw with the
+stick, and PASSTHROUGH is unchanged. During failsafe pilot demand is forced to
+zero while the trim surface offset stays applied.
+
+RATE itself stays removed (box 66, mode bit 15 reserved). Trim Capture reuses
+its previous IDs: box permanent ID 60 (`TRIM CAPTURE`), mode bit 11,
+`PG_TRIM_CAPTURE_CONFIG` (1031, version 1 so a trim saved by the old firmware
+resets), `MSP2_WING_TRIM_CAPTURE`/`MSP2_WING_SET_TRIM_CAPTURE` (0x5F40/0x5F41,
+payload version 2), System Status bits 22-23 and 29, CLI
+`trim_capture_roll`, `trim_capture_pitch`, `trim_capture_yaw`, and the CRSF
+`TRIM CAPTURE` text message.
+
+- **Over-limit capture is refused visibly.** A capture beyond 0.30 of full
+  stick travel now reports `REFUSED` (3) with reason `TOO_FAR` (2) for 3 s
+  (it used to end at `IDLE`), keeps the previous or saved trim, and writes
+  nothing to EEPROM. System Status bit 30 (`TELEM_STATUS_TRIM_OVER_LIMIT`) is
+  set while that refusal is reported.
+- **Rotation gate.** A capture in progress ends with reason `MOVING` (13) if
+  any gyro axis is rotating faster than 20 deg/s. New reason values are
+  appended after `REVERSE` (12).
+- **DAMPED lock continuity.** Removing the trim from the stick deflection
+  restores the DAMPED lock's stick authority on that axis; the lock fades
+  authority over 0.3 s across a trim change (`trimCaptureGetRevision()` in
+  `flight/damped_lock.c`) instead of stepping the correction.
+
+See `flight/trim_capture.c`, `fc/rc.c`, `flight/setpoint.c`, `flight/pid.c`,
+`flight/damped_lock.c`, `pg/trim_capture.c`, `msp/msp.c` and
+`telemetry/status.c`.
+
+## DAMPED lock is on by default, at 50%
+
+**After updating, every model flies with the DAMPED lock at 50%, whatever was
+saved before.** `damped_lock` now defaults to 50 instead of 0 (off), the same as
+a lock knob at centre: up to about 1% of surface travel. Set it to 0 for plain
+DAMPED. A mapped lock knob still replaces the saved strength.
+
+`PG_DAMPED_LOCK_CONFIG` goes to version 1, so `damped_lock`,
+`damped_lock_leak_time`, `damped_lock_deadband` and `damped_lock_relax_time` go
+back to their defaults in all PID profiles. A strength saved on older firmware
+meant a different amount of lock. Restoring an old CLI `diff` brings the old
+numbers back: check them. See `src/main/pg/pid.c`.
+
+## Tune Advisor measures DAMPED
+
+The Tune Advisor statistics (`flight/tune_advisor.c`) are rebuilt for DAMPED.
+Per axis the flight controller now measures:
+
+- **Wobble**: a regular 2-12 Hz swing while the stick is held still, by
+  throttle. The gain is too high.
+- **Stops**: the bounce-back after a stick release, and how often the gyro
+  reached its `gyro_authority` cap doing it.
+- **Turn**: how fast the model turns for the stick, and how much of the stick's
+  travel the gyro takes away in a turn. This gives the value for
+  `damped_stick_rate`.
+
+Only armed, airborne DAMPED flight counts, not ANGLE, ATT HOLD, TRAINER, the GPS
+modes, failsafe, MANUAL, PASSTHROUGH, reversed (4D) flight or `pid_mode` 0. The
+flight controller changes no setting itself.
+
+**MSP.** `0x5F18` replies with payload version 3 (41 bytes); versions 1 and 2
+described RATE. Radio scripts from before this do not read it. `0x5F19` (clear)
+is unchanged.
+
+## RATE mode and Trim Capture removed
+
+**Before updating: a model flown in RATE flies DAMPED afterwards.** The RATE
+switch does nothing any more. The stick moves the surfaces through the throw
+and the gyro only damps; nothing holds the attitude unless the DAMPED lock is
+on (`damped_lock`) or ATT HOLD is used. Set the throws before
+the first flight: they, not the Rate setting, decide the control travel.
+
+**A trim saved with Trim Capture is no longer applied.** ANGLE, ATT HOLD and
+the thrust vector loop read an offset radio trim as stick input again. Trim the
+model mechanically and centre the radio trims. Don't widen the stick deadbands
+instead: they would also remove the trim in DAMPED and MANUAL.
+
+- DAMPED is the only base mode. The rate loop (P/I/D/F/B on a rate command)
+  still runs on roll and pitch under ANGLE, failsafe, GPS rescue, LOITER and
+  RTH, and P and I in ATT HOLD and TRAINER as before. The Rate setting still
+  caps the ANGLE rate and scales the stick for the thrust vector loop. F, B and
+  `setpoint_boost_gain` on yaw have no effect now.
+- **Prop hang** relax in DAMPED lets go of the lock on roll. There is no I to
+  bleed; its I handling acts only while it fades out into a mode with I.
+- **Tune Advisor** measured RATE only. It now measures DAMPED, see below.
+- **Modes.** Boxes 60 (TRIM CAPTURE) and 66 (RATE) are no longer offered.
+  Leftover assignments, and conditions linked to them, are cleared on load. The
+  IDs, mode bits 11 and 15 and parameter group 1031 stay reserved.
+- **MSP.** `0x5F40` and `0x5F41` (Trim Capture) are removed and answer with an
+  error. `MSP2_WING_BASE_MODE_CONFIG` keeps payload version 5 and its length:
+  the status and `rate_mode` bytes are 0, and the set message ignores
+  `rate_mode`.
+- **CLI.** `roll_rate_mode`, `pitch_rate_mode`, `yaw_rate_mode` and
+  `trim_capture_roll`, `_pitch`, `_yaw` are removed. Delete these lines, and the
+  `aux` lines of boxes 60 and 66, from an older backup before restoring it. An
+  `aux` line that names a mode the firmware doesn't have, or is linked to one,
+  now clears its slot and reports an error. It used to leave the slot on ARM,
+  with that line's switch and range. `MSP_SET_MODE_RANGE` refuses a condition
+  linked to such a mode.
+- **Telemetry and logs.** System Status bits 22-23 and 29 are always 0. The
+  CRSF texts `RATE` and `TRIM CAPTURE` and the Blackbox header `rate_mode` are
+  gone.
+- No other stored setting is reset.
+
+See `flight/pid.c`, `flight/setpoint.c`, `config/config.c`.
+
 ## DAMPED lock strength
 
 100% now gives the previous 20% correction, capped at 2.1% of surface
@@ -45,16 +177,13 @@ default, leaves every existing setup unchanged.
   only), `NONE` for one that never reverses (differential thrust). In a vertical
   line without prop wash the vario decides instead of the estimate. A surface's
   gyro never reverses while the throttle has not been below neutral.
-- **Base modes.** In DAMPED the stick flies the throw in both directions. In RATE
-  the rate loop holds I through the handover and starts each leg from the trim it
-  last learned in that direction (cleared on the ground). MANUAL is the same
+- **Base modes.** In DAMPED the stick flies the throw in both directions.
+  MANUAL is the same
   stick travel without the gyro, and with 4D it also drives the gimbal from the
   stick (with THRUST VECTOR on; the TV loop's feedforward at the full-stick rate,
   at least 30 % travel). PASSTHROUGH is unchanged.
 - **DAMPED lock.** Its correction reverses and fades with the gyro's.
-- **Prop hang** relax also detects the tail-up hang on reverse thrust. **Trim
-  Capture** in flight works only while flying forward (new reason 12 in
-  `MSP2_WING_TRIM_CAPTURE`).
+- **Prop hang** relax also detects the tail-up hang on reverse thrust.
 - **Motors.** A bidirectional motor's mixer output stays on the side of the
   throttle and is zero while the throttle is, whatever differential thrust adds.
 - **Arming and safety.** Arming needs the throttle inside the deadband, every
@@ -108,7 +237,7 @@ off): how fast the aircraft turns at full stick in DAMPED (`updateCommandedRate(
   as before, and most of a wobble while holding stick is. Letting go brings all the
   damping back at once.
 - It is no rate loop: a steady rotation slower than asked for gets nothing added.
-  RATE and the leveling modes are unchanged, and so is D.
+  The leveling modes are unchanged, and so is D.
 - It is not a rate setting. Too high gives away damping of gusts in the stick's
   direction: set it at or below the rate the model reaches in a log.
 - `MSP2_WING_BASE_MODE_CONFIG` ends with U16 x3 `damped_stick_rate`, and the set
@@ -175,7 +304,7 @@ out-of-trim surface still drifts and the radio trim still fixes it, and in
 steady flight the correction is zero. No integral. The stick fades the lock
 out past `damped_lock_deadband` (%, default 5) and the held attitude follows
 it over `damped_lock_relax_time` (10 ms, default 20). It steps aside on axes
-where RATE, leveling or ATT HOLD close the loop, is a quarter strength before
+where leveling or ATT HOLD close the loop, is a quarter strength before
 takeoff, and is quaternion-based, so it works at any attitude.
 
 - New `PG_DAMPED_LOCK_CONFIG` (1032), one per PID profile, so no existing
@@ -313,6 +442,8 @@ The rates page is now one stick-shaping curve (`fc/rc_rates.c`, `flight/setpoint
 
 ## DAMPED Base Mode, RATE on Demand, Throws (MSP API 22.17)
 
+*Partly superseded: RATE mode is removed, see the top of this file.*
+
 **The default flight mode changes.** With no MANUAL, PASSTHROUGH or leveling
 mode active the aircraft used to fly rate mode: the stick was a rate command,
 so a radio trim was a slow roll, a deployed flap's pitching moment was taken up
@@ -435,6 +566,8 @@ profile, so a client keeps the profile it read selected until it has written.
 The thrust vector loop is unchanged.
 
 ## In-Flight Trim Take-Over and Servo Trim Removal
+
+*Partly superseded: RATE mode is removed, see the top of this file.*
 
 With DAMPED and MANUAL as the primary modes, the separate servo trim system
 was redundant: in DAMPED and MANUAL the radio's own trims already move the

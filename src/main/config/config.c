@@ -208,7 +208,7 @@ static void validateAndFixRatesSettings(void)
     }
 }
 
-// F is RATE's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
+// F is the rate loop's feedforward match, PID_F_GAIN_MIN-PID_F_GAIN_MAX percent (see pid.h). Pull any
 // profile saved outside that range (F was an absolute gain up to PID_GAIN_MAX) into it before
 // it's loaded. Master gain saved
 // under the old 25-1000 limit is pulled into MASTER_GAIN_MIN-MASTER_GAIN_MAX the same way,
@@ -349,17 +349,21 @@ static void validateAndFixConfig(void)
         removeModeActivationCondition(BOXGPSRESCUE);
     }
 
-    // BOXTRADITIONAL is retired: DAMPED, the default base mode, flies without I, and RATE is the
-    // switch (flight/base_mode.c). Clear a leftover assignment the same way.
-    if (isModeActivationConditionPresent(BOXTRADITIONAL)) {
-        removeModeActivationCondition(BOXTRADITIONAL);
+    // BOXTRADITIONAL and BOXRATE are retired: DAMPED is the only base mode (flight/pid.c).
+    // Clear leftover assignments the same way. BOXTRIMCAPTURE is live again (flight/trim_capture.c).
+    static const boxId_e retiredBoxes[] = { BOXTRADITIONAL, BOXRATE };
+    for (unsigned i = 0; i < ARRAYLEN(retiredBoxes); i++) {
+        if (isModeActivationConditionPresent(retiredBoxes[i])) {
+            removeModeActivationCondition(retiredBoxes[i]);
+        }
     }
 
     // A condition linked to a retired mode would follow a mode that never turns on, and the box
     // lookups for it (CLI aux, MSP) find nothing: clear it too
     for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
-        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL) {
+        if (mac->linkedTo == BOXGPSRESCUE || mac->linkedTo == BOXTRADITIONAL ||
+            mac->linkedTo == BOXRATE) {
             memset(mac, 0, sizeof(*mac));
         }
     }
@@ -563,6 +567,10 @@ static void validateAndFixConfig(void)
 
 #if defined(USE_DSHOT_TELEMETRY)
     bool nChannelTimerUsed = false;
+#if !defined(PICO)
+    // N-channel (complementary output) timer usage affects burst-DMA DSHOT
+    // safety - an STM32 hardware-timer concept with no PICO equivalent (PICO
+    // has no timerGetConfiguredByTag()/useBurstDshot at all, see dshot_pico.c).
     for (unsigned i = 0; i < getMotorCount(); i++) {
         const ioTag_t tag = motorConfig()->dev.ioTags[i];
         if (tag) {
@@ -574,6 +582,7 @@ static void validateAndFixConfig(void)
             }
         }
     }
+#endif
 
     if ((!configuredMotorProtocolDshot || (motorConfig()->dev.useDshotBitbang == DSHOT_BITBANG_OFF && (motorConfig()->dev.useBurstDshot == DSHOT_DMAR_ON || nChannelTimerUsed))) && motorConfig()->dev.useDshotTelemetry) {
         motorConfigMutable()->dev.useDshotTelemetry = false;

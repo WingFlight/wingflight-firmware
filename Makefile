@@ -74,6 +74,7 @@ SRC_DIR         := $(ROOT)/src/main
 OBJECT_DIR      := $(ROOT)/obj/main
 BIN_DIR         := $(ROOT)/obj
 CMSIS_DIR       := $(ROOT)/lib/main/CMSIS
+LIB_MODULES_DIR := $(ROOT)/lib/modules
 INCLUDE_DIRS    := $(SRC_DIR) \
                    $(SRC_DIR)/common \
                    $(ROOT)/src/main/target \
@@ -204,7 +205,11 @@ endif
 TARGET_DIR     = $(ROOT)/src/main/target/$(BASE_TARGET)
 TARGET_DIR_SRC = $(notdir $(wildcard $(TARGET_DIR)/*.c))
 
+ifeq ($(TARGET_MCU),RP2350)
+.DEFAULT_GOAL := uf2
+else
 .DEFAULT_GOAL := hex
+endif
 
 ifeq ($(CUSTOM_DEFAULTS_EXTENDED),yes)
 TARGET_FLAGS += -DUSE_CUSTOM_DEFAULTS=
@@ -254,6 +259,7 @@ OBJDUMP     := $(ARM_SDK_PREFIX)objdump
 READELF     := $(ARM_SDK_PREFIX)readelf
 SIZE        := $(ARM_SDK_PREFIX)size
 DFUSE-PACK  := src/utils/dfuse-pack.py
+BIN2UF2     := src/utils/bin2uf2.py
 
 #
 # Tool options.
@@ -272,6 +278,7 @@ TEMPORARY_FLAGS :=
 CFLAGS     += $(ARCH_FLAGS) \
               $(addprefix -D,$(OPTIONS)) \
               $(addprefix -I,$(INCLUDE_DIRS)) \
+              $(addprefix -isystem,$(SYS_INCLUDE_DIRS)) \
               $(DEBUG_FLAGS) \
               -std=gnu17 \
               -Wall -Wextra -Werror -Wpedantic -Wunsafe-loop-optimizations -Wdouble-promotion -Wstrict-prototypes \
@@ -295,6 +302,7 @@ ASFLAGS     = $(ARCH_FLAGS) \
               $(DEBUG_FLAGS) \
               -x assembler-with-cpp \
               $(addprefix -I,$(INCLUDE_DIRS)) \
+              $(addprefix -isystem,$(SYS_INCLUDE_DIRS)) \
               -MMD -MP
 
 ifeq ($(LD_FLAGS),)
@@ -335,6 +343,7 @@ TARGET_BASENAME = $(BIN_DIR)/$(FORKNAME)_$(FC_VER)_$(TARGET)
 TARGET_BIN      = $(TARGET_BASENAME).bin
 TARGET_HEX      = $(TARGET_BASENAME).hex
 TARGET_DFU      = $(TARGET_BASENAME).dfu
+TARGET_UF2      = $(TARGET_BASENAME).uf2
 TARGET_ELF      = $(OBJECT_DIR)/$(FORKNAME)_$(TARGET).elf
 TARGET_EXST_ELF = $(OBJECT_DIR)/$(FORKNAME)_$(TARGET)_EXST.elf
 TARGET_UNPATCHED_BIN = $(OBJECT_DIR)/$(FORKNAME)_$(TARGET)_UNPATCHED.bin
@@ -350,6 +359,7 @@ CLEAN_ARTIFACTS += $(TARGET_HEX)
 CLEAN_ARTIFACTS += $(TARGET_ELF) $(TARGET_OBJS) $(TARGET_MAP)
 CLEAN_ARTIFACTS += $(TARGET_LST)
 CLEAN_ARTIFACTS += $(TARGET_DFU)
+CLEAN_ARTIFACTS += $(TARGET_UF2)
 
 # Make sure build date and revision is updated on every incremental build
 $(OBJECT_DIR)/$(TARGET)/build/version.o : $(SRC)
@@ -375,6 +385,16 @@ $(TARGET_BIN): $(TARGET_ELF)
 	@echo "Creating BIN $(TARGET_BIN)" "$(STDOUT)"
 	$(V1) $(OBJCOPY) -O binary $< $@
 
+# The explicit start-address record only applies to STM32 (flash bank at
+# 0x08000000). RP2350/RP2354 images live at the 0x10000000 XIP window and boot
+# via the picobin block header, so stamping the STM32 address there would
+# produce a hex whose start record contradicts its data records.
+ifeq ($(TARGET_MCU),RP2350)
+HEX_START_FLAGS =
+else
+HEX_START_FLAGS = --set-start 0x8000000
+endif
+
 ifeq ($(XIP),yes)
 # The firmware executes in place from the external flash. Its hex also carries the loader for the
 # internal flash that starts it and takes firmware updates over DFU, see src/loader/main.c.
@@ -393,12 +413,16 @@ else ifeq ($(XIP),yes)
 	$(V1) rm $@.firmware
 else
 	@echo "Creating HEX $(TARGET_HEX)" "$(STDOUT)"
-	$(V1) $(OBJCOPY) -O ihex --set-start 0x8000000 $< $@
+	$(V1) $(OBJCOPY) -O ihex $(HEX_START_FLAGS) $< $@
 endif
 
 $(TARGET_DFU): $(TARGET_HEX)
 	@echo "Creating DFU $(TARGET_DFU)" "$(STDOUT)"
 	$(V1) $(PYTHON) $(DFUSE-PACK) -i $< $@
+
+$(TARGET_UF2): $(TARGET_BIN)
+	@echo "Creating UF2 $(TARGET_UF2)" "$(STDOUT)"
+	$(V1) $(PYTHON) $(BIN2UF2) -i $< -o $@ --base-addr $(UF2_BASE_ADDR) --family $(UF2_FAMILY_ID)
 
 else
 
@@ -511,6 +535,9 @@ all_all: $(VALID_TARGETS)
 ## unified : build all Unified Targets
 unified: $(UNIFIED_TARGETS)
 
+## rp2350 : build all RP2350/RP2354 unified targets (UF2 output)
+rp2350: $(RP2350_UNIFIED_TARGETS)
+
 ## pre-push : The minimum verification that should be run before pushing, to check if CI has a chance of succeeding
 pre-push:
 	$(MAKE) $(addsuffix _clean,$(PRE_PUSH_TARGET_LIST)) $(PRE_PUSH_TARGET_LIST) EXTRA_FLAGS=-Werror
@@ -524,9 +551,11 @@ targets-group-2: $(GROUP_2_TARGETS)
 ## targets-group-rest: build the rest of the targets (not listed in the other groups)
 targets-group-rest: $(GROUP_OTHER_TARGETS)
 
+# No explicit goal: the sub-make's .DEFAULT_GOAL picks the right artifact per
+# target family (uf2 for RP2350/RP2354, hex for everything else).
 $(VALID_TARGETS):
 	$(V0) @echo "Building $@" && \
-	$(MAKE) hex TARGET=$@ && \
+	$(MAKE) TARGET=$@ && \
 	echo "Building $@ succeeded."
 
 $(NOBUILD_TARGETS):
@@ -606,6 +635,10 @@ binary:
 
 hex:
 	$(V0) $(MAKE) $(JFLAG) $(TARGET_HEX)
+
+## uf2               : build UF2 image for BOOTSEL drag-and-drop flashing (RP2350/RP2354 targets)
+uf2:
+	$(V0) $(MAKE) $(JFLAG) $(TARGET_UF2)
 
 unbrick_$(TARGET): $(TARGET_HEX)
 	$(V0) stty -F $(SERIAL_DEVICE) raw speed 115200 -crtscts cs8 -parenb -cstopb -ixon

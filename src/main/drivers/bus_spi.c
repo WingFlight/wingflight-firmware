@@ -102,6 +102,16 @@ bool spiInit(SPIDevice device)
     case SPIINVALID:
         return false;
 
+#if defined(PICO)
+    case SPIDEV_0:
+#ifdef USE_SPI_DEVICE_0
+        spiInitDevice(device);
+        return true;
+#else
+        break;
+#endif
+#endif
+
     case SPIDEV_1:
 #ifdef USE_SPI_DEVICE_1
         spiInitDevice(device);
@@ -345,6 +355,7 @@ uint8_t spiReadRegMsk(const extDevice_t *dev, uint8_t reg)
     return spiReadReg(dev, reg | 0x80);
 }
 
+#if !defined(PICO)
 uint16_t spiCalculateDivider(uint32_t freq)
 {
 #if defined(STM32F4) || defined(STM32G4) || defined(STM32F7)
@@ -376,12 +387,19 @@ uint32_t spiCalculateClock(uint16_t spiClkDivisor)
 
     return spiClk / spiClkDivisor;
 }
+#endif
 
 // Interrupt handler for SPI receive DMA completion
-static void spiIrqHandler(const extDevice_t *dev)
+void spiIrqHandler(const extDevice_t *dev)
 {
     busDevice_t *bus = dev->bus;
     busSegment_t *nextSegment;
+
+    // Captured before the callback, which rewinds curSegment to repeat a
+    // segment on BUS_BUSY. When the repeated segment is the first of the
+    // list that leaves curSegment pointing in front of the array, so
+    // negateCS can no longer be read from it once the callback has run.
+    const bool negateCS = bus->curSegment->negateCS;
 
     if (bus->curSegment->callback) {
         switch(bus->curSegment->callback(dev->callbackArg)) {
@@ -393,8 +411,16 @@ static void spiIrqHandler(const extDevice_t *dev)
             break;
 
         case BUS_ABORT:
-            bus->curSegment = (busSegment_t *)BUS_SPI_FREE;
-            return;
+            // Skip to the end of the segment list so the end-of-list
+            // handling below still runs - a linked following transaction is
+            // started (or its link cleanly consumed) instead of being
+            // silently dropped with a stale u.link.dev left behind.
+            nextSegment = (busSegment_t *)bus->curSegment + 1;
+            while (nextSegment->len != 0) {
+                bus->curSegment = nextSegment;
+                nextSegment = (busSegment_t *)bus->curSegment + 1;
+            }
+            break;
 
         case BUS_READY:
         default:
@@ -415,15 +441,15 @@ static void spiIrqHandler(const extDevice_t *dev)
             // The end of the segment list has been reached
             bus->curSegment = nextSegments;
             nextSegment->u.link.dev = NULL;
+            nextSegment->u.link.segments = NULL;
             spiSequenceStart(nextDev);
         } else {
             // The end of the segment list has been reached, so mark transactions as complete
             bus->curSegment = (busSegment_t *)BUS_SPI_FREE;
         }
     } else {
-        // Do as much processing as possible before asserting CS to avoid violating minimum high time
-        bool negateCS = bus->curSegment->negateCS;
-
+        // negateCS for the just-completed segment was captured at the top of
+        // this handler, before the segment callback could rewind curSegment.
         bus->curSegment = nextSegment;
 
         // After the completion of the first segment setup the init structure for the subsequent segment
@@ -445,6 +471,7 @@ static void spiIrqHandler(const extDevice_t *dev)
     }
 }
 
+#if !defined(PICO)
 // Interrupt handler for SPI receive DMA completion
 static void spiRxIrqHandler(dmaChannelDescriptor_t* descriptor)
 {
@@ -480,8 +507,9 @@ static void spiRxIrqHandler(dmaChannelDescriptor_t* descriptor)
 
     spiIrqHandler(dev);
 }
+#endif // !PICO
 
-#if !defined(STM32G4) && !defined(STM32H7)
+#if !defined(PICO) && !defined(STM32G4) && !defined(STM32H7)
 // Interrupt handler for SPI transmit DMA completion
 static void spiTxIrqHandler(dmaChannelDescriptor_t* descriptor)
 {
@@ -539,6 +567,7 @@ bool spiSetBusInstance(extDevice_t *dev, uint32_t device)
     return true;
 }
 
+#if !defined(PICO)
 void spiInitBusDMA(void)
 {
     uint32_t device;
@@ -665,6 +694,7 @@ void spiInitBusDMA(void)
         }
     }
 }
+#endif
 
 void spiSetClkDivisor(const extDevice_t *dev, uint16_t divisor)
 {

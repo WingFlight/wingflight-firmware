@@ -285,8 +285,9 @@
 // #define MSP_SET_VTXTABLE_POWERLEVEL          228
 
 #define MSP_MULTIPLE_MSP                     230
-#define MSP_SERVO_CURVES                     231
-#define MSP_SET_SERVO_CURVE                  232
+// Reserved (removed: per-servo balance curves) -- do not reuse.
+// #define MSP_SERVO_CURVES                  231
+// #define MSP_SET_SERVO_CURVE               232
 // Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
 // #define MSP_SERVO_TRIM                    233
 #define MSP_MODE_RANGES_EXTRA                238
@@ -407,16 +408,16 @@
 // because the decoder had not taken the previous frame), U8 length, then the frame from
 // its address byte to its CRC. Frames in a reply are removed from the capture.
 #define MSP2_WING_CRSF_SNIFFER                0x5F3D
-// Base mode and throws (flight/base_mode.c, throwConfig_t, pidAxisConfig_t).
+// DAMPED base mode and throws (flight/pid.c, throwConfig_t, pidAxisConfig_t).
 // Reply: U8 payload version (5), U8 x3 throw (%) of the current rate profile,
 // U8 x3 gyro_authority (%) and U8 x3 iterm_stick_limit (%) of the current PID profile, then
-// status (read only): U8 flags (bit 0 RATE flown, 1 RATE selected), then of the current
-// PID profile, from version 5 the DAMPED lock (dampedLockConfig_t): U8 strength, leak time,
-// deadband, relax time, then, if the reply has it, U8 rate_mode (bit 0 roll, 1 pitch, 2 yaw: the RATE
-// switch applies to the axis, else it stays DAMPED). The throws share the axis expo
+// U8 0 (read only, was the RATE status), then of the current PID profile, from version 5 the DAMPED
+// lock (dampedLockConfig_t): U8 strength, leak time, deadband, relax time, then, if the reply has it,
+// U8 0 (was rate_mode, the axes the removed RATE switch applied to). The throws share the axis expo
 // (MSP_RC_TUNING). Then, if the reply has it, U16 x3 damped_stick_rate (deg/s, 0 = off) of the PID
 // profile. Set: the same settings without the version byte and status, 20 bytes, or 14 without
-// damped_stick_rate, or 13 without rate_mode, or 9 without the lock too; what is left out keeps its value.
+// damped_stick_rate, or 13 without the rate_mode byte, or 9 without the lock too; what is left out
+// keeps its value and the rate_mode byte is ignored.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
 // Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0

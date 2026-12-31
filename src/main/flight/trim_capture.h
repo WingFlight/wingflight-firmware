@@ -26,7 +26,7 @@ typedef enum {
     TRIM_CAPTURE_IDLE = 0,
     TRIM_CAPTURE_CAPTURING = 1,
     TRIM_CAPTURE_CAPTURED = 2,
-    TRIM_CAPTURE_REFUSED = 3,       // a switch request came while a capture was not allowed
+    TRIM_CAPTURE_REFUSED = 3,       // request not allowed, or the captured trim was too large
 } trimCaptureState_e;
 
 // Why the last request was refused (REFUSED) or ended without a trim (CAPTURING back to IDLE),
@@ -46,11 +46,12 @@ typedef enum {
     TRIM_CAPTURE_REASON_CLI = 10,               // the CLI is open
     TRIM_CAPTURE_REASON_CONFIGURATOR = 11,      // ground save from the switch: Configurator connected
     TRIM_CAPTURE_REASON_REVERSE = 12,           // bidirectional (4D) throttle: not flying forward
+    TRIM_CAPTURE_REASON_MOVING = 13,            // the aircraft was still rotating during the capture
 } trimCaptureReason_e;
 
 trimCaptureReason_e trimCaptureGetReason(void);
 
-// In-flight trim capture, run once per RX frame after updateRcCommands()/baseModeUpdate().
+// In-flight trim capture, run once per RX frame after updateRcCommands().
 void trimCaptureUpdate(timeUs_t currentTimeUs);
 
 trimCaptureState_e trimCaptureGetState(void);
@@ -72,3 +73,7 @@ bool trimCaptureFlightActive(void);
 // Trim offset for an axis in RC channel microseconds, relative to rc_center: the last in-flight
 // capture (RAM only, cleared by a restart), or else the ground-saved trim (zero if none).
 float trimCaptureGetChannelOffsetUs(int axis);
+
+// Increments whenever the effective trim offset changes (capture, save or clear), so layers
+// whose output depends on pilot deflection can fade across the change instead of stepping.
+uint32_t trimCaptureGetRevision(void);

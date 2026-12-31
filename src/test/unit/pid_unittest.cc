@@ -134,7 +134,9 @@ using ::testing::StrictMock;
 
 class PIDTestBase : public ::testing::Test {
   public:
-    // RATE base mode unless a test says otherwise: most tests here are of the rate loop
+    // ANGLE unless a test says otherwise: most tests here are of the rate loop, which on roll and
+    // pitch only the leveling modes run. angleModeApply() is a mock that passes the stick's rate
+    // command through, so the stick commands a rate here.
     void SetUp() override {
         // Each test starts at power-on. Profile loads deliberately retain
         // controller state, including filters from the previous manoeuvre.
@@ -143,13 +145,23 @@ class PIDTestBase : public ::testing::Test {
         pgResetAll();
         mockThrow = 0.5f;
         flightModeFlags = 0;
-        ENABLE_FLIGHT_MODE(RATE_MODE);
+        ENABLE_FLIGHT_MODE(ANGLE_MODE);
         pidInit(mockPidProfile);
     }
     void TearDown() override
     {
         g_mock = nullptr;
         flightModeFlags = 0;
+        mockAttHoldHolding = false;
+    }
+    // ATT HOLD holding on every axis: P and I closed on the error on yaw too, and with the relax
+    // functions and the I stick limit that the leveling modes leave out
+    void flyHolding()
+    {
+        DISABLE_FLIGHT_MODE(ANGLE_MODE);
+        ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
+        mockAttHoldHolding = true;
+        pidInit(mockPidProfile);
     }
     PIDIO getResponse(PIDIO &input)
     {
@@ -371,6 +383,11 @@ TEST_F(PIDAttenuationTest, ManualFeedforwardIgnoresAttenuation)
 
 class PIDSnapRelaxTest : public PIDTestBase {
   public:
+    void SetUp() override
+    {
+        PIDTestBase::SetUp();
+        flyHolding();
+    }
     void TearDown() override
     {
         for (int axis = 0; axis < 3; axis++) {
@@ -548,6 +565,11 @@ TEST_F(PIDSnapRelaxFadeTest, ZeroHoldMidFadeEndsTheRelax)
 
 class PIDPropHangTest : public PIDTestBase {
   public:
+    void SetUp() override
+    {
+        PIDTestBase::SetUp();
+        DISABLE_FLIGHT_MODE(ANGLE_MODE);
+    }
     void TearDown() override
     {
         for (int axis = 0; axis < 3; axis++) {
@@ -561,8 +583,8 @@ class PIDPropHangTest : public PIDTestBase {
     }
     // Sticks centred for 2 s with the airframe torque-rolling at rollRate (and pitching at
     // 50 deg/s, yawing at yawRate), nose-up component noseUp and vertical speed vario, which
-    // swings by +-varioSwing every 100 ms. Returns the roll, pitch and yaw axis data at the end.
-    std::array<pidAxisData_t, 3> afterHang(uint8_t strength, float noseUp, float vario,
+    // swings by +-varioSwing every 100 ms, in DAMPED. Returns the relax on roll and yaw at the end.
+    std::array<float, 2> afterHang(uint8_t strength, float noseUp, float vario,
                                            float rollRate = -100, float yawRate = 0, float varioSwing = 0)
     {
         mockPidProfile->pid_mode = 1;
@@ -591,96 +613,88 @@ class PIDPropHangTest : public PIDTestBase {
             }
             getResponse(input);
         }
-        return { pidGetAxisData()[0], pidGetAxisData()[1], pidGetAxisData()[2] };
+        return { pid.propHangRelax, pid.propHangYawRelax };
     }
 };
 
 TEST_F(PIDPropHangTest, HangReleasesOnlyRollLock)
 {
-    DISABLE_FLIGHT_MODE(RATE_MODE);
     afterHang(100, 1.0f, 0);
     EXPECT_FLOAT_EQ(mockDampedLockWeight[0], 0);
     EXPECT_FLOAT_EQ(mockDampedLockWeight[1], 1);
     EXPECT_FLOAT_EQ(mockDampedLockWeight[2], 1);
 }
 
-TEST_F(PIDPropHangTest, HangReleasesRollI)
+TEST_F(PIDPropHangTest, HangRelaxesRoll)
 {
-    // Off, roll I builds to hold the airframe against the torque
-    const float off = afterHang(0, 1.0f, 0)[0].axisError;
-    EXPECT_GT(off, 10);
+    EXPECT_FLOAT_EQ(afterHang(0, 1.0f, 0)[0], 0);
+    EXPECT_FLOAT_EQ(afterHang(60, 1.0f, 0)[0], 0.6f);
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0)[0], 1);
+}
 
-    // On, roll I is held back and bled off once the hang is detected
-    const float on = afterHang(100, 1.0f, 0)[0].axisError;
-    EXPECT_LT(fabsf(on), off * 0.1f);
+// ATT HOLD taken out of a hang: roll I is held back while the relax fades out
+TEST_F(PIDPropHangTest, HoldAfterAHangFadesRollIIn)
+{
+    auto rollI = [this](uint8_t strength) {
+        DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
+        mockAttHoldHolding = false;
+        propHangConfigsMutable(0)->fade = 1000;
+        afterHang(strength, 1.0f, 0);
+        EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
+
+        ENABLE_FLIGHT_MODE(ATTHOLD_MODE);
+        mockAttHoldHolding = true;
+        PIDIO input;
+        for (int axis = 0; axis < 4; axis++) {
+            input[axis].assign(400, 0);
+        }
+        getResponse(input);
+        return pidGetAxisData()[0].axisError;
+    };
+    const float off = rollI(0);
+    const float on = rollI(100);
+    EXPECT_GT(off, 10);
+    EXPECT_GT(on, 0);
+    EXPECT_LT(on, off * 0.6f);
 }
 
 TEST_F(PIDPropHangTest, UpLineIsNotAHang)
 {
     // Nose just as vertical but climbing at 10 m/s
-    const float off = afterHang(0, 1.0f, 10.0f)[0].axisError;
-    const float on = afterHang(100, 1.0f, 10.0f)[0].axisError;
-    EXPECT_FLOAT_EQ(on, off);
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 10.0f)[0], 0);
 }
 
 TEST_F(PIDPropHangTest, NoseOutsideAngleIsNotAHang)
 {
     // 45 deg from vertical, beyond the default 20 deg
-    const float off = afterHang(0, 0.707f, 0)[0].axisError;
-    const float on = afterHang(100, 0.707f, 0)[0].axisError;
-    EXPECT_FLOAT_EQ(on, off);
+    EXPECT_FLOAT_EQ(afterHang(100, 0.707f, 0)[0], 0);
 }
 
 TEST_F(PIDPropHangTest, NeedsAltitudeEstimate)
 {
     // Without one an up-line can't be told from a hang
     mockHasAltitude = false;
-    const float off = afterHang(0, 1.0f, 0)[0].axisError;
-    const float on = afterHang(100, 1.0f, 0)[0].axisError;
-    EXPECT_FLOAT_EQ(on, off);
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0)[0], 0);
 }
 
 TEST_F(PIDPropHangTest, NotInAngleMode)
 {
     ENABLE_FLIGHT_MODE(ANGLE_MODE);
-    const float off = afterHang(0, 1.0f, 0)[0].axisError;
-    const float on = afterHang(100, 1.0f, 0)[0].axisError;
-    EXPECT_FLOAT_EQ(on, off);
-}
-
-TEST_F(PIDPropHangTest, RollOnly)
-{
-    // Pitch I is untouched while hanging
-    const float off = afterHang(0, 1.0f, 0)[1].axisError;
-    const float on = afterHang(100, 1.0f, 0)[1].axisError;
-    EXPECT_GT(off, 10);
-    EXPECT_FLOAT_EQ(on, off);
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0)[0], 0);
 }
 
 TEST_F(PIDPropHangTest, NoisyVarioIsStillAHang)
 {
     // The vario swinging +-3 m/s around zero, as in the hang logs
-    const float off = afterHang(0, 1.0f, 0, -100, 0, 3.0f)[0].axisError;
-    const float on = afterHang(100, 1.0f, 0, -100, 0, 3.0f)[0].axisError;
-    EXPECT_GT(fabsf(off), 10);
-    EXPECT_LT(fabsf(on), fabsf(off) * 0.1f);
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0, -100, 0, 3.0f)[0], 1);
 }
 
-TEST_F(PIDPropHangTest, FastTorqueRollHoldsYawI)
+TEST_F(PIDPropHangTest, YawRelaxedOnlyInAFastTorqueRoll)
 {
-    // Rolling at 600 deg/s with the coning share on the yaw gyro: yaw I doesn't build
-    const float off = afterHang(0, 1.0f, 0, -600, -60)[2].axisError;
-    const float on = afterHang(100, 1.0f, 0, -600, -60)[2].axisError;
-    EXPECT_GT(fabsf(off), 10);
-    EXPECT_LT(fabsf(on), fabsf(off) * 0.4f);    // only the 0.5 s before the hang is detected
-}
-
-TEST_F(PIDPropHangTest, SlowTorqueRollKeepsYawI)
-{
-    // Below PROP_HANG_YAW_ROLL_RATE yaw I builds as usual, so a yaw trim is still learned
-    const float off = afterHang(0, 1.0f, 0, -100, -60)[2].axisError;
-    const float on = afterHang(100, 1.0f, 0, -100, -60)[2].axisError;
-    EXPECT_FLOAT_EQ(on, off);
+    // Rolling at 600 deg/s with the coning share on the yaw gyro
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0, -600, -60)[1], 1);
+    // Below PROP_HANG_YAW_ROLL_RATE a yaw trim is still learned
+    EXPECT_FLOAT_EQ(afterHang(100, 1.0f, 0, -100, -60)[1], 0);
 }
 
 class PIDPropHangFadeTest : public PIDPropHangTest {
@@ -688,9 +702,9 @@ class PIDPropHangFadeTest : public PIDPropHangTest {
     // A 1 s hang, then climbing out for 400 ms: the 1 s vario smoothing passes
     // PROP_HANG_VARIO_MAX after about 220 ms, so that leaves about 180 ms of a 1000 ms fade. Then
     // the fade time reloaded
-    // mid-fade (profile switch or settings write) and one more cycle. Returns roll I before and
-    // after that cycle.
-    std::array<float, 2> rollIAroundFadeChange(uint16_t fadeAfter)
+    // mid-fade (profile switch or settings write) and one more cycle. Returns the roll relax before
+    // and after that cycle.
+    std::array<float, 2> relaxAroundFadeChange(uint16_t fadeAfter)
     {
         mockPidProfile->pid_mode = 1;
         for (int axis = 0; axis < 3; axis++) {
@@ -724,7 +738,7 @@ class PIDPropHangFadeTest : public PIDPropHangTest {
         }
         mockVario = 10.0f;
         getResponse(fade);
-        const float before = pidGetAxisData()[0].axisError;
+        const float before = pid.propHangRelax;
 
         propHangConfigsMutable(0)->fade = fadeAfter;
         pidLoadProfile(mockPidProfile);
@@ -734,25 +748,26 @@ class PIDPropHangFadeTest : public PIDPropHangTest {
             one[axis].push_back(0);
         }
         getResponse(one);
-        return { before, pidGetAxisData()[0].axisError };
+        return { before, pid.propHangRelax };
     }
 };
 
-TEST_F(PIDPropHangFadeTest, ShorterFadeMidFadeDoesNotReverseI)
+TEST_F(PIDPropHangFadeTest, ShorterFadeMidFadeContinues)
 {
-    // The roll error is positive (torque rolling left), so roll I may only grow, slowly, while
-    // the relax fades. Dividing the time left by the new fade gave a relax of 9, which drove the
-    // I input negative: -0.8 deg in this one cycle.
-    const std::array<float, 2> i = rollIAroundFadeChange(100);
-    EXPECT_GT(i[1], i[0] - 0.01f);
+    // Dividing the time left by the new fade gave a relax of 9, which reversed the feedback it
+    // relaxes: it carries on from where it was, at the new rate
+    const std::array<float, 2> relax = relaxAroundFadeChange(100);
+    EXPECT_GT(relax[0], 0.5f);
+    EXPECT_LT(relax[0], 1);
+    EXPECT_NEAR(relax[1], relax[0] - 0.01f, 1e-4f);
 }
 
 TEST_F(PIDPropHangFadeTest, ZeroFadeMidFadeEndsTheRelax)
 {
-    // A fade of 0 ends the relax at once instead of dividing by zero: I builds unrelaxed
-    const std::array<float, 2> i = rollIAroundFadeChange(0);
-    EXPECT_TRUE(std::isfinite(i[1]));
-    EXPECT_GT(i[1], i[0]);
+    // A fade of 0 ends the relax at once instead of dividing by zero
+    const std::array<float, 2> relax = relaxAroundFadeChange(0);
+    EXPECT_GT(relax[0], 0.5f);
+    EXPECT_FLOAT_EQ(relax[1], 0);
 }
 
 // Reverse flight (4D): the stick moves the surfaces the same way in both directions,
@@ -974,7 +989,7 @@ TEST_F(PIDReverseFlightTest, DamperKeepsStickThrowThroughHandover)
     EXPECT_LT(rollOutput(0.1f, 0), rateForward * 0.9f);
 
     reverseFlightReset();
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     onlyRoll(100, 100);
     fly(300, 2.0f);
     const float forward = rollOutput(0.1f, 0);
@@ -990,7 +1005,7 @@ TEST_F(PIDReverseFlightTest, DamperKeepsStickThrowThroughHandover)
 // aircraft's frame, so the other way round than forward
 TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
 {
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     onlyRoll(100, 100);
     fly(300, 2.0f);
     const float forward = rollOutput(0, 100);
@@ -1004,7 +1019,7 @@ TEST_F(PIDReverseFlightTest, DamperReversesOnlyTheGyro)
 // in the handover, with the aircraft's answer uncertain, nothing counts as commanded
 TEST_F(PIDReverseFlightTest, CommandedRateInReverse)
 {
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     stickRateConfigsMutable(0)->rate[0] = 400;
     onlyRoll(100, 100);
     fly(300, 2.0f);
@@ -1117,10 +1132,11 @@ TEST_F(PIDReverseFlightTest, ReversalRestoresTheTrimOfTheNewDirection)
     EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
 }
 
-// With reverse thrust the aircraft hangs tail up: the prop-hang relax releases roll I there too
-TEST_F(PIDReverseFlightTest, ReverseHangReleasesRollI)
+// With reverse thrust the aircraft hangs tail up: the prop-hang relax acts there too
+TEST_F(PIDReverseFlightTest, ReverseHangRelaxesRoll)
 {
-    auto rollIAfterHang = [this](uint8_t strength, float noseUp) {
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
+    auto relaxAfterHang = [this](uint8_t strength, float noseUp) {
         mockPidProfile->pid_mode = 1;
         for (int axis = 0; axis < 3; axis++) {
             mockPidProfile->pid[axis].P = 50;
@@ -1142,19 +1158,17 @@ TEST_F(PIDReverseFlightTest, ReverseHangReleasesRollI)
         }
         getResponse(input);
         rMat[2][0] = 0;
-        return pidGetAxisData()[0].axisError;
+        return pid.propHangRelax;
     };
 
     fly(-300, 3.0f);
     ASSERT_EQ(reverseFlightGetDirection(), -1);
 
     // Tail up: a hang
-    const float off = rollIAfterHang(0, -1.0f);
-    EXPECT_GT(fabsf(off), 10);
-    EXPECT_LT(fabsf(rollIAfterHang(100, -1.0f)), fabsf(off) * 0.1f);
+    EXPECT_FLOAT_EQ(relaxAfterHang(100, -1.0f), 1);
 
     // Nose up on reverse thrust is no hang (sliding down tail first)
-    EXPECT_FLOAT_EQ(rollIAfterHang(100, 1.0f), rollIAfterHang(0, 1.0f));
+    EXPECT_FLOAT_EQ(relaxAfterHang(100, 1.0f), 0);
 }
 
 TEST_F(PIDReverseFlightTest, GroundInReverseReversesGyroOnly)
@@ -1236,7 +1250,7 @@ TEST_F(PIDReverseFlightTest, NoneAxisKeepsStickAndGyroInReverse)
 // DAMPED flies the throw, whatever F is, in every phase of a reversal
 TEST_F(PIDReverseFlightTest, DampedKeepsThrowThroughReversal)
 {
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     onlyRoll(50, 20);
     const float throwOutput = mockThrow * 0.4f;
 
@@ -1248,26 +1262,6 @@ TEST_F(PIDReverseFlightTest, DampedKeepsThrowThroughReversal)
     fly(-300, 3.0f);
     ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
     EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
-}
-
-// The same for one axis kept DAMPED under the RATE switch
-TEST_F(PIDReverseFlightTest, DampedAxisInRateKeepsThrowThroughReversal)
-{
-    onlyRoll(50, 20);
-    pidAxisConfigsMutable(0)->rate_mode[0] = 0;
-    pidInit(mockPidProfile);
-    const float throwOutput = mockThrow * 0.4f;
-
-    fly(300, 2.0f);
-    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
-    fly(-362, 0.002f);
-    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
-    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
-    fly(-300, 3.0f);
-    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
-    EXPECT_NEAR(rollOutput(0.4f, 0), throwOutput, 1e-5f);
-    // the damping turns round with the direction of flight
-    EXPECT_GT(rollOutput(0, 100), 0);
 }
 
 // B follows the stick, so it kicks the surface the same way in both directions
@@ -1296,7 +1290,7 @@ TEST_F(PIDReverseFlightTest, BoostKeepsStickDirectionInReverse)
     // Changing to DAMPED mid-stick fades B out without a kick of its own, in reverse too
     pidInit(mockPidProfile);
     rollOutput(0.5f, 0);
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     mockThrowScale = 0.5f;
     PIDIO held;
     for (int i = 0; i < 200; i++) {
@@ -1371,7 +1365,7 @@ TEST_F(PIDReverseFlightTest, DampedLockReversesWithTheGyro)
     mockDampedLockSurface = 0;
 }
 
-// DAMPED has no I, so a reversal there loads no learned trim, and the trims learned in RATE
+// DAMPED has no I, so a reversal there loads no learned trim, and the trims learned in the rate loop
 // survive it
 TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
 {
@@ -1386,7 +1380,7 @@ TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
     const float reverseI = pidGetAxisData()[0].axisError;
     ASSERT_GT(fabsf(reverseI), 10);
 
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     rollOutput(0, 100);
     EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
     fly(300, 3.0f);
@@ -1396,8 +1390,8 @@ TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
     EXPECT_FLOAT_EQ(pidGetAxisData()[0].axisError, 0);
     EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
 
-    // Back in RATE, the next reversal into reverse starts from the trim learned there
-    ENABLE_FLIGHT_MODE(RATE_MODE);
+    // Back in the rate loop, the next reversal into reverse starts from the trim learned there
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
     fly(300, 3.0f);
     rollOutput(0, 0);
     fly(-300, 0.001f);
@@ -1408,6 +1402,11 @@ TEST_F(PIDReverseFlightTest, DampedKeepsLearnedTrimsWithoutI)
 
 class PIDItermStickTest : public PIDTestBase {
   public:
+    void SetUp() override
+    {
+        PIDTestBase::SetUp();
+        flyHolding();
+    }
     void TearDown() override
     {
         gyro.gyroADCf[0] = 0;
@@ -1483,7 +1482,7 @@ class PIDDamperTest : public PIDTestBase {
         DISABLE_FLIGHT_MODE(ATTHOLD_MODE);
         PIDTestBase::TearDown();
     }
-    // Roll only, P and F, I and D off; weight 100 flies RATE, 0 DAMPED (P's share of the
+    // Roll only, P and F, I and D off; weight 100 flies the rate loop, 0 DAMPED (P's share of the
     // setpoint follows the base mode); authority in percent
     void setup(uint16_t P, uint16_t F, uint8_t weight, uint8_t authority = 100)
     {
@@ -1498,9 +1497,9 @@ class PIDDamperTest : public PIDTestBase {
         mockPidProfile->pid[0].P = P;
         mockPidProfile->pid[0].F = F;
         if (weight)
-            ENABLE_FLIGHT_MODE(RATE_MODE);
+            ENABLE_FLIGHT_MODE(ANGLE_MODE);
         else
-            DISABLE_FLIGHT_MODE(RATE_MODE);
+            DISABLE_FLIGHT_MODE(ANGLE_MODE);
         pidAxisConfigsMutable(0)->gyro_authority[0] = authority;
         pidInit(mockPidProfile);
     }
@@ -1555,76 +1554,17 @@ TEST_F(PIDDamperTest, AuthorityCapsFeedbackNotStick)
 
 TEST_F(PIDDamperTest, ModeSwitchFadesWithoutStep)
 {
-    // RATE with P on the rate error and no feedforward, then DAMPED: the stick moves the surface
+    // the rate loop with P on the rate error and no feedforward, then DAMPED: the stick moves the surface
     // through the throw instead. The change fades over 150 ms, no step.
     setup(200, 0, 100);
     const float full = roll(0.5f, 0, 10).back();
     EXPECT_GT(full, 0);
 
-    DISABLE_FLIGHT_MODE(RATE_MODE);
-    const std::vector<float> out = roll(0.5f, 0, 200);
-    const float damped = mockThrow * 0.5f;
-    EXPECT_NEAR(out[0], full, fabsf(full - damped) * 0.02f);
-    EXPECT_NEAR(out.back(), damped, 1e-6f);
-    for (size_t i = 1; i < out.size(); i++) {
-        EXPECT_LT(fabsf(out[i] - out[i - 1]), fabsf(full - damped) * 0.02f);
-    }
-}
-
-// rate_mode off keeps one axis DAMPED under the RATE switch, the others fly RATE
-TEST_F(PIDDamperTest, RateModeIsPerAxis)
-{
-    auto fly = [this](bool rateSwitch, uint8_t rollRate) {
-        setup(100, 60, rateSwitch);
-        mockPidProfile->pid[0].I = 100;
-        mockPidProfile->pid[1] = mockPidProfile->pid[0];
-        pidAxisConfigsMutable(0)->rate_mode[0] = rollRate;
-        pidInit(mockPidProfile);
-        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 20;
-        PIDIO input;
-        for (int i = 0; i < 300; i++) {
-            input[0].push_back(0.4f);
-            input[1].push_back(0.4f);
-            input[2].push_back(0);
-            input[3].push_back(0);
-        }
-        const PIDIO out = getResponse(input);
-        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 0;
-        return std::array<float, 2>{ out[0].back(), out[1].back() };
-    };
-
-    const auto damped = fly(false, 1);
-    EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
-    const auto rate = fly(true, 1);
-    EXPECT_GT(fabsf(rate[0] - damped[0]), 0.01f);
-    EXPECT_GT(fabsf(rate[1] - damped[1]), 0.01f);
-
-    const auto mixed = fly(true, 0);
-    EXPECT_FLOAT_EQ(mixed[0], damped[0]);
-    EXPECT_FLOAT_EQ(pidGetAxisData()[0].I, 0);
-    EXPECT_FLOAT_EQ(mixed[1], rate[1]);
-    EXPECT_FALSE(pidRateAxis(0));
-    EXPECT_TRUE(pidRateAxis(1));
-
-    // Off changes nothing without the RATE switch, and leveling still closes the loop
-    EXPECT_EQ(fly(false, 0), damped);
-    ENABLE_FLIGHT_MODE(ANGLE_MODE);
-    EXPECT_TRUE(pidRateAxis(0));
     DISABLE_FLIGHT_MODE(ANGLE_MODE);
-}
-
-// A profile with another rate_mode (4D: one profile per direction) fades in, no step
-TEST_F(PIDDamperTest, RateModeOfAnotherProfileFades)
-{
-    setup(200, 0, 100);
-    const float full = roll(0.5f, 0, 10).back();
-    pidAxisConfigsMutable(0)->rate_mode[0] = 0;
-    pidChangeProfile(mockPidProfile);
-
     const std::vector<float> out = roll(0.5f, 0, 200);
     const float damped = mockThrow * 0.5f;
-    EXPECT_NEAR(out.back(), damped, 1e-6f);
     EXPECT_NEAR(out[0], full, fabsf(full - damped) * 0.02f);
+    EXPECT_NEAR(out.back(), damped, 1e-6f);
     for (size_t i = 1; i < out.size(); i++) {
         EXPECT_LT(fabsf(out[i] - out[i - 1]), fabsf(full - damped) * 0.02f);
     }
@@ -1636,7 +1576,7 @@ TEST_F(PIDDamperTest, LevelingAndHoldGetFullWeight)
     const float full = roll(0.5f, 0, 10).back();
     const float damped = mockThrow * 0.5f;
 
-    // ANGLE closes the loop on DAMPED too: rate path, F of RATE (0 here), P on the error
+    // ANGLE closes the loop on DAMPED too: rate path, F of the rate loop (0 here), P on the error
     setup(200, 0, 0);
     ENABLE_FLIGHT_MODE(ANGLE_MODE);
     EXPECT_NEAR(roll(0.5f, 0, 200).back(), full, fabsf(full) * 1e-3f);
@@ -1774,10 +1714,10 @@ TEST_F(PIDCommandedRateTest, TimeIndependentOfLoopRate)
     EXPECT_NEAR(mockCommanded[0], 200 * (1 - expf(-1)), 1.0f);
 }
 
-// RATE and leveling close their own loop: the setting changes nothing there
+// the rate loop and leveling close their own loop: the setting changes nothing there
 TEST_F(PIDCommandedRateTest, OnlyInDamped)
 {
-    for (auto mode : { RATE_MODE, ANGLE_MODE }) {
+    for (auto mode : { ANGLE_MODE, RTH_MODE }) {
         float out[2];
         for (int on = 0; on < 2; on++) {
             stickRateConfigsMutable(0)->rate[0] = on ? 400 : 0;
@@ -1870,7 +1810,7 @@ TEST_F(PIDCommandedRateTest, CopiedWithTheProfile)
     EXPECT_EQ(stickRateConfigs(1)->rate[1], 260);
 }
 
-// RATE: F is the feedforward match, the throw at the full-stick rate times F %
+// the rate loop: F is the feedforward match, the throw at the full-stick rate times F %
 TEST_F(PIDDamperTest, RateFeedforwardFromThrow)
 {
     setup(0, 100, 100);
@@ -1884,20 +1824,20 @@ TEST_F(PIDDamperTest, RateFeedforwardFromThrow)
     EXPECT_NEAR(roll(1.0f, 0, 10).back(), 0.8f, 1e-6f);
 }
 
-// With the feedforward at 100 % and the same stick shape, switching DAMPED <-> RATE doesn't move
+// With the feedforward at 100 % and the same stick shape, switching DAMPED <-> the rate loop doesn't move
 // the surface at all with the aircraft following the stick
 TEST_F(PIDDamperTest, FullFeedforwardSwitchesWithoutStep)
 {
     setup(0, 100, 0);
     const float damped = roll(0.7f, 0, 10).back();
-    ENABLE_FLIGHT_MODE(RATE_MODE);
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
     for (float v : roll(0.7f, 0, 200)) {
         EXPECT_NEAR(v, damped, 1e-6f);
     }
 }
 
-// B is RATE's: no derivative kick on a stick step in DAMPED, where the surface moves by the
-// throw alone; RATE keeps it
+// B is the rate loop's: no derivative kick on a stick step in DAMPED, where the surface moves by the
+// throw alone; the rate loop keeps it
 TEST_F(PIDDamperTest, BoostOnlyInRate)
 {
     setup(0, 0, 0);
@@ -1918,7 +1858,7 @@ TEST_F(PIDDamperTest, BoostOnlyInRate)
 }
 
 // The DAMPED lock's surface adds on top of the throw, at full weight in DAMPED; where P closes
-// the loop (RATE) its weight goes to 0 so it steps aside
+// the loop (the rate loop) its weight goes to 0 so it steps aside
 TEST_F(PIDDamperTest, DampedLockAddsSurfaceInDamped)
 {
     setup(0, 0, 0);
@@ -1970,9 +1910,9 @@ class PIDBaseModeITest : public PIDTestBase {
             mockPidProfile->pid[axis].B = 0;
         }
         if (rate)
-            ENABLE_FLIGHT_MODE(RATE_MODE);
+            ENABLE_FLIGHT_MODE(ANGLE_MODE);
         else
-            DISABLE_FLIGHT_MODE(RATE_MODE);
+            DISABLE_FLIGHT_MODE(ANGLE_MODE);
         pidInit(mockPidProfile);
     }
     pidAxisData_t run(float gyroRate, int ms)
@@ -1989,7 +1929,7 @@ class PIDBaseModeITest : public PIDTestBase {
     }
 };
 
-// A trim change (flaps, a radio trim) shows as a steady rotation: RATE integrates it, DAMPED not
+// A trim change (flaps, a radio trim) shows as a steady rotation: the rate loop integrates it, DAMPED not
 TEST_F(PIDBaseModeITest, DampedHasNoI)
 {
     setupRollI(true);
@@ -2001,14 +1941,14 @@ TEST_F(PIDBaseModeITest, DampedHasNoI)
     EXPECT_FLOAT_EQ(damped.I, 0);
 }
 
-// Leaving RATE fades I out over 150 ms and then clears it, so it can't come back as a bump
+// Leaving the rate loop fades I out over 150 ms and then clears it, so it can't come back as a bump
 TEST_F(PIDBaseModeITest, LeavingRateFadesIOutAndClearsIt)
 {
     setupRollI(true);
     const float held = run(-20, 1000).I;
     EXPECT_NE(held, 0);
 
-    DISABLE_FLIGHT_MODE(RATE_MODE);
+    DISABLE_FLIGHT_MODE(ANGLE_MODE);
     const float half = run(0, 75).I;
     // Half faded, a little less with the I decay that keeps running
     EXPECT_GT(fabsf(half), fabsf(held) * 0.3f);
@@ -2017,8 +1957,8 @@ TEST_F(PIDBaseModeITest, LeavingRateFadesIOutAndClearsIt)
     EXPECT_FLOAT_EQ(out.I, 0);
     EXPECT_FLOAT_EQ(out.axisError, 0);
 
-    // Back to RATE: starts from zero
-    ENABLE_FLIGHT_MODE(RATE_MODE);
+    // Back to the rate loop: starts from zero
+    ENABLE_FLIGHT_MODE(ANGLE_MODE);
     EXPECT_FLOAT_EQ(run(0, 10).axisError, 0);
 }
 

@@ -154,7 +154,7 @@ static inline void gpsLatchEnabled(void) { }
 static inline bool gpsIsEnabled(void) { return false; }
 #endif
 struct serialPort_s;
-void gpsEnablePassthrough(struct serialPort_s *gpsPassthroughPort);
+bool gpsEnablePassthrough(struct serialPort_s *gpsPassthroughPort);
 const struct serialPort_s *gpsGetPort(void);
 const char *gpsGetStateName(void);
 uint32_t gpsGetRxByteCount(void);

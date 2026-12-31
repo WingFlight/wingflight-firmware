@@ -1988,8 +1988,13 @@ static void gpsHandlePassthrough(uint8_t data)
 
  }
 
-void gpsEnablePassthrough(serialPort_t *gpsPassthroughPort)
+// Returns false if there is no GPS port to pass through to
+bool gpsEnablePassthrough(serialPort_t *gpsPassthroughPort)
 {
+    if (!gpsPort) {
+        return false;
+    }
+
     waitForSerialPortToFinishTransmitting(gpsPort);
     waitForSerialPortToFinishTransmitting(gpsPassthroughPort);
 
@@ -2003,6 +2008,8 @@ void gpsEnablePassthrough(serialPort_t *gpsPassthroughPort)
 #endif
 
     serialPassthrough(gpsPort, gpsPassthroughPort, &gpsHandlePassthrough, NULL);
+
+    return true;
 }
 
 float GPS_scaleLonDown = 1.0f;  // this is used to offset the shrinking longitude as we go towards the poles

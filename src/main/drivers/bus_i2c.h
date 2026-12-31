@@ -31,7 +31,12 @@
 
 typedef enum I2CDevice {
     I2CINVALID = -1,
+#if defined(USE_I2C_DEVICE_0)
+    I2CDEV_0   = 0,
+    I2CDEV_1,
+#else
     I2CDEV_1   = 0,
+#endif
     I2CDEV_2,
     I2CDEV_3,
     I2CDEV_4,
@@ -41,6 +46,8 @@ typedef enum I2CDevice {
 #define I2CDEV_COUNT 3
 #elif defined(STM32F7)
 #define I2CDEV_COUNT 4
+#elif defined(PICO)
+// I2CDEV_COUNT is defined per-target in target.h for RP2350/RP2354.
 #else
 #define I2CDEV_COUNT 4
 #endif

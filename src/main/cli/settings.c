@@ -1154,10 +1154,6 @@ const clivalue_t valueTable[] = {
     // full travel, 100 = no cap. Arrays are clamped on load.
     { "iterm_stick_limit",          VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, iterm_stick_limit) },
     { "gyro_authority",             VAR_UINT8  | PROFILE_VALUE | MODE_ARRAY, .config.array.length = 3, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, gyro_authority) },
-    // OFF keeps the axis DAMPED while the RATE switch is on
-    { "roll_rate_mode",             VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_ROLL]) },
-    { "pitch_rate_mode",            VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_PITCH]) },
-    { "yaw_rate_mode",              VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_PID_AXIS_CONFIG, offsetof(pidAxisConfig_t, rate_mode[PID_YAW]) },
 
     // DAMPED lock (flight/damped_lock.c): damped_lock 0 = off, higher = more lock. The held
     // attitude lets go over damped_lock_leak_time (0.1 s) so the radio trim keeps the steady
@@ -1404,7 +1400,7 @@ const clivalue_t valueTable[] = {
     { "i2c1_pullup",    VAR_UINT8  | HARDWARE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_I2C_CONFIG, PG_ARRAY_ELEMENT_OFFSET(i2cConfig_t, 0, pullUp) },
     { "i2c1_clockspeed_khz", VAR_UINT16 | HARDWARE_VALUE, .config.minmax = { I2C_CLOCKSPEED_MIN_KHZ, I2C_CLOCKSPEED_MAX_KHZ }, PG_I2C_CONFIG, PG_ARRAY_ELEMENT_OFFSET(i2cConfig_t, 0, clockSpeed) },
 #endif
-#ifdef USE_I2C_DEVICE_2
+#if defined(USE_I2C_DEVICE_2) || defined(USE_I2C_DEVICE_0) // numbered from 0: device 1 is bus 2
     { "i2c2_pullup",    VAR_UINT8  | HARDWARE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_I2C_CONFIG, PG_ARRAY_ELEMENT_OFFSET(i2cConfig_t, 1, pullUp) },
     { "i2c2_clockspeed_khz", VAR_UINT16 | HARDWARE_VALUE, .config.minmax = { I2C_CLOCKSPEED_MIN_KHZ, I2C_CLOCKSPEED_MAX_KHZ }, PG_I2C_CONFIG, PG_ARRAY_ELEMENT_OFFSET(i2cConfig_t, 1, clockSpeed) },
 #endif

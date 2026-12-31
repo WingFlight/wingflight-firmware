@@ -21,10 +21,14 @@ RC_PORT, MSP_PORT, FDM_PORT, OUT_PORT = 5761, 5763, 9003, 9002
 G = 9.80665
 
 MSP_STATUS, MSP_SET_RAW_RC, MSP_SET_MODE_RANGE, MSP_ACC_CAL = 101, 200, 35, 205
+MSP_BOXIDS, MSP_MODE_RANGES = 119, 34
 MSP2_RF_CONFIG, MSP2_RF_SET_CONFIG, MSP2_RF_STATUS = 0x5F42, 0x5F43, 0x5F44
 MSP2_BASE_MODE_CONFIG, MSP2_SET_BASE_MODE_CONFIG = 0x5F3E, 0x5F3F
+MSP2_TRIM_CAPTURE, MSP2_SET_TRIM_CAPTURE = 0x5F40, 0x5F41
 RF_SETTINGS_SIZE, RF_CONFIG_SIZE = 21, 24   # what SET takes, what GET returns
-BOX_ARM, BOX_MANUAL, BOX_THRUST_VECTOR, BOX_RATE = 0, 59, 63, 66
+BOX_ARM, BOX_MANUAL, BOX_THRUST_VECTOR = 0, 59, 63
+BOX_TRIM_CAPTURE = 60
+BOX_RETIRED = (66,)       # RATE
 MSP_SET_MIXER_OVERRIDE = 191
 MIXER_IN_TV_ROLL, MIXER_IN_TV_PITCH = 27, 28
 MIXER_OVERRIDE_OFF = 2501
@@ -315,28 +319,75 @@ def check_msp_config(msp):
     check("back to the saved settings", rf_config(msp) == cfg)
 
 
-def check_msp_rate_mode(msp):
-    """The lock, rate_mode and damped_stick_rate at the end of MSP2_WING_BASE_MODE_CONFIG,
-    optional in the SET."""
+def check_trim_capture_and_retired_modes(msp):
+    """RATE is gone; TRIM CAPTURE is offered, assignable and its messages work."""
+    boxes = msp.query(MSP_BOXIDS)
+    for box in BOX_RETIRED:
+        check(f"box {box} is not offered", box not in boxes)
+        check(f"box {box} can't be assigned", msp.query(
+            MSP_SET_MODE_RANGE, bytes([3, box, 2]) + step(900) + step(1700)) is None)
+        # Linked to one: ANGLE without its link would be on by itself
+        check(f"a condition linked to box {box} is refused", msp.query(
+            MSP_SET_MODE_RANGE, bytes([3, 1, 2]) + step(900) + step(1700) + bytes([1, box])) is None)
+        ranges = msp.query(MSP_MODE_RANGES)
+        check(f"and its slot is empty (box {box})", ranges[12] == 0 and ranges[14] == ranges[15], ranges[12:16].hex(" "))
+
+    check(f"box {BOX_TRIM_CAPTURE} is offered", BOX_TRIM_CAPTURE in boxes)
+    ok = msp.query(MSP_SET_MODE_RANGE,
+                   bytes([3, BOX_TRIM_CAPTURE, 2]) + step(1700) + step(2100))
+    ranges = msp.query(MSP_MODE_RANGES)
+    check(f"box {BOX_TRIM_CAPTURE} can be assigned",
+          ok is not None and ranges[12] == BOX_TRIM_CAPTURE and ranges[14] != ranges[15],
+          ranges[12:16].hex(" "))
+
+    # A fresh board has no trim captured or saved: payload version 2, state IDLE, flags 0,
+    # 3 x S16 saved and 3 x S16 in use zero, reason none.
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    check("trim capture read: version 2, 16 bytes, idle and zero",
+          len(trim) == 16 and trim[0] == 2 and trim[1] == 0 and trim[2] == 0 and trim[3:16] == bytes(13),
+          trim.hex(" "))
+
+    # Ground save over MSP: sticks are centred, so after ~1 s the capture completes
+    ok = msp.query(MSP2_SET_TRIM_CAPTURE, b"\x01", v2=True)
+    time.sleep(2.2)
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    saved = struct.unpack_from("<3h", trim, 3)
+    in_use = struct.unpack_from("<3h", trim, 9)
+    check("trim capture save: captured, saved flag, near-zero trim",
+          ok is not None and trim[1] == 2 and trim[2] == 1 and saved == (0, 0, 0) and in_use == (0, 0, 0)
+          and trim[15] == 0, trim.hex(" "))
+
+    ok = msp.query(MSP2_SET_TRIM_CAPTURE, b"\x02", v2=True)
+    trim = msp.query(MSP2_TRIM_CAPTURE, v2=True)
+    check("trim capture clear: saved trim zero",
+          ok is not None and struct.unpack_from("<3h", trim, 3) == (0, 0, 0) and trim[9:15] == bytes(6),
+          trim.hex(" "))
+    check("trim capture refuses an unknown action",
+          msp.query(MSP2_SET_TRIM_CAPTURE, b"\x03", v2=True) is None)
+
+
+def check_msp_base_mode(msp):
+    """The lock, the old rate_mode byte (now 0, ignored in the SET) and damped_stick_rate at the end
+    of MSP2_WING_BASE_MODE_CONFIG, optional in the SET."""
     get = lambda: msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
     put = lambda payload: msp.query(MSP2_SET_BASE_MODE_CONFIG, payload, v2=True)
     cfg = get()
-    check("base mode reply: version 5, 22 bytes, RATE on every axis, stick rates off",
-          len(cfg) == 22 and cfg[0] == 5 and cfg[15] == 7 and cfg[16:] == bytes(6), cfg.hex(" "))
+    check("base mode reply: version 5, 22 bytes, the RATE bytes 0, stick rates off",
+          len(cfg) == 22 and cfg[0] == 5 and cfg[10] == 0 and cfg[15] == 0 and cfg[16:] == bytes(6), cfg.hex(" "))
     lock = bytes([40, 25, 8, 15])
     ok = put(cfg[1:10] + cfg[11:16] + struct.pack("<3H", 800, 260, 9999))
     rates = struct.pack("<3H", 800, 260, 2000)
     check("SET of 20 bytes takes the stick rates, limited to 2000",
           ok is not None and get()[11:] == cfg[11:16] + rates, get().hex(" "))
     ok = put(cfg[1:10] + lock + b"\x05")
-    check("SET of 14 bytes takes the DAMPED lock and rate_mode, keeps the stick rates",
-          ok is not None and get()[11:] == lock + b"\x05" + rates, get().hex(" "))
+    check("SET of 14 bytes takes the DAMPED lock, ignores rate_mode, keeps the stick rates",
+          ok is not None and get()[11:] == lock + b"\x00" + rates, get().hex(" "))
     ok = put(cfg[1:10] + cfg[11:15])
-    check("SET of 13 bytes takes the lock, keeps rate_mode",
-          ok is not None and get()[11:] == cfg[11:15] + b"\x05" + rates, get().hex(" "))
+    check("SET of 13 bytes takes the lock",
+          ok is not None and get()[11:] == cfg[11:15] + b"\x00" + rates, get().hex(" "))
     put(cfg[1:10] + lock + b"\x05")
     ok = put(cfg[1:10])
-    check("SET of 9 bytes keeps them all", ok is not None and get()[11:] == lock + b"\x05" + rates, get().hex(" "))
+    check("SET of 9 bytes keeps them all", ok is not None and get()[11:] == lock + b"\x00" + rates, get().hex(" "))
     check("SET refuses 10 bytes", put(cfg[1:10] + b"\x05") is None)
     check("SET refuses the reply's own length", put(cfg) is None)
     put(cfg[1:10] + cfg[11:])
@@ -386,7 +437,8 @@ def do_test():
     check("disarmed state, factors 1", rf["state"] == "disarmed" and rf["vec"] == 1 and rf["surf"] == 1)
 
     check_msp_config(msp)
-    check_msp_rate_mode(msp)
+    check_msp_base_mode(msp)
+    check_trim_capture_and_retired_modes(msp)
     check_twin_roll(sim, msp)
 
     # ---- arming prerequisites: wait for sensors, calibrate acc ----
@@ -409,12 +461,11 @@ def do_test():
     print("flags before any ARM switch:", flags_str(flags))
     check("no ARM switch -> NO_ARM_SWITCH", bool(flags & (1 << 14)), flags_str(flags))
 
-    # ARM on AUX1 high, THRUST VECTOR always on (AUX1 full range), MANUAL on AUX2 high, RATE
-    # unless AUX3 is high (DAMPED)
+    # ARM on AUX1 high, THRUST VECTOR always on (AUX1 full range), MANUAL on AUX2 high,
+    # else DAMPED
     mode_range(msp, 0, BOX_ARM, 0, 1700, 2100)
     mode_range(msp, 1, BOX_THRUST_VECTOR, 0, 900, 2100)
     mode_range(msp, 2, BOX_MANUAL, 1, 1700, 2100)
-    mode_range(msp, 3, BOX_RATE, 2, 900, 1700)
     time.sleep(0.5)
     armed, flags = status(msp)
     check("ARM switch set -> NO_ARM_SWITCH cleared", not flags & (1 << 14), flags_str(flags))
@@ -560,8 +611,7 @@ def do_test():
     check("MANUAL: gimbal driven, the same in both directions", sgn(man_gim) == sgn(man_gim_f) != 0)
     sim.set(aux2=1000)
 
-    # ---- DAMPED (AUX3 high): the stick flies the same throw in both directions as MANUAL ----
-    sim.set(aux3=2000)
+    # ---- DAMPED: the stick flies the same throw in both directions as MANUAL ----
     time.sleep(1.0)
     damp_f = sim.servo(2)
     sim.set(thr=1138)
@@ -579,7 +629,6 @@ def do_test():
     time.sleep(0.5)
     damp_gyro, _ = gyro_response()
     check("DAMPED: gyro reversed too", dsgn(damp_gyro) == dsgn(gyro_elev_r) != 0, f"{damp_gyro:.0f}")
-    sim.set(aux3=1000)
 
     # ---- motor stopped in the deadband: no auto-disarm, gimbal fades ----
     sim.set(thr=1500)
@@ -608,37 +657,6 @@ def do_test():
     time.sleep(1.5)
     armed, _ = status(msp)
     check("disarmed after failsafe / switch off", not armed)
-
-    # ---- pitch_rate_mode OFF: in RATE the pitch axis stays DAMPED, roll flies RATE ----
-    cfg = msp.query(MSP2_BASE_MODE_CONFIG, v2=True)
-    msp.query(MSP2_SET_BASE_MODE_CONFIG, cfg[1:10] + cfg[11:15] + b"\x05", v2=True)
-    for _ in range(40):
-        armed, flags = status(msp)
-        if not flags:
-            break
-        time.sleep(0.25)
-    sim.set(aux1=2000)
-    time.sleep(1.0)
-    armed, flags = status(msp)
-    check("armed again", armed, flags_str(flags))
-    take_off()
-    check("RATE is on", bool(msp.query(MSP2_BASE_MODE_CONFIG, v2=True)[10] & 1))
-    sim.set(aux2=2000, roll=1700, pitch=1700, thr=1862)
-    time.sleep(1.0)
-    manual = sim.servo(0), sim.servo(2)
-    sim.set(aux2=1000)
-    time.sleep(1.5)
-    rate = sim.servo(0), sim.servo(2)
-    sim.set(thr=1138)
-    time.sleep(2.0)
-    rate_r = sim.servo(2)
-    print(f"pitch damped in RATE: aileron {manual[0]:.0f} -> {rate[0]:.0f}, "
-          f"elevator {manual[1]:.0f} -> {rate[1]:.0f}, in reverse {rate_r:.0f}")
-    check("RATE: the damped pitch axis keeps MANUAL's throw", abs(rate[1] - manual[1]) <= 3)
-    check("RATE: the throw stays in reverse", abs(rate_r - manual[1]) <= 3)
-    check("RATE: roll is flown by the rate loop", abs(rate[0] - manual[0]) > 10)
-    sim.set(roll=1500, pitch=1500, thr=1500, aux1=1000)
-    time.sleep(0.5)
 
     sim.stop = True
 

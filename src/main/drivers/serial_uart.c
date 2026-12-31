@@ -58,6 +58,9 @@
 #elif defined(STM32F4)
 #define UART_TX_BUFFER_ATTRIBUTE                    // NONE
 #define UART_RX_BUFFER_ATTRIBUTE                    // NONE
+#elif defined(PICO)
+#define UART_TX_BUFFER_ATTRIBUTE                    // NONE
+#define UART_RX_BUFFER_ATTRIBUTE                    // NONE
 #else
 #error Undefined UART_{TX,RX}_BUFFER_ATTRIBUTE for this MCU
 #endif
@@ -162,7 +165,7 @@ static uint32_t uartTotalRxBytesWaiting(const serialPort_t *instance)
 {
     const uartPort_t *uartPort = (const uartPort_t*)instance;
 
-#ifdef USE_DMA
+#if defined(USE_DMA) && !defined(PICO)
     if (uartPort->rxDMAResource) {
         // XXX Could be consolidated
 #ifdef USE_HAL_DRIVER
@@ -200,7 +203,7 @@ static uint32_t uartTotalTxBytesFree(const serialPort_t *instance)
         bytesUsed = uartPort->port.txBufferSize + uartPort->port.txBufferHead - uartPort->port.txBufferTail;
     }
 
-#ifdef USE_DMA
+#if defined(USE_DMA) && !defined(PICO)
     if (uartPort->txDMAResource) {
         /*
          * When we queue up a DMA request, we advance the Tx buffer tail before the transfer finishes, so we must add
@@ -238,6 +241,12 @@ static bool isUartTransmitBufferEmpty(const serialPort_t *instance)
     } else
 #endif
     {
+#ifdef PICO
+        // The last characters wait in a 32 byte FIFO that a reset would clear
+        if (uartTxHardwareBusy(uartPort)) {
+            return false;
+        }
+#endif
         return uartPort->port.txBufferTail == uartPort->port.txBufferHead;
     }
 }
@@ -289,13 +298,48 @@ static void uartWrite(serialPort_t *instance, uint8_t ch)
     } else
 #endif
     {
-#ifdef USE_HAL_DRIVER
+#if defined(PICO)
+        uartEnableTxInterrupt(uartPort);
+#elif defined(USE_HAL_DRIVER)
         __HAL_UART_ENABLE_IT(&uartPort->Handle, UART_IT_TXE);
 #else
         USART_ITConfig(uartPort->USARTx, USART_IT_TXE, ENABLE);
 #endif
     }
 }
+
+#if defined(PICO)
+// The PL011 driver pumps its TX ring from an interrupt, and uartWrite() kicks
+// that pump once per character - so a 39-byte frame costs 39 mask/fill/unmask
+// round trips, and the half-duplex turnaround logic sees the ring run dry
+// between every one of them. Filling the ring first and kicking once at the
+// end collapses that to a single entry, and leaves exactly one "nothing left
+// to send" edge per frame for uartBidirServiceDrains() to act on.
+static void uartWriteBuf(serialPort_t *instance, const void *data, int count)
+{
+    uartPort_t *uartPort = (uartPort_t *)instance;
+    const uint8_t *p = (const uint8_t *)data;
+
+    while (count > 0) {
+        if (uartPort->port.txBufferHead == (uartPort->port.txBufferTail + uartPort->port.txBufferSize - 1) % uartPort->port.txBufferSize) {
+            // Ring full - run the pump and wait for it to make room, matching
+            // the generic serialWriteBuf() fallback this replaces.
+            uartEnableTxInterrupt(uartPort);
+            continue;
+        }
+
+        uartPort->port.txBuffer[uartPort->port.txBufferHead] = *p++;
+        if (uartPort->port.txBufferHead + 1 >= uartPort->port.txBufferSize) {
+            uartPort->port.txBufferHead = 0;
+        } else {
+            uartPort->port.txBufferHead++;
+        }
+        count--;
+    }
+
+    uartEnableTxInterrupt(uartPort);
+}
+#endif
 
 const struct serialPortVTable uartVTable[] = {
     {
@@ -308,11 +352,22 @@ const struct serialPortVTable uartVTable[] = {
         .setMode = uartSetMode,
         .setCtrlLineStateCb = NULL,
         .setBaudRateCb = NULL,
+#if defined(PICO)
+        .writeBuf = uartWriteBuf,
+#else
         .writeBuf = NULL,
+#endif
         .beginWrite = NULL,
         .endWrite = NULL,
     }
 };
+
+// The functions below are STM32-specific (CMSIS NVIC-style IRQ vector names,
+// STM32-only DMA channel/resource-map fields in uartHardware_t). RP2350/RP2354
+// use drivers/serial_uart_pico.c instead, which registers its own pico-sdk
+// IRQ handlers directly (irq_set_exclusive_handler) rather than relying on
+// USARTn_IRQHandler-named vectors, and has no UART-DMA support (yet).
+#if !defined(PICO)
 
 #ifdef USE_DMA
 void uartConfigureDma(uartDevice_t *uartdev)
@@ -426,5 +481,7 @@ FAST_IRQ_HANDLER void LPUART1_IRQHandler(void) // LPUART1 Rx/Tx IRQ Handler
     uartIrqHandler(uartPort);
 }
 #endif
+
+#endif // !PICO
 
 #endif // USE_UART

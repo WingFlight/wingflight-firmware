@@ -211,6 +211,7 @@
 #if !defined(USE_SDCARD)
 #undef USE_SDCARD_SDIO
 #undef USE_SDCARD_SPI
+#undef USE_SDCARD_BENCH
 #endif
 
 #if !defined(USE_VCP)
@@ -329,7 +330,9 @@
 
 #if defined(USE_TIMER_MGMT)
 #undef USED_TIMERS
-#else
+#elif !defined(PICO)
+// PICO has no STM32 timers at all (PWM slices/PIO instead), so it is a
+// unified target without timer management.
 #undef USE_UNIFIED_TARGET
 #endif
 

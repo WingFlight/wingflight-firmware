@@ -219,6 +219,9 @@ uint32_t telemetrySystemStatus(void)
     status |= field(trimCaptureGetState(), TELEM_STATUS_TRIM_CAPTURE_MASK, TELEM_STATUS_TRIM_CAPTURE_SHIFT);
     if (trimCaptureSaved())
         status |= TELEM_STATUS_TRIM_SAVED;
+    if (trimCaptureGetState() == TRIM_CAPTURE_REFUSED &&
+        trimCaptureGetReason() == TRIM_CAPTURE_REASON_TOO_FAR)
+        status |= TELEM_STATUS_TRIM_OVER_LIMIT;
 #endif
 
 #ifdef USE_BLACKBOX

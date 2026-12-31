@@ -213,12 +213,12 @@ void pgResetFn_propHangConfigs(propHangConfig_t *configs)
     }
 }
 
-PG_REGISTER_ARRAY_WITH_RESET_FN(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs, PG_DAMPED_LOCK_CONFIG, 0);
+PG_REGISTER_ARRAY_WITH_RESET_FN(dampedLockConfig_t, PID_PROFILE_COUNT, dampedLockConfigs, PG_DAMPED_LOCK_CONFIG, 1);
 
 void resetDampedLockConfig(dampedLockConfig_t *config)
 {
     RESET_CONFIG(dampedLockConfig_t, config,
-        .strength = 0,
+        .strength = 50,     // as a lock knob at centre
         .leak_time = 30,
         .deadband = 5,
         .relax_time = 20,
@@ -236,7 +236,7 @@ void pgResetFn_dampedLockConfigs(dampedLockConfig_t *configs)
 PG_REGISTER_ARRAY(stickRateConfig_t, PID_PROFILE_COUNT, stickRateConfigs, PG_STICK_RATE_CONFIG, 0);
 
 // v0->v1: p_setpoint_weight and gyro_authority added (resets iterm_stick_limit to off).
-// v1->v2: rate_mode added.
+// v1->v2: rate_mode added (now reserved; the layout is unchanged, so the version is too).
 PG_REGISTER_ARRAY_WITH_RESET_FN(pidAxisConfig_t, PID_PROFILE_COUNT, pidAxisConfigs, PG_PID_AXIS_CONFIG, 2);
 
 void resetPidAxisConfig(pidAxisConfig_t *config)
@@ -244,7 +244,6 @@ void resetPidAxisConfig(pidAxisConfig_t *config)
     RESET_CONFIG(pidAxisConfig_t, config,
         .iterm_stick_limit = { 0, 0, 0 },
         .gyro_authority = { 40, 40, 40 },
-        .rate_mode = { 1, 1, 1 },
     );
 }
 

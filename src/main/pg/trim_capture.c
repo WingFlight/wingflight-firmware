@@ -23,7 +23,8 @@
 #include "pg/pg_ids.h"
 #include "pg/trim_capture.h"
 
-// Zero-filled by default: no saved trim.
-PG_REGISTER(trimCaptureConfig_t, trimCaptureConfig, PG_TRIM_CAPTURE_CONFIG, 0);
+// Zero-filled by default: no saved trim. Version 1 resets any trim saved by the
+// firmware before Trim Capture was removed: those offsets may no longer match the radio.
+PG_REGISTER(trimCaptureConfig_t, trimCaptureConfig, PG_TRIM_CAPTURE_CONFIG, 1);
 
 #endif

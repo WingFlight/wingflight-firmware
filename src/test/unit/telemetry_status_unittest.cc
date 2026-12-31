@@ -47,6 +47,7 @@ static struct {
     bool servoOverride, mixerOverride, motorOverride, modeOverride;
     bool attHold, tvHold, trainer;
     trimCaptureState_e trimCapture;
+    trimCaptureReason_e trimReason;
     bool trimSaved;
     bool blackboxLogging, blackboxFull;
     bool logic[16];
@@ -95,6 +96,7 @@ bool attHoldIsHolding(int axis) { return fc.attHold && axis == 0; }
 bool tvHoldIsHolding(int axis) { return fc.tvHold && axis == 1; }
 bool acroTrainerIsLimiting(int axis) { return fc.trainer && axis == 1; }
 trimCaptureState_e trimCaptureGetState(void) { return fc.trimCapture; }
+trimCaptureReason_e trimCaptureGetReason(void) { return fc.trimReason; }
 bool trimCaptureSaved(void) { return fc.trimSaved; }
 bool blackboxIsLogging(void) { return fc.blackboxLogging; }
 bool isBlackboxDeviceFull(void) { return fc.blackboxFull; }
@@ -196,6 +198,13 @@ TEST_F(TelemetryStatusTest, TrimCaptureField)
 
     // REFUSED (3) fills the field and nothing else
     EXPECT_EQ(3u << 22, telemetrySystemStatus());
+
+    // Over-limit refusal adds bit 30
+    fc.trimReason = TRIM_CAPTURE_REASON_TOO_FAR;
+    EXPECT_EQ((3u << 22) | (1u << 30), telemetrySystemStatus());
+    fc.trimReason = TRIM_CAPTURE_REASON_MODE;
+    EXPECT_EQ(3u << 22, telemetrySystemStatus());
+    fc.trimReason = TRIM_CAPTURE_REASON_NONE;
 
     // A ground save is CAPTURED (2) with bit 29
     fc.trimCapture = TRIM_CAPTURE_CAPTURED;
@@ -334,8 +343,9 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
     }
     fc.sensorMask = UINT32_MAX;
     fc.failsafe = FAILSAFE_GPS_RESCUE;
+    fc.trimCapture = TRIM_CAPTURE_REFUSED;
+    fc.trimReason = TRIM_CAPTURE_REASON_TOO_FAR;
     fc.battery = BATTERY_INIT;
-    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
     fc.pidProfile = fc.ratesProfile = fc.batteryProfile = fc.tvProfile = 5;
     armingFlags = 0xFF;
     stateFlags = 0xFF;

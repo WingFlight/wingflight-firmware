@@ -122,7 +122,7 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] =
     BOXITEM(BOXTHRUSTVECTOR, "THRUST VECTOR", 63),
     BOXITEM(BOXTVHOLD, "THRUST VECTOR ATTITUDE HOLD", 64),
 //    BOXITEM(BOXTRADITIONAL, "TRADITIONAL", 65), // reserved (retired: DAMPED has no I-term)
-    BOXITEM(BOXRATE, "RATE", 66),
+//    BOXITEM(BOXRATE, "RATE", 66), // reserved (RATE removed: DAMPED is the only base mode)
 };
 
 // mask of enabled IDs, calculated on startup based on enabled features. boxId_e is used as bit index
@@ -247,7 +247,6 @@ void initActiveBoxIds(void)
 
     BME(BOXPASSTHROUGH);
     BME(BOXMANUAL);
-    BME(BOXRATE);
     BME(BOXTRIMCAPTURE);
     BME(BOXGOVERNOR);
 

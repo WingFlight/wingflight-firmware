@@ -24,11 +24,11 @@ extern "C" {
 #include "flight/tune_advisor.h"
 }
 
-// Simulated airframe on one axis: rate = gain x setpoint, delay samples later, capped at maxRate.
+// Simulated airframe on one axis: rate = turn x stick, delay samples later, capped at maxRate.
 // The other axes stay at zero.
 class TuneAdvisorTest : public ::testing::Test {
 protected:
-    float gain = 1.0f;
+    float turn = 300.0f;        // deg/s at full stick
     int delay = 0;
     float maxRate = 10000.0f;
     std::deque<float> pipe;
@@ -39,15 +39,15 @@ protected:
         pipe.clear();
     }
 
-    tuneAdvisorSample_t sample(float setpoint, float throttle = 0.5f, bool valid = true)
+    tuneAdvisorSample_t sample(float stick, float throttle = 0.5f, bool valid = true)
     {
-        pipe.push_back(setpoint);
+        pipe.push_back(stick);
         float delayed = 0;
         if ((int)pipe.size() > delay) {
             delayed = pipe.front();
             pipe.pop_front();
         }
-        float rate = gain * delayed;
+        float rate = turn * delayed;
         const bool saturated = fabsf(rate) > maxRate;
         if (saturated)
             rate = copysignf(maxRate, rate);
@@ -55,37 +55,49 @@ protected:
         tuneAdvisorSample_t s = {};
         s.valid = valid;
         s.throttle = throttle;
-        s.setpoint[FD_ROLL] = setpoint;
+        s.stick[FD_ROLL] = stick;
+        s.throwOut[FD_ROLL] = 0.4f * stick;
         s.gyro[FD_ROLL] = rate;
-        s.deflection[FD_ROLL] = setpoint / 400.0f;
+        s.damping[FD_ROLL] = -0.0004f * rate;
         s.saturated[FD_ROLL] = saturated;
         return s;
     }
 
-    // Stick doublets and holds covering 40..400 deg/s, `seconds` long
+    // The stick moving all the time over most of its travel, `seconds` long
     void flyRolls(float seconds, float throttle = 0.5f, bool valid = true)
     {
         const int n = seconds * TA_SAMPLE_HZ;
         for (int i = 0; i < n; i++) {
             const float t = (float)i / TA_SAMPLE_HZ;
-            const float sp = 60.0f * sinf(2.0f * (float)M_PI * 0.7f * t) + 70.0f * sinf(2.0f * (float)M_PI * 0.23f * t);
-            tuneAdvisorSample_t s = sample(sp, throttle, valid);
+            const float stick = 0.4f * sinf(2.0f * (float)M_PI * 0.7f * t) + 0.45f * sinf(2.0f * (float)M_PI * 0.23f * t);
+            tuneAdvisorSample_t s = sample(stick, throttle, valid);
             tuneAdvisorProcessSample(&s);
         }
     }
 
-    void feed(float setpoint, float gyro, int samples, float pidSum = 0, float iterm = 0)
+    void feed(float stick, float gyro, int samples, float damping = 0, bool capped = false, float throttle = 0.5f)
     {
         for (int i = 0; i < samples; i++) {
             tuneAdvisorSample_t s = {};
             s.valid = true;
-            s.throttle = 0.5f;
-            s.setpoint[FD_ROLL] = setpoint;
+            s.throttle = throttle;
+            s.stick[FD_ROLL] = stick;
             s.gyro[FD_ROLL] = gyro;
-            s.pidSum[FD_ROLL] = pidSum;
-            s.iterm[FD_ROLL] = iterm;
-            s.deflection[FD_ROLL] = setpoint / 400.0f;
+            s.damping[FD_ROLL] = damping;
+            s.capped[FD_ROLL] = capped;
             tuneAdvisorProcessSample(&s);
+        }
+    }
+
+    // Stick held at `stick`, the rate swinging around `mean`. decay: amplitude left after a second
+    void swing(float seconds, float hz, float amplitude, float stick = 0, float mean = 0,
+               float decay = 1.0f, float throttle = 0.5f, float gain = 0.0007f)
+    {
+        const int n = seconds * TA_SAMPLE_HZ;
+        for (int i = 0; i < n; i++) {
+            const float t = (float)i / TA_SAMPLE_HZ;
+            const float gyro = mean + amplitude * powf(decay, t) * sinf(2.0f * (float)M_PI * hz * t);
+            feed(stick, gyro, 1, -gain * gyro, false, throttle);
         }
     }
 
@@ -95,96 +107,127 @@ protected:
         tuneAdvisorGetAxis(FD_ROLL, &a);
         return a;
     }
+
+    uint32_t wobble()
+    {
+        const tuneAdvisorAxis_t a = roll();
+        return a.wobble[0].wobble + a.wobble[1].wobble + a.wobble[2].wobble;
+    }
+
+    uint32_t steady()
+    {
+        const tuneAdvisorAxis_t a = roll();
+        return a.wobble[0].steady + a.wobble[1].steady + a.wobble[2].steady;
+    }
 };
 
-TEST_F(TuneAdvisorTest, MatchedFeedforwardReadsOne)
+TEST_F(TuneAdvisorTest, TurnRateAtFullStickIsFound)
 {
     flyRolls(60);
 
     const tuneAdvisorAxis_t a = roll();
-    EXPECT_GT(a.ffCount, 1000u);
-    EXPECT_NEAR(1.0f, a.ffGain, 0.01f);
-    EXPECT_NEAR(1.0f, a.ffCorr, 0.01f);
-    EXPECT_EQ(0, a.ffLagMs);
+    EXPECT_GT(a.turnCount, 1000u);
+    EXPECT_NEAR(300.0f, a.turnRate, 3.0f);
+    EXPECT_NEAR(1.0f, a.turnCorr, 0.01f);
+    EXPECT_EQ(0, a.turnLagMs);
 }
 
-TEST_F(TuneAdvisorTest, HotFeedforwardAndLagAreFound)
+TEST_F(TuneAdvisorTest, TurnRateIsFoundThroughTheDelay)
 {
-    gain = 1.3f;
+    turn = 420.0f;
     delay = 11;     // 110 ms, the first log's roll delay
 
     flyRolls(60);
 
     const tuneAdvisorAxis_t a = roll();
-    EXPECT_NEAR(1.3f, a.ffGain, 0.02f);
-    EXPECT_GT(a.ffCorr, 0.99f);
-    EXPECT_EQ(110, a.ffLagMs);
-    EXPECT_NEAR(1.3f, a.spBand[TA_SP_BAND_LOW].gain, 0.05f);
-    EXPECT_NEAR(1.3f, a.spBand[TA_SP_BAND_MID].gain, 0.05f);
+    EXPECT_NEAR(420.0f, a.turnRate, 8.0f);
+    EXPECT_GT(a.turnCorr, 0.99f);
+    EXPECT_EQ(110, a.turnLagMs);
 }
 
-TEST_F(TuneAdvisorTest, SaturatedSamplesDoNotPullTheGainDown)
+TEST_F(TuneAdvisorTest, SaturatedSamplesDoNotPullTheTurnDown)
 {
-    maxRate = 120.0f;   // capped by surface travel above 120 deg/s
+    maxRate = 120.0f;
 
     flyRolls(60);
 
-    const tuneAdvisorAxis_t a = roll();
-    EXPECT_NEAR(1.0f, a.ffGain, 0.02f);
+    EXPECT_NEAR(300.0f, roll().turnRate, 6.0f);
 }
 
-TEST_F(TuneAdvisorTest, ThrottleBandsAreSeparate)
+TEST_F(TuneAdvisorTest, StickLossIsTheShareTheGyroTakes)
 {
-    gain = 1.2f;
-    flyRolls(30, 0.1f);
-    gain = 1.7f;
-    flyRolls(30, 0.8f);
+    // 300 deg/s x 0.0004 against a throw of 0.4
+    flyRolls(60);
+    EXPECT_NEAR(0.3f, roll().stickLoss, 0.01f);
+}
 
-    const tuneAdvisorAxis_t a = roll();
-    EXPECT_NEAR(1.2f, a.thrBand[TA_THR_BAND_LOW].gain, 0.05f);
-    EXPECT_NEAR(1.7f, a.thrBand[TA_THR_BAND_HIGH].gain, 0.05f);
-    EXPECT_EQ(0u, a.thrBand[TA_THR_BAND_MID].count);
+TEST_F(TuneAdvisorTest, DampingWithTheStickIsNoLoss)
+{
+    feed(0, 50, 20);
+    feed(0.5f, 150, 200, 0.05f);    // helps the turn
+
+    EXPECT_FLOAT_EQ(0, roll().stickLoss);
 }
 
 TEST_F(TuneAdvisorTest, InvalidFlightIsIgnored)
 {
     flyRolls(30, 0.5f, false);
 
-    EXPECT_EQ(0u, roll().ffCount);
+    EXPECT_EQ(0u, roll().turnCount);
+    EXPECT_EQ(0u, steady());
     EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
 }
 
 TEST_F(TuneAdvisorTest, GroundStickChecksAreIgnored)
 {
-    // Armed and "valid", stick moving, but the aircraft is not rotating
-    gain = 0.0f;
+    // Armed and "valid", stick moving, but the aircraft has not rotated yet
+    turn = 0.0f;
     flyRolls(30);
 
-    EXPECT_LT(roll().ffCount, (uint32_t)(TA_MOTION_HOLD + 50));
-    EXPECT_LT(tuneAdvisorGetValidSamples(), (uint32_t)(TA_MOTION_HOLD + 50));
+    EXPECT_EQ(0u, roll().turnCount);
+    EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
+
+    // Landed: the turn data stops soon, all of it after TA_STEADY_HOLD
+    feed(0, 50, 1);
+    flyRolls(60);
+    EXPECT_LT(roll().turnCount, (uint32_t)(TA_MOTION_HOLD + 50));
+    EXPECT_LE(tuneAdvisorGetValidSamples(), (uint32_t)(TA_STEADY_HOLD + 1));
 }
 
 TEST_F(TuneAdvisorTest, ReleaseReboundIsMeasured)
 {
     feed(0, 50, 20);                    // flying
-    feed(120, 180, 40);                 // roll right, 1.5x overshoot
-    feed(0, 60, 5, -0.02f, -0.01f);     // released, still rolling; controller brakes a little
-    feed(0, -45, 10, -0.02f);           // rebound of 25% of the peak
+    feed(0.5f, 180, 40);                // roll right
+    feed(0, 60, 5, -0.02f);             // released, still rolling; the gyro brakes a little
+    feed(0, -45, 10, 0.01f);            // rebound of 25% of the peak
     feed(0, 0, 80);                     // settled
 
     const tuneAdvisorAxis_t a = roll();
     EXPECT_EQ(1, a.releases);
     EXPECT_EQ(1, a.bigRebounds);
+    EXPECT_EQ(0, a.cappedStops);
     EXPECT_NEAR(0.25f, a.meanRebound, 0.01f);
-    EXPECT_NEAR(1.5f, a.meanOvershoot, 0.01f);
     EXPECT_NEAR(0.02f, a.meanCounter, 0.001f);
-    EXPECT_NEAR(0.01f, a.meanIterm, 0.001f);
+}
+
+TEST_F(TuneAdvisorTest, StopsAtTheGyroAuthorityCapAreCounted)
+{
+    for (int i = 0; i < 3; i++) {
+        feed(0, 50, 20);
+        feed(0.5f, 180, 40);
+        feed(0, 60, (i == 0) ? 1 : 10, -0.05f, true);   // the first one only touches the cap
+        feed(0, 0, 80);
+    }
+
+    const tuneAdvisorAxis_t a = roll();
+    EXPECT_EQ(3, a.releases);
+    EXPECT_EQ(2, a.cappedStops);
 }
 
 TEST_F(TuneAdvisorTest, LeftRollReboundHasTheSameSign)
 {
     feed(0, 50, 20);
-    feed(-120, -150, 40);
+    feed(-0.5f, -150, 40);
     feed(0, 15, 100);                   // 10% rebound to the right
 
     const tuneAdvisorAxis_t a = roll();
@@ -196,9 +239,9 @@ TEST_F(TuneAdvisorTest, LeftRollReboundHasTheSameSign)
 TEST_F(TuneAdvisorTest, QuickReversalIsNotARelease)
 {
     feed(0, 50, 20);
-    feed(120, 180, 40);
+    feed(0.5f, 180, 40);
     feed(0, 60, 5);                     // centred for only 50 ms
-    feed(-120, -180, 40);
+    feed(-0.5f, -180, 40);
 
     EXPECT_EQ(0, roll().releases);
 }
@@ -206,44 +249,107 @@ TEST_F(TuneAdvisorTest, QuickReversalIsNotARelease)
 TEST_F(TuneAdvisorTest, SmallInputsAreNotReleases)
 {
     feed(0, 50, 20);
-    feed(40, 60, 40);
+    feed(0.1f, 70, 40);
     feed(0, -20, 80);
 
     EXPECT_EQ(0, roll().releases);
 }
 
-TEST_F(TuneAdvisorTest, FullStickReportsTheRateReached)
+TEST_F(TuneAdvisorTest, WobbleIsCountedWithItsFrequency)
 {
-    gain = 1.0f;
-    maxRate = 200.0f;   // airframe tops out at 200 deg/s
+    feed(0, 50, 1);
+    swing(20, 5, 25);
 
-    feed(0, 50, 20);
-    for (int i = 0; i < 200; i++) {
-        tuneAdvisorSample_t s = sample(400);
-        tuneAdvisorProcessSample(&s);
-    }
-
-    const tuneAdvisorAxis_t a = roll();
-    EXPECT_GT(a.fullCount, 150u);
-    EXPECT_EQ(a.fullCount, a.fullSatCount);
-    EXPECT_NEAR(0.5f, a.fullRatio, 0.01f);
-    EXPECT_NEAR(200.0f, a.fullMaxRate, 0.1f);
+    EXPECT_NEAR(1950, steady(), 5);
+    EXPECT_GT(wobble(), 0.9f * steady());
+    EXPECT_LE(wobble(), steady());
+    EXPECT_NEAR(5.0f, roll().wobbleHz, 0.2f);
 }
 
-TEST_F(TuneAdvisorTest, FullStickDirectionFollowsTheSetpoint)
+TEST_F(TuneAdvisorTest, WobbleInASteadyRollIsCounted)
 {
-    // Yaw: the setpoint is the negated stick (setpoint.c)
-    feed(0, 50, 20);
-    for (int i = 0; i < 200; i++) {
-        tuneAdvisorSample_t s = sample(300);
-        s.deflection[FD_ROLL] = -1.0f;
-        tuneAdvisorProcessSample(&s);
+    feed(0.5f, 150, 200);
+    swing(20, 4, 25, 0.5f, 150);
+
+    EXPECT_GT(wobble(), 1500u);
+    EXPECT_NEAR(4.0f, roll().wobbleHz, 0.3f);
+}
+
+TEST_F(TuneAdvisorTest, SmoothFlightHasNoWobble)
+{
+    feed(0, 50, 1);
+    feed(0, 3, 2000);
+
+    EXPECT_NEAR(1950, steady(), 5);
+    EXPECT_EQ(0u, wobble());
+}
+
+TEST_F(TuneAdvisorTest, ASwingThatDiesOutIsNoWobble)
+{
+    // After an input or a gust
+    for (int i = 0; i < 10; i++) {
+        feed(0.3f, 100, 5);
+        swing(2, 4, 100, 0, 0, 0.01f);
     }
 
+    EXPECT_GT(steady(), 1000u);
+    EXPECT_EQ(0u, wobble());
+}
+
+TEST_F(TuneAdvisorTest, SlowAndFastSwingsAreNoWobble)
+{
+    feed(0, 50, 1);
+    swing(10, 1, 30);       // the airframe's own sway
+    swing(10, 25, 30);      // vibration
+
+    EXPECT_EQ(0u, wobble());
+}
+
+TEST_F(TuneAdvisorTest, SwingsTheGyroHasNoPartInAreNoWobble)
+{
+    feed(0, 50, 1);
+    swing(20, 5, 25, 0, 0, 1.0f, 0.5f, 0.0001f);
+
+    EXPECT_EQ(0u, wobble());
+}
+
+TEST_F(TuneAdvisorTest, GustsAreRarelyTakenForWobble)
+{
+    // Random rates with the bandwidth of an airframe
+    uint32_t seed = 1;
+    float lp1 = 0, lp2 = 0;
+    feed(0, 50, 1);
+    for (int i = 0; i < 60000; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        const float noise = ((seed >> 16) / 32768.0f - 1.0f) * 300.0f;
+        lp1 += (noise - lp1) * 0.15f;
+        lp2 += (lp1 - lp2) * 0.15f;
+        feed(0, lp2, 1, -0.0007f * lp2);
+    }
+
+    EXPECT_GT(steady(), 5000u);
+    EXPECT_LT(wobble(), 0.03f * steady());
+}
+
+TEST_F(TuneAdvisorTest, NothingIsSteadyWhileTheStickMoves)
+{
+    flyRolls(30);
+
+    EXPECT_LT(steady(), 100u);
+    EXPECT_EQ(0u, wobble());
+}
+
+TEST_F(TuneAdvisorTest, WobbleIsSplitByThrottle)
+{
+    feed(0, 50, 1);
+    feed(0, 0, 1000, 0, false, 0.1f);
+    swing(10, 5, 25, 0, 0, 1.0f, 0.8f);
+
     const tuneAdvisorAxis_t a = roll();
-    EXPECT_GT(a.fullCount, 150u);
-    EXPECT_NEAR(1.0f, a.fullRatio, 0.01f);
-    EXPECT_NEAR(300.0f, a.fullMaxRate, 0.1f);
+    EXPECT_GT(a.wobble[TA_THR_BAND_LOW].steady, 900u);
+    EXPECT_EQ(0u, a.wobble[TA_THR_BAND_LOW].wobble);
+    EXPECT_GT(a.wobble[TA_THR_BAND_HIGH].wobble, 900u);
+    EXPECT_EQ(0u, a.wobble[TA_THR_BAND_MID].steady);
 }
 
 TEST_F(TuneAdvisorTest, ResetClearsEverything)
@@ -251,7 +357,7 @@ TEST_F(TuneAdvisorTest, ResetClearsEverything)
     flyRolls(10);
     tuneAdvisorReset();
 
-    EXPECT_EQ(0u, roll().ffCount);
+    EXPECT_EQ(0u, roll().turnCount);
     EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
 }
 
@@ -283,20 +389,20 @@ TEST_F(TuneAdvisorTest, LandingOnAnotherProfileKeepsTheFlight)
 
     EXPECT_TRUE(tuneAdvisorSetTune(&idleUp));
     EXPECT_FALSE(tuneAdvisorSetTune(&idleUp));
-    gain = 1.3f;
+    turn = 390.0f;
     flyRolls(60);
     const tuneAdvisorAxis_t flown = roll();
     const uint32_t seconds = tuneAdvisorGetValidSamples();
 
     // Back to normal, and a short hover with the other response
     tuneAdvisorSetTune(&normal);
-    gain = 0.7f;
+    turn = 210.0f;
     flyRolls(5);
 
     EXPECT_EQ(1, reportedPidProfile());
     EXPECT_EQ(seconds, tuneAdvisorGetValidSamples());
-    EXPECT_EQ(flown.ffCount, roll().ffCount);
-    EXPECT_FLOAT_EQ(flown.ffGain, roll().ffGain);
+    EXPECT_EQ(flown.turnCount, roll().turnCount);
+    EXPECT_FLOAT_EQ(flown.turnRate, roll().turnRate);
 }
 
 TEST_F(TuneAdvisorTest, SwitchingBackContinuesTheSameStatistics)
@@ -401,10 +507,9 @@ TEST_F(TuneAdvisorTest, AReleaseDoesNotCarryOverAProfileSwitch)
     const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
 
     tuneAdvisorSetTune(&a);
-    feed(200, 200, 50);
+    feed(0.5f, 200, 50);
     tuneAdvisorSetTune(&b);
     feed(0, -60, 100);
 
     EXPECT_EQ(0, roll().releases);
-    EXPECT_EQ(0u, roll().fullCount);
 }

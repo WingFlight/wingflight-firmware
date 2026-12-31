@@ -46,27 +46,28 @@
 #include "pg/trim_capture.h"
 
 #include "rx/rx.h"
+#include "sensors/gyro.h"
 
 #include "trim_capture.h"
 
-// AegisV2-style in-flight trim take-over. With the radio trims moved so the model flies
-// straight in MANUAL or DAMPED, holding the TRIM CAPTURE switch captures the axis channel offsets
-// as a RAM-only trim offset. The control law subtracts that offset (so RATE does not read the
-// radio trim as a rotation command), while the radio's own channel values still reach the
-// surface as before.
+// In-flight trim take-over. With the radio trims moved so the model flies straight in MANUAL or
+// DAMPED, holding the TRIM CAPTURE switch captures the axis channel offsets as a RAM-only trim
+// offset. The control law subtracts that offset (so ANGLE, ATT HOLD, LOITER, RTH and the other
+// stabilised modes do not read the radio trim as a stick command), while the radio's own channel
+// values still reach the surface as before.
 //
 // The switch is requested exactly as AegisV2's centre switch: off for 0.2 s, then on for 1.0 s.
-// The capture then needs all three stick channels still within 10 us for 1.0 s, has to finish
-// within 5.0 s of the request, and is dropped as soon as the switch, mode or link no longer
-// allows it. A capture larger than 0.30 of full stick travel on any axis is refused. The offset
-// stays in RAM until a restart or a later capture replaces it.
+// The capture then needs all three stick channels still within 10 us for 1.0 s, the aircraft not
+// rotating faster than TRIM_MAX_GYRO_RATE_DPS, and has to finish within 5.0 s of the request. It
+// is dropped as soon as the switch, mode or link no longer allows it. A capture larger than 0.30
+// of full stick travel on any axis is refused (state REFUSED, reason TOO_FAR) and the previous
+// trim is kept. The offset stays in RAM until a restart or a later capture replaces it.
 //
-// Ground save (AegisV2 spec 4.9's neutral recapture): the same switch request made disarmed, with
-// the link up and no Configurator or CLI session, runs the same capture on the ground and writes
-// the result to EEPROM (trimCaptureConfig). The saved trim applies from start-up whenever no
-// in-flight capture has replaced it, so a restart no longer loses the trim. A ground save can
-// also be asked for over MSP (MSP2_WING_SET_TRIM_CAPTURE, trimCaptureRequestSave()): the same
-// capture, without the switch.
+// Ground save: the same switch request made disarmed, with the link up and no Configurator or CLI
+// session, runs the same capture on the ground and writes the result to EEPROM (trimCaptureConfig).
+// The saved trim applies from start-up whenever no in-flight capture has replaced it, so a restart
+// no longer loses the trim. A ground save can also be asked for over MSP
+// (MSP2_WING_SET_TRIM_CAPTURE, trimCaptureRequestSave()): the same capture, without the switch.
 
 #define TRIM_SWITCH_OFF_TIME_US   200000u   // off before a request
 #define TRIM_SWITCH_ON_TIME_US   1000000u   // on for a request
@@ -75,6 +76,7 @@
 #define TRIM_STORED_TIME_US      3000000u   // "captured" or "refused" status shown for this long
 #define TRIM_HOLD_STILL_US           10.0f  // channel movement that restarts the window
 #define TRIM_LIMIT_DEFLECTION         0.30f // largest captured |deflection| per axis
+#define TRIM_MAX_GYRO_RATE_DPS       20.0f  // the aircraft must not be rotating faster than this
 
 typedef enum {
     TRIM_REQUEST_FLIGHT,            // the switch, armed and flying
@@ -103,14 +105,14 @@ typedef struct {
 
     bool        trimmed;
     float       channelOffsetUs[XYZ_AXIS_COUNT];
+    uint32_t    revision;           // bumped whenever the effective trim changes
     timeUs_t    reportedUs;         // when CAPTURED or REFUSED was set
 } trimCapture_t;
 
 static FAST_DATA_ZERO_INIT trimCapture_t trimCapture;
 
-// MANUAL and DAMPED only, as in AegisV2: in RATE a radio trim is a command to rotate, and a
-// leveling/hold layer or failsafe takes over the surfaces. PASSTHROUGH is a raw bail-out, not
-// a mode to trim in.
+// MANUAL and DAMPED only: a leveling/hold layer or failsafe takes over the surfaces.
+// PASSTHROUGH is a raw bail-out, not a mode to trim in.
 static bool trimModeActive(void)
 {
     if (IS_RC_MODE_ACTIVE(BOXPASSTHROUGH))
@@ -119,7 +121,7 @@ static bool trimModeActive(void)
     if (IS_RC_MODE_ACTIVE(BOXMANUAL))
         return true;
 
-    if (FLIGHT_MODE(RATE_MODE | ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE |
+    if (FLIGHT_MODE(ANGLE_MODE | ATTHOLD_MODE | TRAINER_MODE | GPS_RESCUE_MODE |
                     FAILSAFE_MODE | LOITER_MODE | RTH_MODE))
         return false;
 
@@ -252,7 +254,11 @@ static void takeTrim(timeUs_t now)
         // Written so a non-number is refused as well.
         const float deflection = rcOffsetDeflection(axis, offsets[axis]);
         if (!(fabsf(deflection) <= TRIM_LIMIT_DEFLECTION)) {
-            endWithoutTrim(TRIM_CAPTURE_REASON_TOO_FAR);
+            // Reject visibly: REFUSED with TOO_FAR, the previous trim is kept and nothing is
+            // written. The radio callout and the telemetry over-limit flag report why.
+            trimCapture.capturing = false;
+            trimCapture.windowActive = false;
+            refuse(TRIM_CAPTURE_REASON_TOO_FAR, now);
             return;
         }
     }
@@ -277,6 +283,7 @@ static void takeTrim(timeUs_t now)
     trimCapture.saved = ground;
     trimCapture.state = TRIM_CAPTURE_CAPTURED;
     trimCapture.reportedUs = now;
+    trimCapture.revision++;
 }
 
 trimCaptureState_e trimCaptureGetState(void)
@@ -325,11 +332,16 @@ bool trimCaptureClearSaved(void)
     if (ARMING_FLAG(ARMED) || trimCapture.capturing)
         return false;
 
+    bool changed = trimCapture.trimmed;
     for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        if (trimCaptureConfigMutable()->offset[axis] != 0)
+            changed = true;
         trimCaptureConfigMutable()->offset[axis] = 0;
     }
     // Back to no trim at all: an in-flight capture still held in RAM goes too.
     trimCapture.trimmed = false;
+    if (changed)
+        trimCapture.revision++;
     writeEEPROMDelayed(0);
     return true;
 }
@@ -337,6 +349,11 @@ bool trimCaptureClearSaved(void)
 bool trimCaptureFlightActive(void)
 {
     return trimCapture.trimmed;
+}
+
+uint32_t trimCaptureGetRevision(void)
+{
+    return trimCapture.revision;
 }
 
 void trimCaptureUpdate(timeUs_t currentTimeUs)
@@ -388,6 +405,12 @@ void trimCaptureUpdate(timeUs_t currentTimeUs)
         }
         else if (block != TRIM_CAPTURE_REASON_NONE) {
             endWithoutTrim(block);
+        }
+        else if (fabsf(gyro.gyroADCf[FD_ROLL]) > TRIM_MAX_GYRO_RATE_DPS ||
+                 fabsf(gyro.gyroADCf[FD_PITCH]) > TRIM_MAX_GYRO_RATE_DPS ||
+                 fabsf(gyro.gyroADCf[FD_YAW]) > TRIM_MAX_GYRO_RATE_DPS) {
+            // Still rotating: the sticks may look still while the model is turning or manoeuvring.
+            endWithoutTrim(TRIM_CAPTURE_REASON_MOVING);
         }
         else if (cmpTimeUs(currentTimeUs, trimCapture.captureStartUs) >= (timeDelta_t)TRIM_CAPTURE_RUN_US) {
             // The sticks never stayed still for a whole second.

@@ -86,8 +86,19 @@ void bufWriterAppend(bufWriter_t *, uint8_t) {}
 void bufWriterFlush(bufWriter_t *) {}
 void bufWriterInit(bufWriter_t *, uint8_t *, int, bufWrite_t, void *) {}
 
-const box_t *findBoxByBoxId(boxId_e) { return NULL; }
-const box_t *findBoxByPermanentId(uint8_t) { return NULL; }
+// A build with ARM and ANGLE only
+static char armName[] = "ARM", angleName[] = "ANGLE";
+static const box_t stubBoxes[] = { { armName, BOXARM, 0 }, { angleName, BOXANGLE, 1 } };
+const box_t *findBoxByBoxId(boxId_e id)
+{
+    for (const box_t &box : stubBoxes) if (box.boxId == id) return &box;
+    return NULL;
+}
+const box_t *findBoxByPermanentId(uint8_t id)
+{
+    for (const box_t &box : stubBoxes) if (box.permanentId == id) return &box;
+    return NULL;
+}
 
 void generateLedConfig(ledConfig_t *, char *, size_t) {}
 static bool parserArgWasNull;
@@ -140,7 +151,7 @@ int16_t mixerGetOverride(uint8_t) { return 0; }
 int16_t mixerSetOverride(uint8_t, int16_t) { return 0; }
 void mixerUpdateMapping(void) {}
 
-void gpsEnablePassthrough(struct serialPort_s *) {}
+bool gpsEnablePassthrough(struct serialPort_s *) { return true; }
 baudRate_e lookupBaudRateIndex(uint32_t) { return BAUD_AUTO; }
 serialPortConfig_t *serialFindPortConfigurationMutable(serialPortIdentifier_e) { return NULL; }
 bool serialIsPortAvailable(serialPortIdentifier_e) { return false; }

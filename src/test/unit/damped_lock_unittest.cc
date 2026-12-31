@@ -70,6 +70,9 @@ uint8_t debugMode;
 uint8_t debugAxis;
 int32_t debug[DEBUG_VALUE_COUNT];
 uint32_t __timing[DEBUG_VALUE_COUNT];
+
+uint32_t mockTrimRevision = 0;
+uint32_t trimCaptureGetRevision(void) { return mockTrimRevision; }
 }
 
 // The correction at damped_lock = 100, as damped_lock.c defines it
@@ -89,6 +92,7 @@ class DampedLockTest : public ::testing::Test {
         qEst = { 1, 0, 0, 0 };
         memset(stick, 0, sizeof(stick));
         memset(saturated, 0, sizeof(saturated));
+        mockTrimRevision = 0;
         airborne = true;
         attitudeReady = true;
         loopDT = 0.001f;
@@ -197,7 +201,7 @@ TEST_F(DampedLockTest, Defaults)
 {
     pgResetAll();
     const dampedLockConfig_t *defaults = dampedLockConfigs(0);
-    EXPECT_EQ(defaults->strength, 0);      // off: plain DAMPED
+    EXPECT_EQ(defaults->strength, 50);     // as a lock knob at centre
     EXPECT_EQ(defaults->leak_time, 30);
     EXPECT_EQ(defaults->deadband, 5);
     EXPECT_EQ(defaults->relax_time, 20);
@@ -405,6 +409,44 @@ TEST_F(DampedLockTest, StickTakesOver)
     EXPECT_LT(out[FD_PITCH], -0.007f);
 }
 
+// A trim capture removes the radio trim from getDeflection(), restoring the lock's stick
+// authority on that axis. Fade authority across the change so the correction cannot step.
+TEST_F(DampedLockTest, AuthorityFadesAcrossATrimCapture)
+{
+    dampedLockLog_t log;
+    float out[3];
+
+    // The radio trim holds the lock off on roll
+    stick[FD_ROLL] = 1.0f;
+    step(out);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(0, log.authority[FD_ROLL]);
+
+    // The capture centres the stick in one go: authority returns over 0.3 s, not in one step
+    stick[FD_ROLL] = 0.0f;
+    mockTrimRevision++;
+    step(out);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(0, log.authority[FD_ROLL]);
+    EXPECT_EQ(1000, log.authority[FD_PITCH]);
+
+    hold(149, out);
+    dampedLockGetLog(&log);
+    EXPECT_NEAR(0.5f, log.authority[FD_ROLL] / 1000.0f, 0.01f);
+
+    hold(160, out);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(1000, log.authority[FD_ROLL]);
+
+    // Without a capture the same stick change is immediate
+    stick[FD_ROLL] = 1.0f;
+    step(out);
+    stick[FD_ROLL] = 0.0f;
+    step(out);
+    dampedLockGetLog(&log);
+    EXPECT_EQ(1000, log.authority[FD_ROLL]);
+}
+
 // Rotation the stick explains builds no error at any stick position; the rest still does
 TEST_F(DampedLockTest, CommandedRotationBuildsNoError)
 {
@@ -465,7 +507,7 @@ TEST_F(DampedLockTest, CommandedPitchInBankedTurnBuildsNoError)
     }
 }
 
-// Where another loop closes the axis (RATE, leveling, ATT HOLD), pid.c passes weight 0
+// Where another loop closes the axis (leveling, ATT HOLD), pid.c passes weight 0
 TEST_F(DampedLockTest, StepsAsideAtWeightZero)
 {
     damped = false;

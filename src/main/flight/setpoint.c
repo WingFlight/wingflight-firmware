@@ -212,8 +212,8 @@ float getManualDeflection(int axis)
 }
 
 // Surface offset from the captured radio trim, in the same units as a stabilized mixer input:
-// the DAMPED throw the trim alone would give. pid.c adds it to the stabilized output so RATE and
-// the leveling/hold layers keep the trimmed surface while their control law sees a centred stick.
+// the DAMPED throw the trim alone would give. pid.c adds it to the stabilized output so the
+// leveling/hold layers keep the trimmed surface while their control law sees a centred stick.
 float getTrimSurfaceOffset(int axis)
 {
     return getStickThrow(axis) * applyThrowExpo(axis, sp.trimDeflection[axis]);
@@ -342,7 +342,7 @@ void setpointUpdate(void)
     SP[FD_YAW] = -SP[FD_YAW];
 
     for (int axis = 0; axis < 3; axis++) {
-        SP[axis] = filterApply(&sp.smoothingFilter[axis], SP[axis]);
+        SP[axis] = constrainf(filterApply(&sp.smoothingFilter[axis], SP[axis]), -1.0f, 1.0f);
         DEBUG_AXIS(SETPOINT, axis, 1, SP[axis] * 1000);
     }
 
@@ -352,6 +352,14 @@ void setpointUpdate(void)
         const float trim = (axis == FD_YAW) ? -getRcTrimDeflection(axis) : getRcTrimDeflection(axis);
         sp.trimDeflection[axis] = trim;
         SP[axis] = constrainf(SP[axis] - trim, -1.0f, 1.0f);
+    }
+
+    // Failsafe replaces the receiver channels: no pilot demand, but the trim surface offset
+    // stays on the surfaces like any other aircraft property.
+    if (!isRcPilotDemandValid()) {
+        for (int axis = 0; axis < 3; axis++) {
+            SP[axis] = 0.0f;
+        }
     }
 
     SP[FD_YAW] = applyYawDynamicRange(SP[FD_YAW]);
@@ -365,7 +373,7 @@ void setpointUpdate(void)
         DEBUG_AXIS(SETPOINT, axis, 4, SP[axis]);
 
         // The throw path takes the stick before the boost, as MANUAL does (getManualDeflection()):
-        // the boost is RATE's stick feel, and DAMPED moves the surface by exactly the throw
+        // the boost belongs to the rate command, and DAMPED moves the surface by exactly the throw
         sp.throwSetpoint[axis] = getSetpointFullRate(axis) * applyThrowExpo(axis, sp.deflection[axis]);
         DEBUG_AXIS(SETPOINT, axis, 6, sp.throwSetpoint[axis]);
     }

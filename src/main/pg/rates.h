@@ -55,7 +55,7 @@ PG_DECLARE_ARRAY(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRatePro
 // Throws, one per rate profile, in their own storage so adding them resets no rates. The stick
 // path of DAMPED and MANUAL: full stick moves the surface stick_throw % of the PASSTHROUGH throw,
 // shaped by the shared axis expo in controlRateConfig_t (rcExpo), whatever the gains (see
-// getThrowSetpoint()). RATE takes its feedforward from the same throw (see pidApplyMode1()).
+// getThrowSetpoint()). The rate loop takes its feedforward from the same throw (see pidApplyMode1()).
 typedef struct {
     uint8_t stick_throw[3];     // percent of the PASSTHROUGH throw at full stick, roll/pitch/yaw
 } throwConfig_t;

@@ -124,7 +124,9 @@
 #define USE_TELEMETRY_CASTLE
 #endif
 
-#if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
+// PICO (RP2350, 150MHz M33) is roughly F405-class per core - it belongs in
+// the fast-scheduler tier, not the legacy-MCU 1kHz fallback below.
+#if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(STM32G4) || defined(PICO)
 #define TASK_GYROPID_DESIRED_PERIOD     125 // 125us = 8kHz
 #define SCHEDULER_DELAY_LIMIT           10
 #else
@@ -291,7 +293,7 @@ extern uint8_t _dmaram_end__;
 #define USE_SERIALRX_FPORT      // FrSky FPort
 #define USE_SERIALRX_FBUS       // FrSky FBUS/FPORT2
 #define USE_SMARTFUEL
-#define USE_TUNE_ADVISOR        // In-flight FF / bounce statistics over MSP (flight/tune_advisor.c)
+#define USE_TUNE_ADVISOR        // flight/tune_advisor.c
 #define USE_TELEMETRY_CRSF
 #define USE_TELEMETRY_SRXL
 

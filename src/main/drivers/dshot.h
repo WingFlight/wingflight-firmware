@@ -66,6 +66,24 @@ uint16_t prepareDshotPacket(dshotProtocolControl_t *pcb);
 #ifdef USE_DSHOT_TELEMETRY
 extern bool useDshotTelemetry;
 
+#define DSHOT_TELEMETRY_PERIOD_INVALID 0xffff
+
+// 12-bit telemetry value (period as eeem mmmm mmmm, in us) to eRPM/100
+static inline uint16_t dshotTelemetryPeriodToErpm(uint16_t value)
+{
+    if (value == 0x0fff) {
+        return 0; // stopped
+    }
+
+    const uint32_t period = (uint32_t)(value & 0x01ff) << (value >> 9);
+    if (!period) {
+        return DSHOT_TELEMETRY_PERIOD_INVALID;
+    }
+
+    const uint32_t erpm = (1000000 * 60 / 100 + period / 2) / period;
+    return erpm < DSHOT_TELEMETRY_PERIOD_INVALID ? erpm : DSHOT_TELEMETRY_PERIOD_INVALID;
+}
+
 typedef struct dshotTelemetryMotorState_s {
     uint16_t telemetryValue;
     bool telemetryActive;

@@ -173,7 +173,7 @@
 #define PG_SRXL2_ESC_CONFIG          1014
 #define PG_DRIVER_RX_INPUT_BACKUP_CONFIG 1015
 // 1016 was PG_BUS_SERVO_CONFIG (bus_servo_clone_pwm), do not reuse
-#define PG_SERVO_CURVES              1017
+// 1017 was PG_SERVO_CURVES (per-servo balance curves removed) -- do not reuse
 // Appended after master's ids: renumbering the existing ones would change stored configs.
 #define PG_DRIVER_CRSF_SENSORS_CONFIG 1018
 #define PG_ATTITUDE_LIMITS           1019
@@ -190,7 +190,7 @@
 #define PG_THROW_CONFIG              1029
 #define PG_DAMPED_LOCK_CONFIG        1032
 #define PG_STICK_RATE_CONFIG         1033
-// 1030 was PG_BASE_MODE_CONFIG (rate_default removed; RATE is the RATE switch) -- do not reuse
+// 1030 was PG_BASE_MODE_CONFIG (rate_default removed) -- do not reuse
 
 // OSD configuration -- removed (OSD)
 //#define PG_OSD_FONT_CONFIG 2047

@@ -280,7 +280,6 @@ TEST(TelemetryCrsfTest, TestFlightMode)
     EXPECT_EQ("DAMPED*", flightModeFrame());
 
     const struct { flightModeFlags_e mode; const char *name; } modes[] = {
-        { RATE_MODE, "RATE*" },
         { TRAINER_MODE, "TRAINER*" },
         { ANGLE_MODE, "ANGLE*" },
         { TRIM_CAPTURE_MODE, "TRIM CAPTURE*" },

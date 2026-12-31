@@ -58,6 +58,11 @@ void updateRcCommands(void);
 
 float getRcDeflection(int axis);
 
+// True while the receiver channels can be treated as pilot input (valid link data, no
+// switch-induced failsafe). Used to force pilot demand to zero during failsafe without losing
+// the aircraft trim surface offset.
+bool isRcPilotDemandValid(void);
+
 // Deflection of a channel offset in us from rc_center, with the same deadband and range as
 // getRcDeflection(). Zero for a non-stick channel or an invalid axis.
 float rcOffsetDeflection(int axis, float offsetUs);
@@ -68,6 +73,7 @@ float getRcTrimDeflection(int axis);
 
 // Stick deflection with the captured trim offset removed: what the control law (setpoint,
 // snap/iterm stick checks, gain curve) uses, so a radio trim is not read as a stick command.
+// Zero while pilot demand is not valid (failsafe).
 float getRcControlDeflection(int axis);
 
 float getThrottle(void);         // 0..1 (the magnitude in BIDIRECTIONAL mode)

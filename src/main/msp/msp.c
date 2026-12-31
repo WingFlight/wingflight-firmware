@@ -99,9 +99,8 @@
 #include "flight/rpm_filter.h"
 #include "flight/reverse_flight.h"
 #include "flight/servos.h"
-#include "flight/tune_advisor.h"
-#include "flight/base_mode.h"
 #include "flight/trim_capture.h"
+#include "flight/tune_advisor.h"
 
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
@@ -527,6 +526,18 @@ static void serializeDataflashReadReply(sbuf_t *dst, uint32_t address, const uin
 {
     STATIC_ASSERT(MSP_PORT_DATAFLASH_INFO_SIZE >= 16, MSP_PORT_DATAFLASH_INFO_SIZE_invalid);
 
+    // Bail out when no flash device is present. serializeDataflashSummaryReply()
+    // already reports unsupported in that case, but a client is free to issue
+    // MSP_DATAFLASH_READ regardless. flashfsGetSize() is then 0, so the
+    // `readLen > flashfsSize - address` truncation below underflows (unsigned)
+    // and fails to clamp, and the read reaches flash.c with no device behind it.
+    if (!flashfsIsSupported()) {
+        sbufWriteU32(dst, address);
+        sbufWriteU16(dst, 0);
+        sbufWriteU8(dst, 0); // compression format
+        return;
+    }
+
     uint16_t readLen = size;
     const int bytesRemainingInBuf = sbufBytesRemaining(dst) - MSP_PORT_DATAFLASH_INFO_SIZE;
     if (readLen > bytesRemainingInBuf) {
@@ -944,12 +955,6 @@ static uint16_t mspSatU16(uint32_t value)
     return MIN(value, (uint32_t)UINT16_MAX);
 }
 
-// Ratio x1000 as a signed 16-bit value on the wire
-static uint16_t mspRatio(float value)
-{
-    return (uint16_t)(int16_t)constrain(lrintf(value * 1000), INT16_MIN, INT16_MAX);
-}
-
 // A value x scale in one byte, unsigned or signed, saturated to the byte's range
 static uint8_t mspScaledU8(float value, float scale)
 {
@@ -959,12 +964,6 @@ static uint8_t mspScaledU8(float value, float scale)
 static uint8_t mspScaledS8(float value, float scale)
 {
     return (uint8_t)(int8_t)constrain(lrintf(value * scale), INT8_MIN, INT8_MAX);
-}
-
-// P, F and B (0..PID_GAIN_MAX) in 10 bits each: bits 0-9, 10-19 and 20-29
-static uint32_t mspPackGains(uint16_t p, uint16_t f, uint16_t b)
-{
-    return (uint32_t)MIN(p, 1023) | ((uint32_t)MIN(f, 1023) << 10) | ((uint32_t)MIN(b, 1023) << 20);
 }
 #endif
 
@@ -1107,18 +1106,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU16(dst, servoParams(i)->rpos);
             sbufWriteU16(dst, servoParams(i)->speed);
             sbufWriteU16(dst, servoParams(i)->flags);
-        }
-        break;
-
-    case MSP_SERVO_CURVES:
-        sbufWriteU8(dst, getServoCount());
-
-        for (int i = 0; i < getServoCount(); i++) {
-            sbufWriteU8(dst, servoCurves(i)->count);
-            for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
-                sbufWriteU16(dst, servoCurves(i)->points[p].x);
-                sbufWriteU16(dst, servoCurves(i)->points[p].y);
-            }
         }
         break;
 
@@ -1507,15 +1494,14 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
     case MSP2_WING_BASE_MODE_CONFIG: {
         const throwConfig_t *throws = throwConfigs(getCurrentControlRateProfileIndex());
         const pidAxisConfig_t *axisConfig = pidAxisConfigs(getCurrentPidProfileIndex());
-        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default (RATE is the RATE switch), 5 adds the DAMPED lock
+        sbufWriteU8(dst, 5); // payload version -- 4 drops rate_default, 5 adds the DAMPED lock
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, throws->stick_throw[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->gyro_authority[i]);
         for (int i = 0; i < 3; i++)
             sbufWriteU8(dst, axisConfig->iterm_stick_limit[i]);
-        sbufWriteU8(dst, (FLIGHT_MODE(RATE_MODE) ? BIT(0) : 0) |
-                         (baseModeRateSelected() ? BIT(1) : 0));
+        sbufWriteU8(dst, 0); // was the RATE status, RATE is removed
         // Version 5: DAMPED lock (flight/damped_lock.c)
         {
             const dampedLockConfig_t *lock = dampedLockConfigs(getCurrentPidProfileIndex());
@@ -1524,12 +1510,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
             sbufWriteU8(dst, lock->deadband);
             sbufWriteU8(dst, lock->relax_time);
         }
-        // The axes the RATE switch applies to. Last and still version 5, as clients refuse a
-        // version they don't know but read past an extra byte.
-        uint8_t rateAxes = 0;
-        for (int i = 0; i < 3; i++)
-            rateAxes |= axisConfig->rate_mode[i] ? BIT(i) : 0;
-        sbufWriteU8(dst, rateAxes);
+        // Was rate_mode, RATE is removed. Kept, and still version 5: clients refuse a version they
+        // don't know, and find the stick rates after this byte.
+        sbufWriteU8(dst, 0);
         for (int i = 0; i < 3; i++)
             sbufWriteU16(dst, stickRateConfigs(getCurrentPidProfileIndex())->rate[i]);
         break;
@@ -2989,11 +2972,9 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         break;
 #ifdef USE_TUNE_ADVISOR
     case MSP2_WING_TUNE_ADVISOR: {
-        // One axis per request (U8 axis: 0 roll, 1 pitch, 2 yaw). Payload version 2 packs each
-        // value into as few bytes as the client needs: 48 bytes, within one CRSF frame (at most
-        // 51: a frame holds 58 bytes after a 6-byte MSP header, and sendMspReply() sends a reply
-        // that exactly fills one as two) and 11 S.Port/FBUS frames instead of 14. Counts saturate at 65535
-        // (about 11 min of 100 Hz samples); scaled values saturate at their byte's range.
+        // One axis per request (U8 axis: 0 roll, 1 pitch, 2 yaw). Payload version 3 (DAMPED; 1 and 2
+        // measured RATE): 41 bytes, within one CRSF frame. Counts saturate at 65535 (about 11 min
+        // of 100 Hz samples); scaled values saturate at their byte's range.
         // Axis 3 asks for the profiles the statistics were measured on: after a profile switch
         // they are not the active ones.
         if (sbufBytesRemaining(src) != 1) {
@@ -3009,7 +2990,7 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             tuneAdvisorReadTune(&tune);
         }
 
-        sbufWriteU8(dst, 2); // payload version
+        sbufWriteU8(dst, 3); // payload version
         // bits 0-1 axis, bit 2 collecting now
         sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0));
         sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
@@ -3023,35 +3004,31 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         tuneAdvisorAxis_t ta;
         tuneAdvisorGetAxis(axis, &ta);
 
-        // The tune these numbers belong to, so a client can suggest new values
-        sbufWriteU32(dst, mspPackGains(tune.P[axis], tune.F[axis], tune.B[axis]));
-        sbufWriteU8(dst, tune.relax[axis]);
-        sbufWriteU8(dst, tune.rcRate[axis]);
+        // The tune these numbers belong to, so a client can suggest new values and tell whether
+        // two flights were flown on the same one
+        sbufWriteU16(dst, tune.axisHash[axis]);
+        sbufWriteU16(dst, tune.P[axis]);
+        sbufWriteU16(dst, tune.D[axis]);
+        sbufWriteU8(dst, tune.authority[axis]);
+        sbufWriteU16(dst, tune.stickRate[axis]);
 
-        sbufWriteU16(dst, mspSatU16(ta.ffCount));
-        sbufWriteU8(dst, mspScaledU8(ta.ffGain, 64));               // x64, 0..3.98
-        sbufWriteU8(dst, mspScaledS8(ta.ffCorr, 100));              // x100, -1..1
-        sbufWriteU8(dst, MIN(ta.ffLagMs, UINT8_MAX));               // ms, 0..250
-        for (int i = 0; i < TA_SP_BAND_COUNT; i++) {
-            sbufWriteU8(dst, mspScaledU8(ta.spBand[i].gain, 64));
-            sbufWriteU16(dst, mspSatU16(ta.spBand[i].count));
-        }
-        for (int i = 0; i < TA_THR_BAND_COUNT; i++) {
-            sbufWriteU8(dst, mspScaledU8(ta.thrBand[i].gain, 64));
-            sbufWriteU16(dst, mspSatU16(ta.thrBand[i].count));
-        }
-
-        sbufWriteU16(dst, mspSatU16(ta.fullCount));
-        sbufWriteU16(dst, mspSatU16(ta.fullSatCount));
-        sbufWriteU8(dst, mspScaledU8(ta.fullRatio, 100));           // x100, 0..2.55
-        sbufWriteU8(dst, mspScaledU8(ta.fullMaxRate, 0.1f));        // 10 deg/s steps, 0..2550
+        sbufWriteU16(dst, mspSatU16(ta.turnCount));
+        sbufWriteU16(dst, mspSatU16(lrintf(ta.turnRate)));          // deg/s at full stick
+        sbufWriteU8(dst, mspScaledS8(ta.turnCorr, 100));            // x100, -1..1
+        sbufWriteU8(dst, MIN(ta.turnLagMs, UINT8_MAX));             // ms, 0..250
+        sbufWriteU8(dst, mspScaledU8(ta.stickLoss, 100));           // x100, 0..1
 
         sbufWriteU16(dst, ta.releases);
         sbufWriteU16(dst, ta.bigRebounds);
+        sbufWriteU16(dst, ta.cappedStops);
         sbufWriteU8(dst, mspScaledU8(ta.meanRebound, 100));         // x100, 0..2.55
-        sbufWriteU8(dst, mspScaledU8(ta.meanOvershoot, 64));        // x64, 0..3.98
         sbufWriteU8(dst, mspScaledU8(ta.meanCounter, 100));         // x100, 0..2.55
-        sbufWriteU16(dst, mspRatio(ta.meanIterm));                  // x1000, signed: needs the range and the 0.01s
+
+        for (int i = 0; i < TA_THR_BAND_COUNT; i++) {               // throttle <30%, 30-60%, 60%+
+            sbufWriteU16(dst, mspSatU16(ta.wobble[i].steady));
+            sbufWriteU16(dst, mspSatU16(ta.wobble[i].wobble));
+        }
+        sbufWriteU8(dst, mspScaledU8(ta.wobbleHz, 10));             // x10
         break;
     }
 #endif
@@ -3471,7 +3448,14 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 
                     i = sbufReadU8(src);
                     const box_t *linkedBox = findBoxByPermanentId(i);
-                    mac->linkedTo = linkedBox ? linkedBox->boxId : 0;
+                    if (!linkedBox) {
+                        // Linked to a mode this build doesn't have: without the link the condition
+                        // would turn its mode on by itself
+                        memset(mac, 0, sizeof(*mac));
+                        rcControlsInit();
+                        return MSP_RESULT_ERROR;
+                    }
+                    mac->linkedTo = linkedBox->boxId;
                 }
                 rcControlsInit();
             } else {
@@ -3655,29 +3639,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         
         // Validate and fix the servo configuration
         validateAndFixServoConfig();
-        break;
-
-    case MSP_SET_SERVO_CURVE:
-        i = sbufReadU8(src);
-        if (i >= MAX_SUPPORTED_SERVOS) {
-            return MSP_RESULT_ERROR;
-        }
-
-        {
-            // count is later used unchecked as an array bound by
-            // evaluateCurvePoints() -- reject anything outside the wire
-            // format's actual valid range, same discipline as
-            // MSP_SET_MIXER_CURVE above.
-            uint8_t pointCount = sbufReadU8(src);
-            if (pointCount < 2 || pointCount > SERVO_CURVE_POINTS) {
-                return MSP_RESULT_ERROR;
-            }
-            servoCurvesMutable(i)->count = pointCount;
-        }
-        for (int p = 0; p < SERVO_CURVE_POINTS; p++) {
-            servoCurvesMutable(i)->points[p].x = sbufReadU16(src);
-            servoCurvesMutable(i)->points[p].y = sbufReadU16(src);
-        }
         break;
 
     case MSP_SET_SERVO_OVERRIDE:
@@ -4992,31 +4953,6 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
 #endif
 
-#ifdef USE_SERVOS
-    case MSP2_WING_SET_TRIM_CAPTURE:
-        // U8 action: 1 save (a ground save, as the TRIM CAPTURE switch disarmed: the sticks
-        // have to stay still for 1 s; the result is in MSP2_WING_TRIM_CAPTURE and the System
-        // Status telemetry), 2 clear the saved trim. Disarmed only; an error when refused.
-        if (sbufBytesRemaining(src) < 1) {
-            return MSP_RESULT_ERROR;
-        }
-        switch (sbufReadU8(src)) {
-            case 1:
-                if (!trimCaptureRequestSave(micros())) {
-                    return MSP_RESULT_ERROR;
-                }
-                break;
-            case 2:
-                if (!trimCaptureClearSaved()) {
-                    return MSP_RESULT_ERROR;
-                }
-                break;
-            default:
-                return MSP_RESULT_ERROR;
-        }
-        break;
-#endif
-
 #if defined(USE_FBUS_MASTER) || defined(USE_SPORT_MASTER)
     case MSP2_WING_CLEAR_FBUS_SENSORS:
         fbusSensorClearObserved();
@@ -5058,13 +4994,38 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
 #endif
 
+#ifdef USE_SERVOS
+    case MSP2_WING_SET_TRIM_CAPTURE:
+        // U8 action: 1 save (a ground save, as the TRIM CAPTURE switch disarmed: the sticks
+        // have to stay still for 1 s; the result is in MSP2_WING_TRIM_CAPTURE and the System
+        // Status telemetry), 2 clear the saved trim. Disarmed only; an error when refused.
+        if (sbufBytesRemaining(src) < 1) {
+            return MSP_RESULT_ERROR;
+        }
+        switch (sbufReadU8(src)) {
+            case 1:
+                if (!trimCaptureRequestSave(micros())) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            case 2:
+                if (!trimCaptureClearSaved()) {
+                    return MSP_RESULT_ERROR;
+                }
+                break;
+            default:
+                return MSP_RESULT_ERROR;
+        }
+        break;
+#endif
+
     case MSP2_WING_SET_BASE_MODE_CONFIG: {
         // Same settings as MSP2_WING_BASE_MODE_CONFIG without the version byte and the status.
         // Exact length, so a GET-format payload is refused: 9 bytes (version 4 clients), 13
-        // with the DAMPED lock (version 5), 14 with rate_mode or 20 with damped_stick_rate
-        // too; what is left out keeps its value. Throws are clamped where they are used, the axis
+        // with the DAMPED lock (version 5), 14 with the old rate_mode byte (ignored) or 20 with
+        // damped_stick_rate too; what is left out keeps its value. Throws are clamped where they are used, the axis
         // settings on load (pidLoadProfile()).
-        // Refused while armed: these decide the base mode flown and MANUAL's travel, which are set
+        // Refused while armed: these decide how DAMPED flies and MANUAL's travel, which are set
         // on the ground, not changed in flight (the lock strength has an in-flight adjustment).
         if ((dataSize != 9 && dataSize != 13 && dataSize != 14 && dataSize != 20) || ARMING_FLAG(ARMED)) {
             return MSP_RESULT_ERROR;
@@ -5085,9 +5046,7 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
             lock->relax_time = MAX(sbufReadU8(src), DAMPED_LOCK_RELAX_TIME_MIN);
         }
         if (dataSize >= 14) {
-            const uint8_t rateAxes = sbufReadU8(src);
-            for (int i = 0; i < 3; i++)
-                axisConfig->rate_mode[i] = (rateAxes & BIT(i)) ? 1 : 0;
+            sbufReadU8(src); // was rate_mode
         }
         if (dataSize >= 20) {
             stickRateConfig_t *stickRate = stickRateConfigsMutable(getCurrentPidProfileIndex());

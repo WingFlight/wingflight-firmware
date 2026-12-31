@@ -137,4 +137,16 @@ void HardFault_Handler(void)
         LED2_TOGGLE;
     }
 }
+
+#ifdef PICO
+// The name in the pico-sdk vector table, which both cores share. Core 1 only
+// runs USB: without it the flight loop goes on, so leave the motors alone.
+void isr_hardfault(void)
+{
+    if (get_core_num() != 0) {
+        while (1) {}
+    }
+    HardFault_Handler();
+}
+#endif
 #endif

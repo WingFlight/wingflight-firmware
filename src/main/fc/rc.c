@@ -41,10 +41,11 @@
 #include "fc/rc_modes.h"
 #include "fc/rc_rates.h"
 
-#include "flight/trim_capture.h"
+#include "flight/failsafe.h"
 #include "flight/pid.h"
 #include "flight/reverse_flight.h"
 #include "flight/setpoint.h"
+#include "flight/trim_capture.h"
 
 #include "pg/reverse_flight.h"
 #include "pg/rx.h"
@@ -106,6 +107,15 @@ float getRcDeflection(int axis)
     return rc.deflection[axis];
 }
 
+// Failsafe replaces the receiver channels with failsafe values, not pilot demand. Zero pilot
+// demand whenever the link is not delivering valid data (and with the BOXFAILSAFE switch). The
+// aircraft trim offset stays applied through setpoint/pid; link-returned GPS-rescue recovery
+// still sees pilot sticks once valid data is back.
+bool isRcPilotDemandValid(void)
+{
+    return failsafeIsReceivingRxData() && !IS_RC_MODE_ACTIVE(BOXFAILSAFE);
+}
+
 float rcOffsetDeflection(int axis, float offsetUs)
 {
     if (axis < 0 || axis >= CONTROL_CHANNEL_COUNT)
@@ -122,6 +132,12 @@ float getRcTrimDeflection(int axis)
 
 float getRcControlDeflection(int axis)
 {
+    if (axis < 0 || axis >= CONTROL_CHANNEL_COUNT)
+        return 0.0f;
+
+    if (!isRcPilotDemandValid())
+        return 0.0f;
+
     return constrainf(rc.deflection[axis] - rc.trimDeflection[axis], -1.0f, 1.0f);
 }
 
