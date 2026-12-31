@@ -173,7 +173,7 @@
 #define PG_SRXL2_ESC_CONFIG          1014
 #define PG_DRIVER_RX_INPUT_BACKUP_CONFIG 1015
 // 1016 was PG_BUS_SERVO_CONFIG (bus_servo_clone_pwm), do not reuse
-#define PG_SERVO_CURVES              1017
+// 1017 was PG_SERVO_CURVES (per-servo balance curves removed) -- do not reuse
 // Appended after master's ids: renumbering the existing ones would change stored configs.
 #define PG_DRIVER_CRSF_SENSORS_CONFIG 1018
 #define PG_ATTITUDE_LIMITS           1019

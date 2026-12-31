@@ -27,7 +27,6 @@
 
 #include "build/build_config.h"
 
-#include "common/curve.h"
 #include "common/maths.h"
 
 #include "config/config.h"
@@ -44,7 +43,6 @@
 #include "flight/mixer.h"
 
 #include "pg/servos.h"
-#include "pg/servo_curve.h"
 #include "pg/bus_servo.h"
 
 #include "rx/rx.h"
@@ -431,17 +429,6 @@ void servoUpdate(void)
         if (servo->flags & SERVO_FLAG_GEO_CORR)
             input[i] = geometryCorrection(input[i]);
 #endif
-
-        // Servo balance curve: a small corrective delta added on top of the
-        // servo's own output (not a full reshape), so two servos driving the
-        // same surface can be trimmed to match each other's travel. An
-        // unconfigured/disabled curve (count < 2) contributes 0 - the
-        // fallback is a delta of nothing, not a passthrough of input[i].
-        {
-            const servoCurve_t *curve = servoCurves(i);
-            input[i] += evaluateCurvePoints(curve->points, curve->count,
-                                             input[i] * 1000.0f, 0.0f) / 1000.0f;
-        }
 
         // Guard the boundary: a NaN here (a bad upstream sensor read, a
         // misconfigured mixer/curve, ...) would otherwise sit in servoInput[i]

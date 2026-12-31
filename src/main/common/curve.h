@@ -23,8 +23,7 @@
 
 #include <stdint.h>
 
-// Shared by mixerCurve_t and servoCurve_t - both use the same
-// ascending-x, -1000..1000 point format.
+// Used by mixerCurve_t: ascending x, -1000..1000.
 typedef struct {
     int16_t   x;
     int16_t   y;

@@ -22,7 +22,6 @@
 #include <string.h>
 
 #include "build/build_config.h"
-#include "common/curve.h"
 #include "common/maths.h"
 #include "common/time.h"
 #include "fc/runtime_config.h"

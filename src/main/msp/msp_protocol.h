@@ -285,8 +285,9 @@
 // #define MSP_SET_VTXTABLE_POWERLEVEL          228
 
 #define MSP_MULTIPLE_MSP                     230
-#define MSP_SERVO_CURVES                     231
-#define MSP_SET_SERVO_CURVE                  232
+// Reserved (removed: per-servo balance curves) -- do not reuse.
+// #define MSP_SERVO_CURVES                  231
+// #define MSP_SET_SERVO_CURVE               232
 // Reserved (removed: servo trims were replaced by the in-flight TRIM CAPTURE take-over) -- do not reuse.
 // #define MSP_SERVO_TRIM                    233
 #define MSP_MODE_RANGES_EXTRA                238
