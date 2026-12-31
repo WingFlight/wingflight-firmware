@@ -1,3 +1,21 @@
+# 0.0.48
+
+Removes the RATE switch and turns the DAMPED lock on. Use the 0.0.48 Configurator and Lua suites with this firmware (MSP API 22.17, unchanged). Coming from 0.0.46 or earlier, read https://doc.wingflight.org/getting-started/upgrading-to-damped/ first.
+Remove RATE mode: DAMPED is the only base mode, and a model flown in RATE flies DAMPED after updating, so check the throws before the first flight. RATE switches are cleared, and roll_rate_mode, pitch_rate_mode and yaw_rate_mode are gone from the CLI. The leveling and GPS modes keep their rate loop.
+Turn the DAMPED lock on by default at 50% (damped_lock). Updating resets the four damped_lock settings in every PID profile, so every model flies with it; set 0 for plain DAMPED.
+Weaken the DAMPED lock: 100% now moves the surfaces by up to 2.1% of their travel (was 30%). The adjustment 126 knob sets it directly from 0 to 100% in every profile, and the saved strength applies when no knob is mapped or its channel has not been received yet.
+Add damped_stick_rate (per axis and PID profile, default 0 = off): how fast the model turns at full stick, so the gyro and the lock leave the rotation you ask for alone. The Tune Advisor measures it.
+Rebuild the Tune Advisor for DAMPED: it measures wobble, bounce-back after a stop, and turn rate for the stick. Not flight tested yet, so treat its advice with care. Older Lua suites cannot read it.
+Change Trim Capture to keep the captured radio trim out of the stabilized modes' stick input. A saved trim is reset by the update, so capture it again. A trim over the limit is refused with a reason, and a capture stops if the model is turning.
+Remove the per-servo balance curves, with MSP_SERVO_CURVES and MSP_SET_SERVO_CURVE. A servo that had a curve moves without it after updating: if two servos share a surface, check them for binding on the bench before flying. Mixer and gain curves stay.
+Let the arm switch disarm, and keep the governor running, while a backup receiver flies the model. Both switches need a channel the backup carries.
+Fix an FBUS ESC's rpm staying 0. A model with an FBUS ESC and a governor rpm mode, which had plain stick throttle until now, gets a working governor: test it without a propeller first.
+Fix BLHeli32 ESC telemetry stopping when the microsecond clock wraps, about every 71 minutes.
+Fix CLI commands with missing arguments or a negative index reading or writing the wrong memory, and an aux line naming an unknown mode being left on ARM.
+Add experimental RP2350A, RP2350B, RP2354A and RP2354B targets, flashed by copying the .uf2 file to the BOOTSEL drive; the Configurator does not know them yet. Motor and servo outputs and receivers are not fully tested on hardware: bench test without propellers.
+Format blank SD cards automatically, and allow a slow card 1 s to finish a write (was 250 ms), so it no longer stops the log.
+Fix the reset option of serialpassthrough over USB, and make the flash commands report a missing chip.
+
 # 0.0.47
 
 Changes how the model flies and how it is trimmed. Before you update, read https://doc.wingflight.org/getting-started/upgrading-to-damped/ and save a backup; change your radio's trim setup before you fly.
