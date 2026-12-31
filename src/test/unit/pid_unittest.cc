@@ -106,6 +106,9 @@ float getSetpointFullRate(int) { return 360; }
 float getStickThrow(int) { return mockThrow; }
 float getDeflection(int axis) { return g_mock->getDeflection(axis); }
 float getRcDeflection(int axis) { return g_mock ? g_mock->getDeflection(axis) : 0; }
+float getRcControlDeflection(int axis) { return getRcDeflection(axis); }
+float mockTrim = 0;    // roll only
+float getTrimSurfaceOffset(int axis) { return axis == 0 ? mockTrim : 0.0f; }
 }
 
 TEST(Empty, BuildTest) {}
@@ -789,6 +792,7 @@ class PIDReverseFlightTest : public PIDTestBase {
         reverseFlightConfig_t config = {};
         config.throttle_mode = THROTTLE_MODE_NORMAL;
         reverseFlightInit(&config);
+        mockTrim = 0;
         mockDampedLockSurface = 0;
         for (int axis = 0; axis < 3; axis++) {
             gyro.gyroADCf[axis] = 0;
@@ -1300,20 +1304,19 @@ TEST_F(PIDReverseFlightTest, BoostKeepsStickDirectionInReverse)
     mockThrowScale = 1.0f;
 }
 
-// The DAMPED lock is a gyro correction: off in the handover, turned round in reverse, also with
-// reverse_*_stick ON, while the stick's throw stays where the stick puts it
-TEST_F(PIDReverseFlightTest, DampedLockReversesWithTheGyro)
+// The captured trim is stick, not gyro: it holds the surface through every phase, and turns
+// only where the stick does
+TEST_F(PIDReverseFlightTest, TrimSurfaceFollowsTheStick)
 {
     onlyRoll(0, 0);
-    mockDampedLockSurface = -0.05f;
+    mockTrim = 0.1f;
     fly(300, 2.0f);
-    EXPECT_NEAR(rollOutput(0, 0), -0.05f, 1e-6f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
     fly(-362, 0.002f);
     ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
-    EXPECT_NEAR(rollOutput(0, 0), 0, 1e-6f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
     fly(-300, 3.0f);
-    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
-    EXPECT_NEAR(rollOutput(0, 0), 0.05f, 1e-6f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
 
     reverseFlightConfig_t config = {};
     config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
@@ -1327,7 +1330,38 @@ TEST_F(PIDReverseFlightTest, DampedLockReversesWithTheGyro)
     reverseFlightInit(&config);
     fly(-300, 3.0f);
     ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
-    EXPECT_NEAR(rollOutput(0, 0), 0.05f, 1e-6f);
+    EXPECT_NEAR(rollOutput(0, 0), -0.1f, 1e-6f);
+}
+
+// The DAMPED lock is a gyro correction: off in the handover, turned round in reverse, also with
+// reverse_*_stick ON, while the stick's throw and the trim stay where the stick puts them
+TEST_F(PIDReverseFlightTest, DampedLockReversesWithTheGyro)
+{
+    onlyRoll(0, 0);
+    mockTrim = 0.1f;
+    mockDampedLockSurface = -0.05f;
+    fly(300, 2.0f);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f - 0.05f, 1e-6f);
+    fly(-362, 0.002f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_HANDOVER);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f, 1e-6f);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0, 0), 0.1f + 0.05f, 1e-6f);
+
+    reverseFlightConfig_t config = {};
+    config.throttle_mode = THROTTLE_MODE_BIDIRECTIONAL;
+    config.throttle_deadband = 40;
+    config.throttle_reverse_hysteresis = 50;
+    config.throttle_reverse_limit = 100;
+    config.reverse_motor_time = 80;
+    config.reverse_time_constant = 400;
+    config.reverse_fade = 15;
+    config.reverse_stick[0] = 1;
+    reverseFlightInit(&config);
+    fly(-300, 3.0f);
+    ASSERT_EQ(reverseFlightGetState(), REVERSE_STATE_REVERSE);
+    EXPECT_NEAR(rollOutput(0, 0), -0.1f + 0.05f, 1e-6f);
     mockDampedLockSurface = 0;
 }
 

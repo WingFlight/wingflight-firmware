@@ -23,6 +23,7 @@ extern "C" {
 #include "platform.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
+#include "flight/trim_capture.h"
 #include "flight/failsafe.h"
 #include "sensors/battery.h"
 #include "sensors/sensors.h"
@@ -45,6 +46,9 @@ static struct {
     bool gyroOverflow, accCalibrated;
     bool servoOverride, mixerOverride, motorOverride, modeOverride;
     bool attHold, tvHold, trainer;
+    trimCaptureState_e trimCapture;
+    trimCaptureReason_e trimReason;
+    bool trimSaved;
     bool blackboxLogging, blackboxFull;
     bool logic[16];
     uint8_t pidProfile, ratesProfile, batteryProfile, tvProfile;
@@ -91,6 +95,9 @@ bool isModeOverrideActive(void) { return fc.modeOverride; }
 bool attHoldIsHolding(int axis) { return fc.attHold && axis == 0; }
 bool tvHoldIsHolding(int axis) { return fc.tvHold && axis == 1; }
 bool acroTrainerIsLimiting(int axis) { return fc.trainer && axis == 1; }
+trimCaptureState_e trimCaptureGetState(void) { return fc.trimCapture; }
+trimCaptureReason_e trimCaptureGetReason(void) { return fc.trimReason; }
+bool trimCaptureSaved(void) { return fc.trimSaved; }
 bool blackboxIsLogging(void) { return fc.blackboxLogging; }
 bool isBlackboxDeviceFull(void) { return fc.blackboxFull; }
 bool logicConditionGetValue(int index) { return index >= 0 && index < 16 && fc.logic[index]; }
@@ -143,6 +150,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
     fc.gyroOverflow = true;
     fc.servoOverride = true;
     fc.trainer = true;
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;           // 2
     fc.blackboxLogging = true;
     fc.logic[0] = fc.logic[3] = true;
     fc.logic[4] = true;                               // beyond the four reported
@@ -156,6 +164,7 @@ TEST_F(TelemetryStatusTest, StatusLayoutIsFixed)
         (2u << 14) |                                  // battery critical
         (1u << 17) | (1u << 18) |                     // saturated, gyro overflow
         (1u << 20) | (1u << 21) |                     // override, assist
+        (2u << 22) |                                  // trim capture captured
         (1u << 24) |                                  // blackbox logging
         (1u << 25) | (1u << 28);                      // logic conditions 1 and 4
 
@@ -175,6 +184,32 @@ TEST_F(TelemetryStatusTest, BackupRxOnlyInControlWhenMainLinkIsDown)
 
     fc.backupEnabled = false;
     EXPECT_EQ(TELEM_STATUS_RX_LINK_UP, telemetrySystemStatus());
+}
+
+TEST_F(TelemetryStatusTest, TrimCaptureField)
+{
+    auto trim = [] { return statusField(TELEM_STATUS_TRIM_CAPTURE_SHIFT, TELEM_STATUS_TRIM_CAPTURE_MASK); };
+
+    for (trimCaptureState_e state : {TRIM_CAPTURE_IDLE, TRIM_CAPTURE_CAPTURING, TRIM_CAPTURE_CAPTURED,
+                                     TRIM_CAPTURE_REFUSED}) {
+        fc.trimCapture = state;
+        EXPECT_EQ((uint32_t)state, trim());
+    }
+
+    // REFUSED (3) fills the field and nothing else
+    EXPECT_EQ(3u << 22, telemetrySystemStatus());
+
+    // Over-limit refusal adds bit 30
+    fc.trimReason = TRIM_CAPTURE_REASON_TOO_FAR;
+    EXPECT_EQ((3u << 22) | (1u << 30), telemetrySystemStatus());
+    fc.trimReason = TRIM_CAPTURE_REASON_MODE;
+    EXPECT_EQ(3u << 22, telemetrySystemStatus());
+    fc.trimReason = TRIM_CAPTURE_REASON_NONE;
+
+    // A ground save is CAPTURED (2) with bit 29
+    fc.trimCapture = TRIM_CAPTURE_CAPTURED;
+    fc.trimSaved = true;
+    EXPECT_EQ((2u << 22) | (1u << 29), telemetrySystemStatus());
 }
 
 TEST_F(TelemetryStatusTest, GpsFixField)
@@ -299,7 +334,7 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
             &fc.gpsHealthy, &fc.canRth, &fc.canLoiter, &fc.rthSwitch, &fc.loiterSwitch, &fc.saturationLatch,
             &fc.gpsEnabled, &fc.rthMapped, &fc.loiterMapped,
             &fc.gyroOverflow, &fc.servoOverride, &fc.mixerOverride, &fc.motorOverride, &fc.modeOverride, &fc.attHold,
-            &fc.tvHold, &fc.trainer, &fc.blackboxLogging, &fc.blackboxFull,
+            &fc.tvHold, &fc.trainer, &fc.trimSaved, &fc.blackboxLogging, &fc.blackboxFull,
             &fc.dirty, &fc.saving, &fc.reboot, &fc.beeper, &fc.rpm}) {
         *flag = true;
     }
@@ -308,6 +343,8 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
     }
     fc.sensorMask = UINT32_MAX;
     fc.failsafe = FAILSAFE_GPS_RESCUE;
+    fc.trimCapture = TRIM_CAPTURE_REFUSED;
+    fc.trimReason = TRIM_CAPTURE_REASON_TOO_FAR;
     fc.battery = BATTERY_INIT;
     fc.pidProfile = fc.ratesProfile = fc.batteryProfile = fc.tvProfile = 5;
     armingFlags = 0xFF;

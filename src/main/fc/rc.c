@@ -41,9 +41,11 @@
 #include "fc/rc_modes.h"
 #include "fc/rc_rates.h"
 
+#include "flight/failsafe.h"
 #include "flight/pid.h"
 #include "flight/reverse_flight.h"
 #include "flight/setpoint.h"
+#include "flight/trim_capture.h"
 
 #include "pg/reverse_flight.h"
 #include "pg/rx.h"
@@ -70,6 +72,7 @@ FAST_DATA_ZERO_INIT float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];           /
 typedef struct {
 
     float       deflection[4];          // RPYC
+    float       trimDeflection[4];      // captured channel trim offset, RPY
     float       deadband[4];
     float       center[4];
     float       range[4];
@@ -102,6 +105,40 @@ static FAST_DATA_ZERO_INIT rcData_t rc;
 float getRcDeflection(int axis)
 {
     return rc.deflection[axis];
+}
+
+// Failsafe replaces the receiver channels with failsafe values, not pilot demand. Zero pilot
+// demand whenever the link is not delivering valid data (and with the BOXFAILSAFE switch). The
+// aircraft trim offset stays applied through setpoint/pid; link-returned GPS-rescue recovery
+// still sees pilot sticks once valid data is back.
+bool isRcPilotDemandValid(void)
+{
+    return failsafeIsReceivingRxData() && !IS_RC_MODE_ACTIVE(BOXFAILSAFE);
+}
+
+float rcOffsetDeflection(int axis, float offsetUs)
+{
+    if (axis < 0 || axis >= CONTROL_CHANNEL_COUNT)
+        return 0.0f;
+
+    const float data = fapplyDeadband(offsetUs, rc.deadband[axis]);
+    return constrainf(data / rc.range[axis], -1.0f, 1.0f);
+}
+
+float getRcTrimDeflection(int axis)
+{
+    return rc.trimDeflection[axis];
+}
+
+float getRcControlDeflection(int axis)
+{
+    if (axis < 0 || axis >= CONTROL_CHANNEL_COUNT)
+        return 0.0f;
+
+    if (!isRcPilotDemandValid())
+        return 0.0f;
+
+    return constrainf(rc.deflection[axis] - rc.trimDeflection[axis], -1.0f, 1.0f);
 }
 
 float getThrottle(void)
@@ -246,6 +283,9 @@ void updateRcCommands(void)
 
         // Legacy rcCommand range is -500..500
         rcCommand[axis] = rc.deflection[axis] * 500;
+
+        // Captured trim offset: subtracted by the control law, left on the radio's own value
+        rc.trimDeflection[axis] = rcOffsetDeflection(axis, trimCaptureGetChannelOffsetUs(axis));
 
         DEBUG(RC_COMMAND, axis, rcCommand[axis]);
     }

@@ -784,6 +784,14 @@ void processRxModes(timeUs_t currentTimeUs)
         DISABLE_FLIGHT_MODE(MANUAL_MODE);
     }
 
+#ifdef USE_SERVOS
+    if (IS_RC_MODE_ACTIVE(BOXTRIMCAPTURE)) {
+        ENABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
+    } else {
+        DISABLE_FLIGHT_MODE(TRIM_CAPTURE_MODE);
+    }
+#endif // USE_SERVOS
+
     if (!cliMode) {
         processRcAdjustments();
     }

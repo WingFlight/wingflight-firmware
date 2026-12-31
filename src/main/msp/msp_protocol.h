@@ -419,7 +419,13 @@
 // keeps its value and the rate_mode byte is ignored.
 #define MSP2_WING_BASE_MODE_CONFIG            0x5F3E
 #define MSP2_WING_SET_BASE_MODE_CONFIG        0x5F3F
-// 0x5F40 and 0x5F41 were MSP2_WING_TRIM_CAPTURE and MSP2_WING_SET_TRIM_CAPTURE (removed) -- do not reuse
+// Trim Capture (flight/trim_capture.c). Read: U8 payload version (2), U8 state, U8 flags (bit 0
+// ground save being reported, bit 1 in-flight capture in use), S16 x3 saved trim, S16 x3 trim in
+// use (us from rc_center), U8 reason the last request was refused or ended without a trim
+// (trimCaptureReason_e, from version 2). Set: U8 action, 1 ground save (disarmed, sticks still 1 s), 2 clear
+// the saved trim. Both actions are refused (error) while armed.
+#define MSP2_WING_TRIM_CAPTURE                0x5F40
+#define MSP2_WING_SET_TRIM_CAPTURE            0x5F41
 
 // Bidirectional (4D) throttle and reverse flight (pg/reverse_flight.h), and its live state
 #define MSP2_WING_REVERSE_FLIGHT_CONFIG       0x5F42
