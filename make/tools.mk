@@ -13,6 +13,10 @@
 #
 ##############################
 
+# $(call download,URL): fetches the target of a rule. --fail and a temporary file: neither an
+# HTTP error page nor half a download must be left behind as the archive
+download = $(V1) curl --fail -L -o "$@.tmp" "$(1)" && mv -f "$@.tmp" "$@" || { rm -f "$@.tmp"; exit 1; }
+
 # Set up ARM (STM32) SDK
 ARM_SDK_DIR ?= $(TOOLS_DIR)/gcc-arm-none-eabi-9-2020-q2-update
 # Checked below, Should match the output of $(shell arm-none-eabi-gcc -dumpversion)
@@ -50,7 +54,9 @@ arm_sdk_install: | $(TOOLS_DIR)
 
 arm_sdk_install: arm_sdk_download $(SDK_INSTALL_MARKER)
 
-$(SDK_INSTALL_MARKER):
+# Order-only on the archive: unpacking waits for the download (make -j), but the archive's
+# file times are older than the archive, so a normal prerequisite would unpack every time
+$(SDK_INSTALL_MARKER): | $(DL_DIR)/$(ARM_SDK_FILE) $(TOOLS_DIR)
 ifneq ($(OSFAMILY), windows)
         # binary only release so just extract it
 	$(V1) tar -C $(TOOLS_DIR) -xjf "$(DL_DIR)/$(ARM_SDK_FILE)"
@@ -59,11 +65,9 @@ else
 endif
 
 .PHONY: arm_sdk_download
-arm_sdk_download: | $(DL_DIR)
 arm_sdk_download: $(DL_DIR)/$(ARM_SDK_FILE)
-$(DL_DIR)/$(ARM_SDK_FILE):
-        # download the source only if it's newer than what we already have
-	$(V1) curl -L -k -o "$(DL_DIR)/$(ARM_SDK_FILE)" -z "$(DL_DIR)/$(ARM_SDK_FILE)" "$(ARM_SDK_URL)"
+$(DL_DIR)/$(ARM_SDK_FILE): | $(DL_DIR)
+	$(call download,$(ARM_SDK_URL))
 
 
 ##############################
@@ -124,16 +128,15 @@ mingw_sdk_install: | $(TOOLS_DIR)
 
 mingw_sdk_install: mingw_sdk_download $(MINGW_SDK_INSTALL_MARKER)
 
-$(MINGW_SDK_INSTALL_MARKER):
+# order-only on the archive, as for the ARM SDK
+$(MINGW_SDK_INSTALL_MARKER): | $(DL_DIR)/$(MINGW_SDK_FILE) $(TOOLS_DIR)
         # winlibs zip already contains a top-level "mingw64" folder, so extract into TOOLS_DIR
 	$(V1) unzip -q -o -d $(TOOLS_DIR) "$(DL_DIR)/$(MINGW_SDK_FILE)"
 
 .PHONY: mingw_sdk_download
-mingw_sdk_download: | $(DL_DIR)
 mingw_sdk_download: $(DL_DIR)/$(MINGW_SDK_FILE)
-$(DL_DIR)/$(MINGW_SDK_FILE):
-        # download the source only if it's newer than what we already have
-	$(V1) curl -L -k -o "$(DL_DIR)/$(MINGW_SDK_FILE)" -z "$(DL_DIR)/$(MINGW_SDK_FILE)" "$(MINGW_SDK_URL)"
+$(DL_DIR)/$(MINGW_SDK_FILE): | $(DL_DIR)
+	$(call download,$(MINGW_SDK_URL))
 
 else
 
