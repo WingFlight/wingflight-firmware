@@ -633,6 +633,18 @@ New read-only `MSP_FREQ_SENSOR_STATUS` (168) reports, for each RPM
 16-bit edge counter. The edges count at any speed, also below where the RPM
 reading starts, so the wiring can be checked by turning the prop by hand.
 
+## Futaba S.BUS2 ESC Telemetry
+
+New `esc_sensor_protocol = SBUS2` (17) reads the telemetry of Futaba ESCs
+(MC-9200H/A and similar) through the Futaba SBM-2 module: current, voltage,
+capacity, RPM, temperature and throttle. The flight controller takes the
+receiver's place as S.BUS2 master and polls the module on the ESC sensor port,
+half duplex (forced on) and inverted, so an F4 board needs a UART with an
+inverter. The ESC's slots are found automatically; no other S.BUS2 sensor may
+sit below them on that wire. The RPM is the motor's own: set `motor_poles` to 2.
+Ported from rotorflight-firmware#631; not yet tested on Wingflight hardware.
+No parameter group or MSP layout change (`sensors/sbus2_esc.c`).
+
 ## Goosky ESC Telemetry
 
 New `esc_sensor_protocol = GOOSKY`. Goosky ESCs run AM32 firmware, so it reads
